@@ -124,7 +124,19 @@ python -m http.server 8000
 
 ## 7. 자동화 (GitHub Actions)
 
-`.github/workflows/update-market.yml`
+워크플로우 파일은 `.github/workflows/update-market.yml` 이며, 저장소에는 같은 내용이 템플릿
+`.github/update-market.yml.template` 으로 들어 있습니다.
+
+> **처음 한 번만 해 주세요**: 이 저장소를 만든 GitHub App 토큰에 `workflows` 권한이 없어 워크플로우 파일을
+> 자동 푸시하지 못했습니다. GitHub 웹에서 **Add file → Create new file** 로 경로
+> `.github/workflows/update-market.yml` 을 만들고 템플릿 내용을 그대로 붙여 넣어 **Commit** 하거나,
+> 로컬 클론에서 아래를 실행하면 됩니다.
+>
+> ```bash
+> git mv .github/update-market.yml.template .github/workflows/update-market.yml
+> git commit -m "ci: add market data update workflow" && git push
+> ```
+>
 
 - **트리거**: 평일 6회 cron(UTC 기준, KST 환산) + `workflow_dispatch` 수동 실행
   - `0 0 * * 1-5` → 09:00 KST
@@ -136,7 +148,7 @@ python -m http.server 8000
 - **권한**: `permissions: contents: write` (GITHUB_TOKEN 으로 자동 커밋·푸시)
 - **단계**: 체크아웃 → Python 3.12 → `pip install -r requirements.txt` → `pytest -q` → `python scripts/update_market.py` → `data/market_data.json` 변경 시 커밋 후 `git push origin HEAD:main`
 - **동시 실행 방지**: `concurrency: update-market`
-- 수동 실행: 저장소 **Actions** 탭 → **Update market data** → **Run workflow**
+- **수동 실행**: 저장소 **Actions** 탭 → **Update market data** → **Run workflow**
 
 > GitHub Actions 의 cron 은 정각 혼잡으로 수 분~수십 분 지연될 수 있습니다.
 > `data/market_data.json` 은 사람이 직접 고치지 않아도 워크플로우가 매번 덮어씁니다.
