@@ -314,6 +314,7 @@ def test_update_indicators_all_sources_fail_keeps_previous(monkeypatch):
     monkeypatch.setattr(um, "fetch_yahoo_chart", boom)
     monkeypatch.setattr(um, "fetch_cnbc_us2y", boom)
     monkeypatch.setattr(um, "fetch_fred_series", boom)
+    monkeypatch.setattr(um, "fetch_treasury_yields", boom)
     monkeypatch.setattr(um, "fetch_cnn_fear_greed", boom)
     status = {}
     um.update_indicators(data, session=object(), status=status)
@@ -321,6 +322,8 @@ def test_update_indicators_all_sources_fail_keeps_previous(monkeypatch):
         assert ind["value"] == before[ind["id"]]
         if ind["id"] != "spread":  # 금리차는 기존 10년·2년 값에서 다시 계산된다
             assert ind["stale"] is True
+    assert status["fred:DGS2"].startswith("fallback:")
+    assert status["treasury:DGS2"].startswith("fallback:")
     assert all(v.startswith("fallback:") for k, v in status.items() if not k.startswith("derived"))
     assert "risk" in data  # 위험도는 기존 값으로 계산되어 채워진다
     assert 0 <= data["risk"]["score"] <= 100
@@ -381,6 +384,7 @@ def test_compute_leader_metrics_returns_and_ytd():
     assert out["ret"]["d1"] == pytest.approx((last / closes[-2] - 1) * 100, abs=1e-3)
     assert out["ret"]["w1"] == pytest.approx((last / closes[-6] - 1) * 100, abs=1e-3)
     assert out["ret"]["m1"] == pytest.approx((last / closes[-22] - 1) * 100, abs=1e-3)
+    assert out["ret"]["m3"] == pytest.approx((last / closes[-64] - 1) * 100, abs=1e-3)
     assert out["ret"]["y1"] == pytest.approx((last / closes[-253] - 1) * 100, abs=1e-3)
     assert out["ytd"] is not None and out["sinceListed"] is None
     assert out["drawdown"] <= 0
@@ -411,6 +415,8 @@ def test_update_leaders_falls_back_and_rebuilds_etf_ytd(monkeypatch):
         return _chart(symbol, start, n=300, step=0.1, start_date=datetime(2025, 12, 1))
 
     monkeypatch.setattr(um, "fetch_yahoo_chart", fake)
+    monkeypatch.setattr(um, "fetch_index_membership", lambda session=None: {
+        "sp500": [f"E{i}" for i in range(15)] + ["M1"], "nasdaq100": ["M1"]})
     status = {}
     um.update_leaders(data, session=object(), status=status)
     assert data["leaders"]["mega"][0]["symbol"] == "M1"
@@ -418,10 +424,14 @@ def test_update_leaders_falls_back_and_rebuilds_etf_ytd(monkeypatch):
     assert data["leaders"]["mega"][0]["price"] == 100.0
     assert "15 ok" in status["yahoo:leaders"] and "1 fallback" in status["yahoo:leaders"]
     ytd = data["leaders"]["ytd"]["etf"]
-    assert len(ytd["top"]) == 10 and len(ytd["bottom"]) == 10
+    # 테마 ETF 12개 → 위·아래가 겹치지 않게 6개씩
+    assert len(ytd["top"]) == 6 and len(ytd["bottom"]) == 6
     assert ytd["top"][0]["ytd"] >= ytd["top"][1]["ytd"]
+    assert ytd["top"][-1]["rank"] < ytd["bottom"][0]["rank"]
     assert ytd["count"] == 12 and ytd["total"] == 12
     assert ytd["top"][0]["symbol"] == "E0"  # 테스트 차트는 E0이 가장 높은 수익률
+    assert "history" in data and "E0" in data["history"]
+    assert "breadth" in data["risk"] and data["risk"]["breadth"]["total"] > 0
 
 
 def test_update_news_fallback_keeps_existing(monkeypatch):
@@ -473,6 +483,11 @@ def test_run_update_writes_json_with_mocked_sources(tmp_path, monkeypatch):
         "series": [{"d": "2026-12-28", "v": 52.4}, {"d": "2026-12-29", "v": 53.3}]})
     monkeypatch.setattr(um, "build_live_news", lambda **k: [
         _news("새 헤드라인", "2026-12-29T12:00:00Z")])
+    monkeypatch.setattr(um, "fetch_index_membership", lambda session=None: {
+        "sp500": [m["symbol"] for m in src["leaders"]["mega"]],
+        "nasdaq100": [m["symbol"] for m in src["leaders"]["mega"][:10]]})
+    monkeypatch.setattr(um, "fetch_fomc_calendar", lambda session=None: [])
+    monkeypatch.setattr(um, "fetch_bls_series", lambda sid, years, session=None: {"2026-11": 1.0})
     now = datetime(2026, 12, 29, 14, 30, tzinfo=timezone.utc)
     summary = um.run_update(p, session=object(), now=now, sleep=0)
     saved = json.loads(p.read_text(encoding="utf-8"))
@@ -481,6 +496,12 @@ def test_run_update_writes_json_with_mocked_sources(tmp_path, monkeypatch):
     assert saved["news"][0]["title"] == "새 헤드라인"
     assert summary["updated_at"] == "2026-12-29T14:30:00Z"
     assert len(saved["indicators"]) == 16
+    # 새로 추가된 자동 계산 산출물
+    assert len(saved["history"]) >= 74
+    assert saved["risk"]["breadth"]["source"].startswith("이 대시보드가 추적하는")
+    assert saved["leaders"]["ytd"]["sp500"]["total"] == len(src["leaders"]["mega"])
+    assert saved["leaders"]["ytd"]["nasdaq100"]["total"] == 10
+    assert "calendar:fomc" in saved["update_status"]["sources"]
 
 
 def test_repository_data_file_structure():
@@ -495,9 +516,36 @@ def test_repository_data_file_structure():
         assert key in data["series"] and len(data["series"][key]) >= 30
     assert len(data["leaders"]["etfs"]) == 42
     assert len(data["leaders"]["mega"]) == 32
-    for u in ("sp500", "nasdaq100", "etf"):
-        assert len(data["leaders"]["ytd"][u]["top"]) == 10
-        assert len(data["leaders"]["ytd"][u]["bottom"]) == 10
+    for u in ("sp500", "nasdaq100", "etf", "etf_all"):
+        view = data["leaders"]["ytd"][u]
+        assert 1 <= len(view["top"]) <= 10 and 1 <= len(view["bottom"]) <= 10
+        assert view["top"][0]["ytd"] >= view["top"][-1]["ytd"]
+        assert view["top"][-1]["rank"] < view["bottom"][0]["rank"]
+        assert view["count"] <= view["total"]
+        assert "계산 기준 최신가 vs 전년 마지막 거래일 종가" in view["note"]
+    # 종목별 2년 주간 히스토리 + 50일·200일선
+    history = data["history"]
+    tracked = [x["symbol"] for x in data["leaders"]["etfs"] + data["leaders"]["mega"]]
+    assert len(tracked) == 74
+    for sym in tracked:
+        h = history[sym]
+        assert len(h["d"]) >= 2 and h["d"] == sorted(h["d"])
+        assert len(h["c"]) == len(h["d"]) == len(h["ma50"]) == len(h["ma200"])
+        if len(h["d"]) >= 52:  # 1년 이상 상장한 종목은 52주 이상 주간 포인트
+            assert h["ma50"][-1] is not None
+        if len(h["d"]) >= 100:  # 200일선 계산에 충분한 종목
+            assert h["ma200"][-1] is not None
+        assert h["stats"]["mdd"] <= 0
+        assert h["stats"]["peak"] >= 0
+    # 시장 폭은 추적 중인 74개 종목·ETF에서 매번 재계산 (200일 자료 없는 신규 종목은 분모 제외)
+    breadth = data["risk"]["breadth"]
+    assert 55 <= breadth["total"] <= 74
+    assert breadth["above"] / breadth["total"] * 100 == pytest.approx(breadth["pct"], abs=0.11)
+    assert "200일 이동평균선" in breadth["source"] and "매 갱신마다" in breadth["source"]
+    assert breadth["breakdown"]["stocks"]["total"] <= 32
+    assert breadth["breakdown"]["etfs"]["total"] <= 42
+    # 파일 크기 1.5MB 이하
+    assert DATA_PATH.stat().st_size <= int(1.5 * 1024 * 1024)
     risk = data["risk"]
     assert 0 <= risk["score"] <= 100
     assert len(risk["groups"]) == 6
@@ -529,3 +577,286 @@ def test_readme_has_pages_instructions():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "Settings" in readme and "Pages" in readme and "main" in readme
     assert "https://yunho417.github.io/stockmarket/" in readme
+
+
+# ---------------------------------------------------------------------------
+# 2차 업그레이드: 2년 히스토리·이동평균선·시장 폭·YTD 재계산·캘린더 보강
+# ---------------------------------------------------------------------------
+def _business_days(start, end):
+    out = []
+    d = start
+    while d <= end:
+        if d.weekday() < 5:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def test_build_history_weekly_points_moving_averages_and_stats():
+    days = _business_days(datetime(2024, 1, 2), datetime(2026, 12, 28))
+    closes = []
+    peak_i = int(len(days) * 0.75)
+    for i in range(len(days)):
+        if i <= peak_i:
+            closes.append(100.0 + i * 0.2)
+        else:
+            closes.append(100.0 + peak_i * 0.2 - (i - peak_i) * 0.35)
+    series = [{"d": d.strftime("%Y-%m-%d"), "v": round(c, 4)} for d, c in zip(days, closes)]
+    h = um.build_history(series)
+    assert h is not None
+    assert 52 <= len(h["d"]) <= um.HISTORY_WEEKS
+    assert h["d"] == sorted(h["d"])
+    assert h["c"][-1] == round(closes[-1], 2)
+    assert h["ma50"][-1] == pytest.approx(round(sum(closes[-50:]) / 50, 2), abs=0.02)
+    assert h["ma200"][-1] == pytest.approx(round(sum(closes[-200:]) / 200, 2), abs=0.02)
+    # 3년치를 넣었으므로 2년 구간 첫 주간 시점에도 200일선이 계산된다
+    assert h["ma200"][0] is not None
+    # 주간 포인트는 평일(각 주의 마지막 거래일)이다
+    for ds in h["d"]:
+        assert datetime.strptime(ds, "%Y-%m-%d").date().weekday() < 5
+    st = h["stats"]
+    cutoff = days[-1] - timedelta(days=365 * um.HISTORY_YEARS + 3)
+    window = [c for d, c in zip(days, closes) if d >= cutoff]
+    assert st["peak"] == pytest.approx(round(max(window), 2), abs=0.02)
+    assert st["fromPeak"] == pytest.approx(round((closes[-1] / max(window) - 1) * 100, 2), abs=0.02)
+    assert st["mdd"] < 0
+    assert st["mdd"] <= st["fromPeak"] + 1e-9
+    assert st["peakDate"] >= h["d"][0]
+
+
+def test_build_history_handles_short_and_empty_series():
+    assert um.build_history([]) is None
+    assert um.build_history([{"d": "2026-12-28", "v": 10.0}]) is None
+    h = um.build_history([{"d": "2026-12-24", "v": 10.0}, {"d": "2026-12-25", "v": 10.5}])
+    assert h is not None and len(h["d"]) == 1
+    assert h["ma50"][0] is None and h["ma200"][0] is None
+    assert h["stats"]["mdd"] == 0
+
+
+def test_update_leaders_builds_history_breadth_and_ytd_views(monkeypatch):
+    data = {
+        "leaders": {
+            "etfs": [
+                {"symbol": "ETFUP", "theme": "상승테마", "group": "테마", "price": 10.0, "ret": {}, "ytd": 1.0, "drawdown": -1, "asOf": None},
+                {"symbol": "ETFDN", "theme": "하락테마", "group": "섹터", "price": 10.0, "ret": {}, "ytd": 2.0, "drawdown": -1, "asOf": None},
+            ],
+            "mega": [
+                {"symbol": "AAA", "name": "에이", "sector": "기술", "marketCap": 3e12, "price": 100.0, "ret": {}, "ytd": 5.0, "drawdown": -1, "asOf": None},
+                {"symbol": "BBB", "name": "비", "sector": "금융", "marketCap": 1e12, "price": 100.0, "ret": {}, "ytd": -3.0, "drawdown": -1, "asOf": None},
+            ],
+            "ytd": {},
+        },
+        "risk": {},
+    }
+
+    def fake(symbol, range_="3y", interval="1d", session=None):
+        if symbol in ("AAA", "ETFUP"):
+            return _chart(symbol, 100.0, n=320, step=0.2)   # 우상향 → 200일선 위
+        return _chart(symbol, 200.0, n=320, step=-0.2)    # 하락 → 200일선 아래
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake)
+    monkeypatch.setattr(um, "fetch_index_membership", lambda session=None: {
+        "sp500": ["AAA", "BBB"], "nasdaq100": ["AAA"]})
+    status = {}
+    um.update_leaders(data, session=object(), status=status)
+
+    # 히스토리: 추적 4개 모두 저장, d/c/ma50/ma200 길이 일치
+    assert set(data["history"]) == {"ETFUP", "ETFDN", "AAA", "BBB"}
+    for h in data["history"].values():
+        assert len(h["d"]) == len(h["c"]) == len(h["ma50"]) == len(h["ma200"]) >= 30
+        assert "stats" in h and h["stats"]["mdd"] <= 0
+    # 200일선 상회 여부와 시장 폭
+    by = {x["symbol"]: x for x in data["leaders"]["mega"] + data["leaders"]["etfs"]}
+    assert by["AAA"]["above200"] is True and by["ETFUP"]["above200"] is True
+    assert by["BBB"]["above200"] is False and by["ETFDN"]["above200"] is False
+    b = data["risk"]["breadth"]
+    assert b["above"] == 2 and b["total"] == 4 and b["pct"] == 50.0
+    assert b["breakdown"]["stocks"] == {"above": 1, "total": 2, "pct": 50.0}
+    assert b["breakdown"]["etfs"] == {"above": 1, "total": 2, "pct": 50.0}
+    assert "주식 2개·ETF 2개" in b["source"] and "200일" in b["source"]
+    # YTD 순위 재계산
+    ytd = data["leaders"]["ytd"]
+    assert ytd["sp500"]["total"] == 2 and ytd["sp500"]["count"] == 2
+    assert ytd["sp500"]["top"][0]["symbol"] == "AAA"
+    assert "S&P 500 구성종목 2개" in ytd["sp500"]["note"]
+    assert ytd["nasdaq100"]["total"] == 1 and ytd["nasdaq100"]["count"] == 1
+    assert ytd["nasdaq100"]["top"][0]["symbol"] == "AAA"
+    assert ytd["etf"]["total"] == 2 and ytd["etf"]["top"][0]["symbol"] == "ETFUP"
+    assert ytd["etf_all"]["total"] == 2
+    assert any("ETFDN" == r["symbol"] for r in ytd["etf_all"]["bottom"])
+    # 3개월 수익률 추가
+    assert "m3" in by["AAA"]["ret"]
+    assert status["index:membership"].startswith("ok")
+
+
+def test_update_leaders_keeps_previous_membership_when_fetch_fails(monkeypatch):
+    data = {
+        "leaders": {
+            "etfs": [{"symbol": "E1", "theme": "테마", "group": "테마", "price": 10.0, "ret": {}, "ytd": 1.0, "drawdown": -1, "asOf": None}],
+            "mega": [
+                {"symbol": "AAA", "name": "에이", "sector": "기술", "marketCap": 2e12, "price": 100.0, "ret": {}, "ytd": 5.0, "drawdown": -1, "asOf": None, "inSp500": True, "inNasdaq100": True},
+                {"symbol": "BBB", "name": "비", "sector": "금융", "marketCap": 1e12, "price": 100.0, "ret": {}, "ytd": -3.0, "drawdown": -1, "asOf": None, "inSp500": True, "inNasdaq100": False},
+            ],
+            "ytd": {},
+        },
+        "risk": {},
+    }
+    monkeypatch.setattr(um, "fetch_yahoo_chart", lambda s, r="3y", i="1d", session=None: _chart(s, 100.0, n=320, step=0.1))
+
+    def boom(session=None):
+        raise RuntimeError("membership blocked")
+
+    monkeypatch.setattr(um, "fetch_index_membership", boom)
+    status = {}
+    um.update_leaders(data, session=object(), status=status)
+    assert status["index:membership"].startswith("fallback:")
+    by = {m["symbol"]: m for m in data["leaders"]["mega"]}
+    assert by["AAA"]["inSp500"] is True and by["AAA"]["inNasdaq100"] is True
+    assert by["BBB"]["inSp500"] is True and by["BBB"]["inNasdaq100"] is False
+    # 직전 멤버십 표시를 그대로 써서 YTD 순위는 계속 재계산된다
+    assert data["leaders"]["ytd"]["sp500"]["total"] == 2
+    assert data["leaders"]["ytd"]["nasdaq100"]["total"] == 1
+
+
+def test_slick_symbols_reads_only_first_table():
+    html = ('<table><tr><th>#</th><th>Company</th><th>Symbol</th></tr>'
+            '<tr><td>1</td><td>Apple</td><td><a href="/symbol/AAPL">AAPL</a></td></tr>'
+            '<tr><td>2</td><td>NVIDIA</td><td><a href="/symbol/NVDA">NVDA</a></td></tr></table>'
+            '<table><tr><td>1</td><td>Other</td><td>ZZZ</td></tr></table>')
+    assert um._slick_symbols(html) == ["AAPL", "NVDA"]
+
+
+TREASURY_CSV = (
+    b'Date,"1 Mo","2 Yr","10 Yr"\n'
+    b'12/28/2026,4.36,4.85,5.04\n'
+    b'12/24/2026,4.35,4.85,5.04\n'
+    b'12/23/2026,4.35,4.86,5.03\n'
+)
+
+
+def test_fetch_treasury_yields_parses_csv():
+    sess = _FakeSession(_FakeResp(content=TREASURY_CSV))
+    rows = um.fetch_treasury_yields([2026], session=sess)
+    assert [r["d"] for r in rows] == ["2026-12-23", "2026-12-24", "2026-12-28"]
+    assert rows[-1]["v"] == pytest.approx(4.85)
+
+
+def test_update_indicators_falls_back_to_treasury_when_fred_fails(monkeypatch):
+    data = _minimal_data()
+
+    def fake_yahoo(symbol, range_="3y", interval="1d", session=None):
+        base = {"^TNX": 5.064, "^VIX": 15.8, "^MOVE": 88.688, "CL=F": 79.9, "DX-Y.NYB": 106.45,
+                "KRW=X": 1331.16, "^GSPC": 7418.97, "^NDX": 27924.6, "^IXIC": 25090.6,
+                "^KS11": 5238.44, "^KQ11": 761.8}[symbol]
+        pts = [{"d": (datetime(2026, 12, 29) - timedelta(days=30 - i)).strftime("%Y-%m-%d"),
+                "v": base * 0.99} for i in range(30)]
+        pts[-1]["v"] = base
+        return {"series": pts, "price": base, "as_of": "2026-12-29T13:00:00Z"}
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake_yahoo)
+    monkeypatch.setattr(um, "fetch_cnbc_us2y", lambda session=None: {
+        "value": 4.864, "prev_close": 4.87, "as_of": "2026-12-29T13:52:00Z"})
+
+    def fred_boom(sid, session=None):
+        raise RuntimeError("Read timed out")
+
+    monkeypatch.setattr(um, "fetch_fred_series", fred_boom)
+    treasury = [{"d": f"2026-12-{d:02d}", "v": 4.8} for d in (18, 21, 22, 23, 24, 28)]
+    monkeypatch.setattr(um, "fetch_treasury_yields", lambda years, session=None: treasury)
+    monkeypatch.setattr(um, "fetch_cnn_fear_greed", lambda session=None: {
+        "value": 53.3, "rating": "neutral", "rating_ko": "중립", "as_of": "2026-12-29T13:12:00Z",
+        "series": [{"d": "2026-12-28", "v": 52.4}, {"d": "2026-12-29", "v": 53.3}]})
+    status = {}
+    um.update_indicators(data, session=object(), status=status)
+    by = {i["id"]: i for i in data["indicators"]}
+    assert status["fred:DGS2"].startswith("fallback:")
+    assert status["treasury:DGS2"] == "ok"
+    assert by["us2y"]["value"] == pytest.approx(4.864)
+    assert "US Treasury" in by["us2y"]["source"]
+    series = data["series"]["us2y"]
+    dates = [p["d"] for p in series]
+    assert "2026-12-28" in dates  # 재무부 일간 종가 시계열이 붙었다
+    assert any(p["d"] == "2026-12-29" and p["v"] == pytest.approx(4.864) for p in series)
+    # FRED 실패한 HY·IG는 기존 값 유지 + stale
+    assert by["hy"]["stale"] is True and by["ig"]["stale"] is True
+    assert by["hy"]["value"] == pytest.approx(1.0)
+    assert by["spread"]["value"] == pytest.approx(5.064 - 4.864)
+
+
+def test_update_calendar_adds_fomc_and_fills_bls_actuals(monkeypatch):
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+
+    def ev(id_, title, at, note=None):
+        return {"id": id_, "title": title, "country": "미국", "agency": "연준", "at": at, "major": True,
+                "note": note, "sourceName": "t", "sourceUrl": "https://example.com", "actualText": None,
+                "prevText": None, "marketMove": None}
+
+    data = {
+        "calendar": [
+            ev("fomc-2027-01", "FOMC 금리 결정", "2027-01-27T19:00:00Z", "1월 26~27일 회의"),
+            ev("cpi-11", "미국 소비자물가(CPI)", "2026-12-10T13:30:00Z", "2026년 11월분"),
+            ev("jobs-11", "미국 고용보고서", "2026-12-04T13:30:00Z", "2026년 11월분"),
+            ev("cpi-future", "미국 소비자물가(CPI)", "2027-01-13T13:30:00Z", "2026년 12월분"),
+            {"id": "kr-cpi", "title": "한국 소비자물가동향", "country": "한국", "agency": "통계청",
+             "at": "2026-12-31T08:00:00Z", "major": True, "note": "2026년 12월", "sourceName": "t",
+             "sourceUrl": "https://example.com", "actualText": None, "prevText": None, "marketMove": None},
+        ],
+        "calendar_meta": {"rangeStart": "2026-12", "rangeEnd": "2027-01", "guideTitle": "old", "guideBody": "body"},
+    }
+    meetings = [
+        {"year": 2026, "month": 1, "start": 27, "end": 28,
+         "decision": datetime(2026, 1, 28, 19, 0, tzinfo=timezone.utc), "minutes": None},
+        {"year": 2027, "month": 1, "start": 26, "end": 27,
+         "decision": datetime(2027, 1, 27, 19, 0, tzinfo=timezone.utc), "minutes": None},
+        {"year": 2027, "month": 3, "start": 16, "end": 17,
+         "decision": datetime(2027, 3, 17, 18, 0, tzinfo=timezone.utc),
+         "minutes": datetime(2027, 4, 7, 18, 0, tzinfo=timezone.utc)},
+    ]
+    cpi = {"2025-11": 300.0, "2026-10": 330.0, "2026-11": 336.0}
+    pay = {"2026-10": 159000.0, "2026-11": 159050.0}
+    unemp = {"2026-11": 4.0}
+    monkeypatch.setattr(um, "fetch_fomc_calendar", lambda session=None: meetings)
+
+    def fake_bls(sid, years, session=None):
+        return {"CUUR0000SA0": cpi, "CES0000000001": pay, "LNS14000000": unemp}[sid]
+
+    monkeypatch.setattr(um, "fetch_bls_series", fake_bls)
+    status = {}
+    um.update_calendar(data, session=object(), status=status, now=now)
+    cal = data["calendar"]
+    assert status["calendar:fomc"].startswith("ok")
+    assert status["calendar:bls"].startswith("ok (2 actuals filled)")
+    # 과거 회의(2026-01)는 추가하지 않고, 기존 2027-01 은 중복 추가하지 않는다
+    fomc = [e for e in cal if e["title"] == "FOMC 금리 결정"]
+    assert len([e for e in fomc if e["at"].startswith("2027-01-27")]) == 1
+    assert any(e["at"].startswith("2027-03-17") and e["id"].startswith("fomc-auto-") for e in fomc)
+    assert not any(e["at"].startswith("2026-01-28") for e in fomc)
+    # 의사록 공개 일정 자동 추가
+    assert any(e["title"] == "FOMC 의사록 공개" and e["at"].startswith("2027-04-07") for e in cal)
+    # BLS 실제값 채움
+    cpi_ev = [e for e in cal if e["id"] == "cpi-11"][0]
+    assert cpi_ev["actualText"].startswith("전년 대비 +12.0%")
+    assert "BLS" in cpi_ev["actualSource"]
+    job_ev = [e for e in cal if e["id"] == "jobs-11"][0]
+    assert "비농업 일자리 +50천명" in job_ev["actualText"]
+    assert "실업률 4.0%" in job_ev["actualText"]
+    # 미래 일정·다른 나라 일정은 건드리지 않는다
+    assert [e for e in cal if e["id"] == "cpi-future"][0]["actualText"] is None
+    assert [e for e in cal if e["id"] == "kr-cpi"][0]["actualText"] is None
+    # 정렬과 범위 메타 갱신
+    assert [e["at"] for e in cal] == sorted(e["at"] for e in cal)
+    assert data["calendar_meta"]["rangeStart"] == "2026-12"
+    assert data["calendar_meta"]["rangeEnd"] == "2027-04"
+    assert "2026.12~2027.04" in data["calendar_meta"]["guideTitle"]
+
+
+def test_frontend_contains_second_upgrade_hooks():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    for token in ("data-open-detail", "detailChartSvg", "detailRelatedNews", "data-detail-range",
+                  "watch-compare-table", "watchIndicatorCompareHtml", "market-dashboard:alerts:v1",
+                  "alert-banner", "data-alert-preset", "renderAlertBanner"):
+        assert token in app
+    assert "alert-banner" in html and "detail-modal-root" in html
+    assert ".detail-dialog" in css and ".alert-banner" in css

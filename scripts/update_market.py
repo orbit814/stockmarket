@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -56,7 +57,39 @@ BASE_HEADERS = {
     "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 TIMEOUT = 20
+# FRED 는 환경에 따라 응답이 아예 오지 않는다. 오래 붙잡지 않고 빨리 실패시켜
+# 대체 소스(미 재무부 금리 CSV)로 넘어가도록 짧게 잡는다.
+FRED_TIMEOUT = 8
 SERIES_MAX_POINTS = 700
+
+# 종목·ETF 상세 차트용 히스토리(최근 2년 주간 종가 + 50일·200일 이동평균선)
+HISTORY_WEEKS = 104
+HISTORY_YEARS = 2
+LEADER_FETCH_RANGE = "3y"  # 2년 구간 시작 시점에도 200일선을 계산하려면 3년 일봉이 필요
+
+# 대체·보강 소스
+TREASURY_YIELD_URL = (
+    "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+    "daily-treasury-rates.csv/{year}/all?type=daily_treasury_yield_curve"
+    "&field_tdr_date_value={year}&page&_format=csv"
+)
+FOMC_CALENDAR_URL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+SLICKCHARTS_SP500_URL = "https://www.slickcharts.com/sp500"
+SLICKCHARTS_NDX_URL = "https://www.slickcharts.com/nasdaq100"
+BLS_API_URL = "https://api.bls.gov/publicAPI/v2/timeseries/data/{series}"
+BLS_SERIES = {
+    "cpi": "CUUR0000SA0",          # CPI-U 전 도시 소비자 물가지수 (계절조정 전)
+    "unemployment": "LNS14000000",  # 실업률
+    "payrolls": "CES0000000001",    # 비농업 총고용 (천명)
+}
+
+MONTH_NAMES = {
+    name.lower(): i
+    for i, name in enumerate(
+        ["January", "February", "March", "April", "May", "June",
+         "July", "August", "September", "October", "November", "December"], 1
+    )
+}
 
 # ---------------------------------------------------------------------------
 # 지표 설정 (스냅샷 HTML 의 카드 메타데이터와 동일)
@@ -410,7 +443,7 @@ def fetch_fred_series(series_id: str, session: requests.Session | None = None) -
     """FRED CSV (일간 공표 시리즈). 예: BAMLH0A0HYM2."""
     s = session or default_session()
     url = "https://fred.stlouisfed.org/graph/fredgraph.csv"
-    r = s.get(url, params={"id": series_id}, timeout=max(TIMEOUT, 25))
+    r = s.get(url, params={"id": series_id}, timeout=FRED_TIMEOUT)
     r.raise_for_status()
     rows = []
     for line in r.text.splitlines():
@@ -460,6 +493,152 @@ def fetch_cnbc_us2y(session: requests.Session | None = None) -> dict:
             except Exception:
                 as_of = None
     return {"value": last, "prev_close": prev, "as_of": as_of or iso_utc(now_utc())}
+
+
+def fetch_treasury_yields(years: list[int] | tuple[int, ...],
+                          session: requests.Session | None = None) -> list[dict]:
+    """미 재무부 일간 금리(파 yield curve) CSV → 2년물 일간 종가 시계열.
+
+    FRED DGS2 가 응답하지 않을 때 쓰는 대체 공개 소스. 날짜 헤더의 '2 Yr' 열을 읽는다.
+    """
+    s = session or default_session()
+    by_date: dict[str, float] = {}
+    for year in sorted(set(int(y) for y in years)):
+        url = TREASURY_YIELD_URL.format(year=year)
+        r = s.get(url, timeout=TIMEOUT)
+        r.raise_for_status()
+        reader = csv.reader(str(r.text).splitlines())
+        header = next(reader, None)
+        if not header:
+            continue
+        cols = {c.strip(): i for i, c in enumerate(header)}
+        idx2 = cols.get("2 Yr")
+        if idx2 is None:
+            continue
+        for row in reader:
+            if len(row) <= idx2:
+                continue
+            raw_date = row[0].strip()
+            raw_val = row[idx2].strip()
+            if not raw_date or not raw_val:
+                continue
+            try:
+                d = datetime.strptime(raw_date, "%m/%d/%Y").date().isoformat()
+                v = float(raw_val)
+            except ValueError:
+                continue
+            if math.isfinite(v):
+                by_date[d] = v
+    series = [{"d": d, "v": by_date[d]} for d in sorted(by_date)]
+    if len(series) < 2:
+        raise ValueError("US Treasury yield curve: not enough rows")
+    return _round_series(series)
+
+
+def _slick_symbols(html_text: str) -> list[str]:
+    """Slickcharts 지수 구성종목 표에서 티커 열(3번째 열)을 뽑는다."""
+    out = []
+    # 페이지의 첫 번째 표(구성종목 목록)만 본다. 아래의 보유비중·섹터 표가 섞이지 않게.
+    first_table = re.search(r"<table[^>]*>(.*?)</table>", html_text, re.S)
+    scope = first_table.group(1) if first_table else html_text
+    for m in re.finditer(r"<tr[^>]*>(.*?)</tr>", scope, re.S):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", m.group(1), re.S)
+        if len(cells) < 3:
+            continue
+        sym = re.sub(r"<[^>]+>", "", cells[2]).strip().upper().replace(".", "-")
+        if re.fullmatch(r"[A-Z0-9\-]{1,10}", sym):
+            out.append(sym)
+    return sorted(set(out))
+
+
+def fetch_index_membership(session: requests.Session | None = None) -> dict:
+    """S&P 500·나스닥100 구성종목 목록(공개 목록, Slickcharts)."""
+    s = session or default_session()
+    result: dict[str, list[str]] = {}
+    for key, url in (("sp500", SLICKCHARTS_SP500_URL), ("nasdaq100", SLICKCHARTS_NDX_URL)):
+        r = s.get(url, timeout=TIMEOUT)
+        r.raise_for_status()
+        syms = _slick_symbols(str(r.text))
+        if len(syms) < 50:
+            raise ValueError(f"{key} membership parse failed ({len(syms)} symbols)")
+        result[key] = syms
+    return result
+
+
+def fetch_fomc_calendar(session: requests.Session | None = None) -> list[dict]:
+    """연준 공식 FOMC 일정 페이지에서 회의 날짜와 의사록 공개일을 뽑는다.
+
+    회의 결정일은 회의 마지막 날 14:00 미국 동부시간(성명 발표 시각)이다.
+    """
+    s = session or default_session()
+    r = s.get(FOMC_CALENDAR_URL, timeout=TIMEOUT)
+    r.raise_for_status()
+    html_text = str(r.text)
+    out: list[dict] = []
+    parts = re.split(r"<h4>\s*<a[^>]*>\s*(\d{4}) FOMC Meetings\s*</a>\s*</h4>", html_text)
+    for i in range(1, len(parts) - 1, 2):
+        year = int(parts[i])
+        body = parts[i + 1].split("<div class=\"panel-heading\"")[0]
+        pairs = list(re.finditer(
+            r"fomc-meeting__month[^>]*>\s*<strong>([A-Za-z]+)</strong>\s*</div>\s*"
+            r"<div[^>]*fomc-meeting__date[^>]*>\s*([^<]+?)\s*</div>", body, re.S))
+        for j, m in enumerate(pairs):
+            month = MONTH_NAMES.get(m.group(1).strip().lower())
+            dm = re.match(r"(\d{1,2})(?:\s*-\s*(\d{1,2}))?", m.group(2).strip())
+            if not month or not dm:
+                continue
+            start_day = int(dm.group(1))
+            end_day = int(dm.group(2) or dm.group(1))
+            try:
+                decision = datetime(year, month, end_day, 14, 0, tzinfo=NEW_YORK)
+            except ValueError:
+                continue
+            block_end = pairs[j + 1].start() if j + 1 < len(pairs) else len(body)
+            block = body[m.end():block_end]
+            rel = re.search(r"\(Released ([A-Za-z]+) ([0-9]{1,2}), ([0-9]{4})\)", block)
+            minutes = None
+            if rel and rel.group(1).strip().lower() in MONTH_NAMES:
+                try:
+                    minutes = datetime(int(rel.group(3)), MONTH_NAMES[rel.group(1).strip().lower()],
+                                       int(rel.group(2)), 14, 0, tzinfo=NEW_YORK)
+                except ValueError:
+                    minutes = None
+            out.append({
+                "year": year, "month": month, "start": start_day, "end": end_day,
+                "decision": decision.astimezone(timezone.utc),
+                "minutes": minutes.astimezone(timezone.utc) if minutes else None,
+            })
+    if not out:
+        raise ValueError("FOMC calendar: no meetings parsed")
+    return out
+
+
+def fetch_bls_series(series_id: str, years: list[int] | tuple[int, ...],
+                     session: requests.Session | None = None) -> dict:
+    """BLS 공개 API → {'YYYY-MM': 값}. 실업률·CPI·비농업 고용 등."""
+    s = session or default_session()
+    r = s.get(BLS_API_URL.format(series=series_id),
+              params={"startyear": str(min(years)), "endyear": str(max(years))}, timeout=TIMEOUT)
+    r.raise_for_status()
+    payload = r.json()
+    if payload.get("status") != "REQUEST_SUCCEEDED":
+        raise ValueError(f"BLS {series_id}: {payload.get('status')}")
+    series = ((payload.get("Results") or {}).get("series") or [{}])[0]
+    rows = series.get("data") or []
+    out: dict[str, float] = {}
+    for row in rows:
+        period = str(row.get("period") or "")
+        if not re.fullmatch(r"M(0[1-9]|1[0-2])", period):
+            continue
+        try:
+            v = float(row.get("value"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(v):
+            out[f"{row.get('year')}-{period[1:]}"] = v
+    if not out:
+        raise ValueError(f"BLS {series_id}: no data")
+    return out
 
 
 def fetch_cnn_fear_greed(session: requests.Session | None = None) -> dict:
@@ -1143,9 +1322,10 @@ def update_indicators(data: dict, session: requests.Session | None = None,
         if sleep:
             time.sleep(sleep)
 
-    # 2) 미국 2년물: CNBC 최신 + FRED DGS2 일간 종가
+    # 2) 미국 2년물: CNBC 최신 + FRED DGS2 일간 종가 (FRED 실패 시 미 재무부 금리 CSV)
     cnbc = None
     fred2 = None
+    us2y_fallback = None
     try:
         cnbc = fetch_cnbc_us2y(session=session)
         mark("cnbc:US2Y", True)
@@ -1156,6 +1336,13 @@ def update_indicators(data: dict, session: requests.Session | None = None,
         mark("fred:DGS2", True)
     except Exception as exc:
         mark("fred:DGS2", False, str(exc))
+        try:
+            this_year = now_utc().year
+            fred2 = fetch_treasury_yields([this_year - 2, this_year - 1, this_year], session=session)
+            us2y_fallback = "treasury"
+            mark("treasury:DGS2", True)
+        except Exception as exc2:
+            mark("treasury:DGS2", False, str(exc2))
     if cnbc is not None or fred2 is not None:
         cur_ind = next(i for i in data["indicators"] if i["id"] == "us2y")
         series = fred2 if fred2 else list(data.get("series", {}).get("us2y", []))
@@ -1167,7 +1354,14 @@ def update_indicators(data: dict, session: requests.Session | None = None,
             dkey = d.astimezone(NEW_YORK).strftime("%Y-%m-%d") if d else now_utc().astimezone(NEW_YORK).strftime("%Y-%m-%d")
             series = [p for p in series if p["d"] != dkey] + [{"d": dkey, "v": cnbc["value"]}]
             series.sort(key=lambda p: p["d"])
-        _apply_indicator(data, "us2y", value, as_of, series)
+        _apply_indicator(
+            data, "us2y", value, as_of, series,
+            as_of_label=None if cnbc is not None else (f"{fred2[-1]['d']} 기준 (일간 공표)" if fred2 else None),
+        )
+        if us2y_fallback == "treasury":
+            ind2y = next(i for i in data["indicators"] if i["id"] == "us2y")
+            ind2y["source"] = "CNBC (최신) · US Treasury 일간 금리 2년물 (FRED 대체)"
+            ind2y["badge"] = "최신값 장중 · 차트는 미 재무부 일간 종가"
     else:
         cur_ind = next(i for i in data["indicators"] if i["id"] == "us2y")
         cur_ind["stale"] = True
@@ -1226,6 +1420,100 @@ def update_indicators(data: dict, session: requests.Session | None = None,
     return status
 
 
+def _moving_average(values: list[float], window: int) -> list[float | None]:
+    """단순 이동평균. 앞쪽 window-1 개 구간은 계산할 값이 없어 None."""
+    out: list[float | None] = []
+    total = 0.0
+    for i, v in enumerate(values):
+        total += v
+        if i >= window:
+            total -= values[i - window]
+        out.append(total / window if i >= window - 1 else None)
+    return out
+
+
+def build_history(series: list[dict], weeks: int = HISTORY_WEEKS,
+                  years: int = HISTORY_YEARS) -> dict | None:
+    """일간 종가 시계열 → 최근 2년 주간(주 마지막 거래일) 종가 + 50일·200일선.
+
+    차트용으로 가볍게 (주당 1포인트) 저장하고, 이동평균선은 일간 종가 전체로 계산해
+    같은 주간 시점마다 함께 저장한다. 2년 최고점·고점 대비·최대 낙폭(MDD)도 일간
+    종가 기준으로 계산한다.
+    """
+    pts = []
+    for p in series or []:
+        try:
+            d = datetime.strptime(str(p["d"]), "%Y-%m-%d").date()
+            v = float(p["v"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if math.isfinite(v) and v > 0:
+            pts.append((d, v))
+    if len(pts) < 2:
+        return None
+    pts.sort(key=lambda x: x[0])
+    # 같은 날짜가 중복되면 마지막 값 사용
+    dedup: list[tuple] = []
+    for d, v in pts:
+        if dedup and dedup[-1][0] == d:
+            dedup[-1] = (d, v)
+        else:
+            dedup.append((d, v))
+    dates = [d for d, _ in dedup]
+    closes = [v for _, v in dedup]
+    if len(closes) < 2:
+        return None
+    ma50 = _moving_average(closes, 50)
+    ma200 = _moving_average(closes, 200)
+    cutoff = dates[-1] - timedelta(days=365 * years + 3)
+
+    last_in_week: dict[tuple[int, int], int] = {}
+    for i, d in enumerate(dates):
+        iso = d.isocalendar()
+        last_in_week[(int(iso[0]), int(iso[1]))] = i
+    week_idx = [i for i in sorted(last_in_week.values()) if dates[i] >= cutoff][-weeks:]
+
+    def _r2(x):
+        return None if x is None else round(float(x), 2)
+
+    hist = {
+        "d": [dates[i].isoformat() for i in week_idx],
+        "c": [_r2(closes[i]) for i in week_idx],
+        "ma50": [_r2(ma50[i]) for i in week_idx],
+        "ma200": [_r2(ma200[i]) for i in week_idx],
+    }
+
+    window_idx = [i for i, d in enumerate(dates) if d >= cutoff]
+    if window_idx:
+        peak_i = max(window_idx, key=lambda i: closes[i])
+        peak = closes[peak_i]
+        running_peak = closes[window_idx[0]]
+        running_date = dates[window_idx[0]]
+        mdd = 0.0
+        mdd_peak = running_date
+        mdd_trough = running_date
+        for i in window_idx:
+            v = closes[i]
+            if v > running_peak:
+                running_peak = v
+                running_date = dates[i]
+            dd = (v / running_peak - 1.0) * 100.0 if running_peak else 0.0
+            if dd < mdd:
+                mdd = dd
+                mdd_peak = running_date
+                mdd_trough = dates[i]
+        hist["stats"] = {
+            "peak": round(peak, 2),
+            "peakDate": dates[peak_i].isoformat(),
+            "fromPeak": round((closes[-1] / peak - 1.0) * 100.0, 2) if peak else None,
+            "mdd": round(mdd, 2),
+            "mddPeakDate": mdd_peak.isoformat(),
+            "mddTroughDate": mdd_trough.isoformat(),
+            "points": len(window_idx),
+        }
+    return hist
+
+
 def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
     """Yahoo 차트 결과에서 가격·기간 수익률·YTD·고점 대비를 계산한다."""
     series = res["series"]
@@ -1239,7 +1527,7 @@ def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
             return round((last / base - 1.0) * 100.0, 4) if base else None
         return None
 
-    ret = {"d1": ret_n(1), "w1": ret_n(5), "m1": ret_n(21), "y1": ret_n(252)}
+    ret = {"d1": ret_n(1), "w1": ret_n(5), "m1": ret_n(21), "m3": ret_n(63), "y1": ret_n(252)}
     year = int(dates[-1][:4])
     prev_year_end = None
     for d, c in zip(dates, closes):
@@ -1272,21 +1560,65 @@ def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
     return out
 
 
+def _ytd_view(items: list[dict], name_fn, sector_fn, total: int, note_prefix: str,
+              as_of: str | None, as_of_label: str, extra: str = "") -> dict | None:
+    """추적 중인 종목 목록에서 실제 YTD 수익률 순위(위·아래)를 계산한다."""
+    rows = []
+    for it in items:
+        ytd_val = it.get("ytd")
+        if ytd_val is None:
+            continue
+        rows.append({
+            "symbol": it.get("symbol"),
+            "name": name_fn(it),
+            "sector": sector_fn(it),
+            "ytd": round(float(ytd_val), 2),
+            "drawdown": it.get("drawdown"),
+        })
+    rows.sort(key=lambda r: r["ytd"], reverse=True)
+    n = len(rows)
+    if n == 0:
+        return None
+    # 위·아래 목록이 겹치지 않도록 각각 min(10, 절반)개씩
+    k = min(10, max(1, n // 2)) if n >= 2 else 1
+    top = [dict(r, rank=i + 1) for i, r in enumerate(rows[:k])]
+    bottom = [dict(r, rank=n - k + 1 + i) for i, r in enumerate(rows[n - k:])]
+    note = (
+        f"대상: {note_prefix} 중 올해 수익률을 계산한 {n}개 · "
+        "계산 기준 최신가 vs 전년 마지막 거래일 종가 (배당 재투자 미반영 가격 수익률) · "
+        f"시세 기준 {as_of_label} · 출처 Yahoo Finance 일간 종가"
+        + (f" · {extra}" if extra else "")
+        + " · 올해 상장해 연초 종가가 없는 종목은 순위에서 제외. "
+        "많이 내린 종목이 저평가라는 뜻은 아니며, 과거 수익률 순위일 뿐 매수 권유가 아닙니다."
+    )
+    return {"top": top, "bottom": bottom, "note": note, "count": n, "total": total,
+            "asOfLabel": as_of_label, "asOf": as_of}
+
+
 def update_leaders(data: dict, session: requests.Session | None = None,
                    status: dict | None = None, sleep: float = 0.0) -> dict:
-    """주도주 ETF 42개 + 시총 상위주 32개를 Yahoo 차트로 갱신한다."""
+    """주도주 ETF 42개 + 시총 상위주 32개를 Yahoo 차트로 갱신한다.
+
+    각 종목의 2년 주간 히스토리(50일·200일선 포함)를 저장하고, 이 74개 종목·ETF의
+    실제 200일선 상회 비율(시장 폭)과 실제 YTD 순위를 매번 다시 계산한다.
+    """
     session = session or default_session()
     status = status if status is not None else {}
     leaders = data.setdefault("leaders", {})
     etfs = leaders.get("etfs") or []
     mega = leaders.get("mega") or []
+    hist_all = data.setdefault("history", {})
     ok = fail = 0
-    for items, label in ((etfs, "etf"), (mega, "mega")):
+    for items in (etfs, mega):
         for i, item in enumerate(items):
             sym = item["symbol"]
             try:
-                res = fetch_yahoo_chart(sym, "2y", "1d", session=session)
-                items[i] = _compute_leader_metrics(sym, res, item)
+                res = fetch_yahoo_chart(sym, LEADER_FETCH_RANGE, "1d", session=session)
+                merged = _compute_leader_metrics(sym, res, item)
+                hist = build_history(res.get("series") or [])
+                if hist:
+                    hist_all[sym] = hist
+                items[i] = merged
                 ok += 1
             except Exception:
                 item["stale"] = True
@@ -1297,33 +1629,114 @@ def update_leaders(data: dict, session: requests.Session | None = None,
     # 시총 순 정렬 (시총 없는 종목은 뒤로)
     leaders["mega"] = sorted(mega, key=lambda m: (m.get("marketCap") is None, -(m.get("marketCap") or 0)))
     leaders["etfs"] = etfs
-    as_ofs = [e.get("asOf") for e in leaders["etfs"] + leaders["mega"] if e.get("asOf")]
+    tracked = leaders["etfs"] + leaders["mega"]
+    as_ofs = [e.get("asOf") for e in tracked if e.get("asOf")]
     leaders["asOf"] = max(as_ofs) if as_ofs else None
     leaders["queriedAt"] = iso_utc(now_utc())
     leaders["ok_count"] = ok
     leaders["fail_count"] = fail
 
-    # 섹터·테마 ETF YTD 순위는 ETF 시세에서 매번 다시 계산한다.
+    # --- 200일선 상회 여부와 시장 폭 -------------------------------------
+    def _above200(sym: str) -> bool | None:
+        h = hist_all.get(sym) or {}
+        cs = h.get("c") or []
+        mas = h.get("ma200") or []
+        if not cs or not mas or mas[-1] in (None, 0):
+            return None
+        return float(cs[-1]) >= float(mas[-1])
+
+    for item in tracked:
+        ab = _above200(item["symbol"])
+        if ab is not None:
+            item["above200"] = bool(ab)
+
+    def _breadth_of(rows: list[dict]) -> dict | None:
+        flags = [r["above200"] for r in rows if isinstance(r.get("above200"), bool)]
+        if not flags:
+            return None
+        above = sum(1 for f in flags if f)
+        return {"above": above, "total": len(flags), "pct": round(above / len(flags) * 100.0, 1)}
+
+    b_all = _breadth_of(tracked)
+    b_stocks = _breadth_of(leaders["mega"])
+    b_etfs = _breadth_of(leaders["etfs"])
+    if b_all:
+        hist_dates = [hist_all[s]["d"][-1] for s in
+                      {x["symbol"] for x in tracked if isinstance(x.get("above200"), bool)}
+                      if hist_all.get(s) and hist_all[s].get("d")]
+        n_stocks, n_etfs = len(leaders["mega"]), len(leaders["etfs"])
+        breadth = {
+            "pct": b_all["pct"], "above": b_all["above"], "total": b_all["total"],
+            "date": max(hist_dates) if hist_dates else None,
+            "source": (
+                f"이 대시보드가 추적하는 주식 {n_stocks}개·ETF {n_etfs}개 중 최신 종가가 자기 200일 이동평균선 위에 있는 종목 비율"
+                f" ({b_all['above']}/{b_all['total']} · 200일 자료가 없는 종목은 분모에서 제외) · "
+                "Yahoo Finance 일간 종가로 매 갱신마다 다시 계산"
+            ),
+            "breakdown": {"stocks": b_stocks, "etfs": b_etfs},
+            "updatedAt": iso_utc(now_utc()),
+        }
+        risk = data.setdefault("risk", {})
+        risk["breadth"] = breadth
+
+    # --- 지수 구성종목 여부(S&P 500 · 나스닥100) ---------------------------
+    try:
+        membership = fetch_index_membership(session=session)
+        sp_set = {str(s).upper().replace(".", "-") for s in (membership.get("sp500") or [])}
+        nd_set = {str(s).upper().replace(".", "-") for s in (membership.get("nasdaq100") or [])}
+        if not sp_set or not nd_set:
+            raise ValueError("membership lists empty")
+        for m in leaders["mega"]:
+            key = str(m.get("symbol", "")).upper().replace(".", "-")
+            m["inSp500"] = key in sp_set
+            m["inNasdaq100"] = key in nd_set
+        status["index:membership"] = f"ok (S&P 500 {len(sp_set)} · 나스닥100 {len(nd_set)})"
+    except Exception as exc:
+        # 실패하면 직전 갱신에서 저장한 구성종목 표시를 그대로 쓴다.
+        status["index:membership"] = f"fallback: {str(exc)[:120]}"
+
+    # --- YTD 순위: 추적 중인 주식·ETF의 실제 YTD로 매번 다시 계산 -----------
     ytd = leaders.setdefault("ytd", {})
-    universe = [e for e in leaders["etfs"] if e.get("group") in ("섹터", "테마") and e.get("ytd") is not None]
-    if len(universe) >= 10:
-        ordered = sorted(universe, key=lambda e: e["ytd"], reverse=True)
-        n = len(ordered)
-        top = [{
-            "rank": i + 1, "symbol": e["symbol"], "name": f"{e['theme']} ETF",
-            "sector": f"{e['group']} ETF", "ytd": e["ytd"], "drawdown": e.get("drawdown"),
-        } for i, e in enumerate(ordered[:10])]
-        bottom_slice = ordered[-10:]
-        bottom = [{
-            "rank": n - 9 + i, "symbol": e["symbol"], "name": f"{e['theme']} ETF",
-            "sector": f"{e['group']} ETF", "ytd": e["ytd"], "drawdown": e.get("drawdown"),
-        } for i, e in enumerate(bottom_slice)]
-        etf_view = ytd.setdefault("etf", {})
-        etf_view["top"] = top
-        etf_view["bottom"] = bottom
-        etf_view["count"] = n
-        etf_view["total"] = n
-        etf_view["asOf"] = leaders["asOf"]
+    as_of_iso = leaders.get("asOf")
+    as_of_label = kst_label(as_of_iso) if as_of_iso else "—"
+
+    if any(isinstance(m.get("inSp500"), bool) for m in leaders["mega"]):
+        sp_items = [m for m in leaders["mega"] if m.get("inSp500") is True]
+        view = _ytd_view(
+            sp_items, lambda m: m.get("name") or m["symbol"], lambda m: m.get("sector") or "주식",
+            len(sp_items),
+            f"이 대시보드가 추적하는 시총 상위 주식 중 S&P 500 구성종목 {len(sp_items)}개 (S&P 500 전체 500개가 아닌 추적 대표주 기준)",
+            as_of_iso, as_of_label, "구성종목 목록은 Slickcharts 공개 목록 기준",
+        )
+        if view:
+            ytd["sp500"] = view
+        nd_items = [m for m in leaders["mega"] if m.get("inNasdaq100") is True]
+        view = _ytd_view(
+            nd_items, lambda m: m.get("name") or m["symbol"], lambda m: m.get("sector") or "주식",
+            len(nd_items),
+            f"이 대시보드가 추적하는 시총 상위 주식 중 나스닥100 구성종목 {len(nd_items)}개 (나스닥100 전체가 아닌 추적 대표주 기준)",
+            as_of_iso, as_of_label, "구성종목 목록은 Slickcharts 공개 목록 기준",
+        )
+        if view:
+            ytd["nasdaq100"] = view
+
+    sec_theme = [e for e in leaders["etfs"] if e.get("group") in ("섹터", "테마")]
+    view = _ytd_view(
+        sec_theme, lambda e: f"{e.get('theme') or e['symbol']} ETF", lambda e: f"{e.get('group')} ETF",
+        len(sec_theme), f"이 대시보드가 추적하는 섹터·테마 ETF {len(sec_theme)}개 전체",
+        as_of_iso, as_of_label,
+    )
+    if view:
+        ytd["etf"] = view
+
+    view = _ytd_view(
+        leaders["etfs"], lambda e: f"{e.get('theme') or e['symbol']} ETF", lambda e: f"{e.get('group')} ETF",
+        len(leaders["etfs"]),
+        f"이 대시보드가 추적하는 ETF {len(leaders['etfs'])}개 전체(시장·섹터·테마·원자재·채권·국가)",
+        as_of_iso, as_of_label,
+    )
+    if view:
+        ytd["etf_all"] = view
     return status
 
 
@@ -1350,19 +1763,158 @@ def update_news(data: dict, session: requests.Session | None = None,
     return status
 
 
+def update_calendar(data: dict, session: requests.Session | None = None,
+                    status: dict | None = None, now: datetime | None = None) -> dict:
+    """경제 캘린더 자동 보강.
+
+    - 연준 공식 FOMC 일정 페이지에서 회의·의사록 공개일을 읽어 빠진 일정을 추가한다.
+    - BLS 공개 API 에서 CPI(전년·전월 대비)와 고용보고서(비농업 일자리·실업률) 실제값을 읽어
+      이미 발표된 이벤트의 실제값을 채운다.
+    실패하면 기존 캘린더를 그대로 두고 status 에 fallback 만 남긴다.
+    """
+    session = session or default_session()
+    status = status if status is not None else {}
+    now = now or now_utc()
+    cal = data.setdefault("calendar", [])
+    if not isinstance(cal, list):
+        cal = []
+        data["calendar"] = cal
+
+    def _has_near(title_prefix: str, when: datetime, days: float = 1.5) -> bool:
+        for e in cal:
+            if not str(e.get("title", "")).startswith(title_prefix):
+                continue
+            t = parse_iso(e.get("at"))
+            if t and abs((t - when).total_seconds()) <= days * 86400:
+                return True
+        return False
+
+    added = 0
+    try:
+        meetings = fetch_fomc_calendar(session=session)
+        for mt in meetings:
+            decision = mt["decision"]
+            if decision >= now - timedelta(days=30):
+                # 같은 무렵(±2일)에 이미 FOMC 관련 일정이 있으면 중복·충돌을 피해 건너뛴다.
+                if not _has_near("FOMC", decision, days=2.0):
+                    d = decision.astimezone(NEW_YORK)
+                    cal.append({
+                        "id": f"fomc-auto-{d.strftime('%Y%m%d')}",
+                        "title": "FOMC 금리 결정", "country": "미국", "agency": "연준",
+                        "at": iso_utc(decision), "major": True,
+                        "note": f"{mt['year']}년 {mt['month']}월 {mt['start']}~{mt['end']}일 회의",
+                        "sourceName": "미 연준(Federal Reserve) FOMC 일정",
+                        "sourceUrl": FOMC_CALENDAR_URL,
+                        "actualText": None, "prevText": None, "marketMove": None,
+                    })
+                    added += 1
+            minutes = mt.get("minutes")
+            if minutes and now - timedelta(days=90) <= minutes <= now + timedelta(days=400):
+                if not _has_near("FOMC 의사록", minutes, days=1.5):
+                    d = minutes.astimezone(NEW_YORK)
+                    cal.append({
+                        "id": f"fomc-minutes-auto-{d.strftime('%Y%m%d')}",
+                        "title": "FOMC 의사록 공개", "country": "미국", "agency": "연준",
+                        "at": iso_utc(minutes), "major": True,
+                        "note": f"{mt['month']}월 {mt['start']}~{mt['end']}일 회의 의사록",
+                        "sourceName": "미 연준(Federal Reserve) FOMC 일정",
+                        "sourceUrl": FOMC_CALENDAR_URL,
+                        "actualText": None, "prevText": None, "marketMove": None,
+                    })
+                    added += 1
+        status["calendar:fomc"] = f"ok ({len(meetings)} meetings, {added} added)"
+    except Exception as exc:
+        status["calendar:fomc"] = f"fallback: {str(exc)[:120]}"
+
+    # BLS 공개 API 실제값 채우기 (CPI · 고용보고서)
+    filled = 0
+    try:
+        cur_year = now.astimezone(NEW_YORK).year
+        years = [cur_year - 1, cur_year]
+        cpi = fetch_bls_series(BLS_SERIES["cpi"], years, session=session)
+        pay = fetch_bls_series(BLS_SERIES["payrolls"], years, session=session)
+        unemp = fetch_bls_series(BLS_SERIES["unemployment"], years, session=session)
+
+        def _mk(y: int, m: int) -> str:
+            return f"{y:04d}-{m:02d}"
+
+        def _prev(y: int, m: int) -> str:
+            return _mk(y - 1, 12) if m == 1 else _mk(y, m - 1)
+
+        for ev in cal:
+            if ev.get("actualText"):
+                continue
+            at = parse_iso(ev.get("at"))
+            if not at or at > now:
+                continue
+            m = re.match(r"(\d{4})년\s*(\d{1,2})월분", str(ev.get("note") or ""))
+            if not m:
+                continue
+            y, mo = int(m.group(1)), int(m.group(2))
+            if y < min(years) or y > max(years):
+                continue
+            k = _mk(y, mo)
+            title = str(ev.get("title") or "")
+            if title == "미국 소비자물가(CPI)":
+                cur = cpi.get(k)
+                prev = cpi.get(_prev(y, mo))
+                year_ago = cpi.get(_mk(y - 1, mo))
+                if cur and prev and year_ago:
+                    yoy = (cur / year_ago - 1.0) * 100.0
+                    mom = (cur / prev - 1.0) * 100.0
+                    ev["actualText"] = f"전년 대비 {yoy:+.1f}% · 전월 대비 {mom:+.1f}%"
+                    ev["actualSource"] = "BLS CPI-U (계절조정 전)"
+                    filled += 1
+            elif title == "미국 고용보고서":
+                cur = pay.get(k)
+                prev = pay.get(_prev(y, mo))
+                ur = unemp.get(k)
+                if cur is not None and prev is not None and ur is not None:
+                    ev["actualText"] = f"비농업 일자리 {cur - prev:+,.0f}천명 · 실업률 {ur:.1f}%"
+                    ev["actualSource"] = "BLS 고용상황 보고서"
+                    filled += 1
+        status["calendar:bls"] = f"ok ({filled} actuals filled)"
+    except Exception as exc:
+        status["calendar:bls"] = f"fallback: {str(exc)[:120]}"
+
+    # 날짜순 정렬 및 범위 메타 갱신
+    cal.sort(key=lambda e: str(e.get("at") or ""))
+    month_keys = []
+    for e in cal:
+        t = parse_iso(e.get("at"))
+        if t:
+            month_keys.append(t.astimezone(KST).strftime("%Y-%m"))
+    if month_keys:
+        meta = data.setdefault("calendar_meta", {})
+        meta["rangeStart"] = min(month_keys)
+        meta["rangeEnd"] = max(month_keys)
+        meta["lastAutoUpdate"] = iso_utc(now)
+        meta["guideTitle"] = (
+            f"수록 {meta['rangeStart'].replace('-', '.')}~{meta['rangeEnd'].replace('-', '.')} · 예상치 미제공 ? 자세히"
+        )
+        meta["autoSources"] = "연준 FOMC 일정 · BLS 공개 API 실제값 (실패 시 기존 일정 유지)"
+    return status
+
+
 def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Session | None = None,
                now: datetime | None = None, skip_leaders: bool = False,
-               skip_news: bool = False, sleep: float = 0.0, dry_run: bool = False) -> dict:
+               skip_news: bool = False, skip_calendar: bool = False,
+               sleep: float = 0.0, dry_run: bool = False) -> dict:
     """전체 갱신을 실행하고 JSON 파일에 저장한다. 요약 dict 를 반환."""
     data_path = Path(data_path)
     with open(data_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     session = session or default_session()
     now = now or now_utc()
+    today_kst = now.astimezone(KST).strftime("%Y-%m-%d")
     status: dict = {}
     update_indicators(data, session=session, status=status, sleep=sleep)
     if not skip_leaders:
         update_leaders(data, session=session, status=status, sleep=sleep)
+        # 시장 폭(breadth)이 새로 계산됐으므로 위험도·신호·경보를 다시 계산한다.
+        data["risk"] = compute_risk(data, today=today_kst)
+    if not skip_calendar:
+        update_calendar(data, session=session, status=status, now=now)
     if not skip_news:
         update_news(data, session=session, status=status, now=now)
     data["updated_at"] = iso_utc(now)
@@ -1383,11 +1935,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data", default=str(DEFAULT_DATA_PATH), help="market_data.json 경로")
     parser.add_argument("--skip-leaders", action="store_true", help="주도주 ETF/빅테크 갱신 건너뛰기")
     parser.add_argument("--skip-news", action="store_true", help="뉴스 갱신 건너뛰기")
+    parser.add_argument("--skip-calendar", action="store_true", help="경제 캘린더 보강 건너뛰기")
     parser.add_argument("--sleep", type=float, default=0.15, help="Yahoo 요청 간 대기(초)")
     parser.add_argument("--dry-run", action="store_true", help="파일을 쓰지 않고 결과만 출력")
     args = parser.parse_args(argv)
     t0 = time.time()
     summary = run_update(args.data, skip_leaders=args.skip_leaders, skip_news=args.skip_news,
+                         skip_calendar=args.skip_calendar,
                          sleep=args.sleep, dry_run=args.dry_run)
     print(json.dumps({"summary": summary, "elapsed_sec": round(time.time() - t0, 1)},
                      ensure_ascii=False, indent=2))

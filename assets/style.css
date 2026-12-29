@@ -310,3 +310,79 @@ html.js .tab-section:target{display:block}
 .stock-result-row .sr-side{text-align:right;flex-shrink:0}
 .stock-result-row .pill-btn{min-height:36px;padding:4px 10px;font-size:12px}
 .updated-line{margin:2px 0 0}
+
+/* ---- 2차 업그레이드: 상세 모달 · 알림 배너 · 관심 비교 ---- */
+.clickable{cursor:pointer}
+.leader-row.clickable:hover,.leader-row.clickable:active{background:var(--surface2)}
+.treemap-tile{cursor:pointer}
+.link-btn{border:0;background:transparent;color:var(--accent);padding:0;min-height:32px;font:inherit;text-align:left;text-decoration:underline}
+.stock-open{border:0;background:transparent;color:var(--text);padding:0;font:inherit;text-align:left;cursor:pointer}
+.stock-grid{display:grid;grid-template-columns:1fr;gap:6px;margin-top:6px}
+@media(min-width:640px){.stock-grid{grid-template-columns:1fr 1fr}}
+.stock-card{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);padding:6px 10px;font-size:13px;text-align:left}
+.stock-card:hover,.stock-card:active{background:var(--surface2)}
+.stock-card-sym{flex:0 0 56px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stock-card-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
+.stock-card-ret{flex:0 0 52px;text-align:right;font-size:12px;font-weight:700;white-space:nowrap}
+
+/* 상단 알림 배너 */
+.alert-banner{margin:0 0 10px;border:2px solid var(--danger);border-radius:12px;background:color-mix(in srgb,var(--danger) 14%,var(--surface));padding:10px 14px;font-size:14px;line-height:1.5;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;box-shadow:0 4px 14px rgba(185,28,28,.18)}
+.alert-banner[hidden]{display:none}
+.alert-banner-title{color:var(--danger);font-weight:900}
+.alert-banner-item{font-weight:700}
+.alert-banner a{margin-left:auto;font-size:12px;font-weight:800}
+
+/* 종목·ETF 상세 모달 */
+body.modal-open{overflow:hidden}
+#detail-modal-root{display:none}
+#detail-modal-root.open{display:block}
+.detail-backdrop{position:fixed;inset:0;background:rgba(16,24,40,.6);z-index:10000}
+.detail-dialog{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10001;width:min(940px,calc(100vw - 16px));max-height:calc(100dvh - 20px);overflow-y:auto;overscroll-behavior:contain;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:16px;padding:16px;box-shadow:0 24px 70px rgba(0,0,0,.45)}
+@media(min-width:640px){.detail-dialog{padding:20px}}
+.detail-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.detail-head h2{font-size:22px;margin:0;line-height:1.25}
+.detail-name{font-size:15px;font-weight:700;color:var(--dim)}
+.detail-actions{display:flex;gap:6px;align-items:center;flex-shrink:0}
+.detail-actions .pill-btn{min-height:36px;padding:4px 10px;font-size:12px}
+.detail-close{width:40px;height:40px;min-height:40px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:16px;font-weight:800}
+.detail-price-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;margin-top:8px;font-size:14px}
+.detail-price{font-size:28px;font-weight:800}
+.detail-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+@media(min-width:640px){.detail-stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.detail-stat{border:1px solid var(--border);border-radius:10px;background:var(--surface2);padding:8px 10px;min-width:0}
+.detail-stat-label{font-size:12px;font-weight:700;color:var(--dim)}
+.detail-stat-value{font-size:18px;font-weight:800;line-height:1.25}
+.detail-stat-sub{font-size:11px;color:var(--dim);line-height:1.35;margin-top:2px;word-break:keep-all}
+.detail-chart-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-top:16px}
+.detail-chart-head h3{font-size:15px;margin:0}
+.detail-chart-head .chip-row{margin:0}
+.detail-legend{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;font-size:12px;margin:4px 0}
+.detail-chart{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:4px}
+.detail-chart svg{display:block;width:100%;height:auto}
+.detail-nochart{padding:24px 8px;text-align:center}
+.detail-news-title{font-size:15px;margin:16px 0 6px}
+.detail-news{list-style:none;margin:0;padding:0}
+.detail-news li{padding:8px 0;border-bottom:1px solid var(--border);font-size:14px;line-height:1.4}
+.detail-news a{font-weight:700;text-decoration:none;color:var(--text)}
+.detail-news a:hover{text-decoration:underline}
+.detail-news-meta{display:block;font-size:12px;color:var(--dim);margin-top:2px}
+.detail-foot{margin-top:10px}
+
+/* 관심·설정: 비교표·알림 기준선 */
+.watch-compare-table{min-width:560px}
+.watch-compare-table td,.watch-compare-table th{white-space:nowrap}
+.watch-ind-compare{margin-top:14px;border-top:1px solid var(--border);padding-top:8px}
+.watch-ind-compare summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:14px;font-weight:800}
+.watch-ind-compare svg{display:block;width:100%;height:auto}
+.alert-rules{list-style:none;margin:8px 0 0;padding:0}
+.alert-rule{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:10px 0;border-bottom:1px solid var(--border);font-size:14px}
+.alert-rule.met{background:color-mix(in srgb,var(--danger) 10%,transparent);border-radius:10px;padding:10px 8px}
+.alert-rule-text{flex:1;min-width:150px}
+.alert-rule .pill-btn{min-height:36px;padding:4px 10px;font-size:12px}
+.alert-badge{font-size:12px;font-weight:800;border-radius:999px;padding:3px 10px;border:1px solid var(--border);background:var(--surface2);color:var(--dim)}
+.alert-badge.met{background:var(--danger);border-color:var(--danger);color:#fff}
+.preset-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.alert-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.alert-form select,.alert-form input{min-height:44px;border:1px solid var(--border);border-radius:10px;padding:4px 10px;background:var(--surface);max-width:100%}
+.alert-form input{width:120px}
+@media(prefers-color-scheme:dark){.detail-backdrop{background:rgba(0,0,0,.68)}}
