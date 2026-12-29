@@ -386,3 +386,25 @@ body.modal-open{overflow:hidden}
 .alert-form select,.alert-form input{min-height:44px;border:1px solid var(--border);border-radius:10px;padding:4px 10px;background:var(--surface);max-width:100%}
 .alert-form input{width:120px}
 @media(prefers-color-scheme:dark){.detail-backdrop{background:rgba(0,0,0,.68)}}
+
+/* ---- 3차 업그레이드: 오늘의 시장 요약 브리핑 · 시장 필터 · CSV 내보내기 ---- */
+.market-filter-row{align-items:center}
+.market-filter-label{font-size:12px;font-weight:700;margin-right:2px}
+.briefing-card{border-left:4px solid var(--accent)}
+.briefing-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 10px}
+.briefing-head h2{margin:0}
+.briefing-headline{font-size:15px;font-weight:800;margin:8px 0 0;word-break:keep-all}
+.briefing-summary{font-size:13px;color:var(--dim);line-height:1.55;margin:4px 0 0;word-break:keep-all}
+.briefing-cp-title{font-size:14px;margin:12px 0 6px}
+.briefing-checkpoints{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.briefing-checkpoint{display:flex;gap:10px;align-items:flex-start;background:var(--surface2);border:1px solid var(--border);border-left:4px solid var(--warn);border-radius:10px;padding:8px 10px}
+.briefing-checkpoint.tone-warn{border-left-color:var(--danger)}
+.briefing-checkpoint.tone-good{border-left-color:var(--ok)}
+.briefing-checkpoint.tone-watch{border-left-color:var(--warn)}
+.briefing-cp-num{flex:0 0 24px;width:24px;height:24px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center}
+.briefing-cp-body{flex:1;min-width:0}
+.briefing-cp-label{font-size:13px;font-weight:800}
+.briefing-tone{font-size:11px;font-weight:700;border:1px solid var(--border);border-radius:999px;padding:1px 6px;margin-left:4px;color:var(--dim)}
+.briefing-checkpoint.tone-warn .briefing-tone{color:var(--danger);border-color:var(--danger)}
+.briefing-checkpoint.tone-good .briefing-tone{color:var(--ok);border-color:var(--ok)}
+.briefing-cp-text{font-size:13px;line-height:1.55;margin:4px 0 0;word-break:keep-all}

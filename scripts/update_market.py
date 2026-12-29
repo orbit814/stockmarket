@@ -220,6 +220,49 @@ CNN_RATING_KO = {
     "extreme greed": "극단 탐욕",
 }
 
+# ---------------------------------------------------------------------------
+# 국내 대표주·ETF 설정 (Yahoo Finance .KS 심볼 · 시장 구분 market="KR")
+#   - 미국 74종목·ETF 와 별도 목록(leaders.kr)으로 저장한다.
+#   - 시가총액은 Yahoo chart API 가 제공하지 않아 국내 종목은 시총 순위·트리맵에서 제외한다.
+# ---------------------------------------------------------------------------
+KR_STOCKS = [
+    {"symbol": "005930.KS", "name": "삼성전자", "sector": "반도체"},
+    {"symbol": "000660.KS", "name": "SK하이닉스", "sector": "반도체"},
+    {"symbol": "373220.KS", "name": "LG에너지솔루션", "sector": "2차전지"},
+    {"symbol": "207940.KS", "name": "삼성바이오로직스", "sector": "바이오"},
+    {"symbol": "005380.KS", "name": "현대차", "sector": "자동차"},
+    {"symbol": "012450.KS", "name": "한화에어로스페이스", "sector": "방산"},
+    {"symbol": "267260.KS", "name": "HD현대일렉트릭", "sector": "전력기기"},
+    {"symbol": "035420.KS", "name": "NAVER", "sector": "인터넷"},
+    {"symbol": "105560.KS", "name": "KB금융", "sector": "금융"},
+    {"symbol": "005490.KS", "name": "POSCO홀딩스", "sector": "철강·소재"},
+]
+KR_ETFS = [
+    {"symbol": "069500.KS", "name": "KODEX 200", "theme": "코스피200", "group": "시장"},
+    {"symbol": "360750.KS", "name": "TIGER 미국S&P500", "theme": "미국 S&P 500", "group": "국가"},
+    {"symbol": "133690.KS", "name": "TIGER 미국나스닥100", "theme": "미국 나스닥100", "group": "국가"},
+    {"symbol": "396500.KS", "name": "TIGER 반도체TOP10", "theme": "반도체 TOP10", "group": "섹터"},
+    {"symbol": "091160.KS", "name": "KODEX 반도체", "theme": "반도체", "group": "섹터"},
+    {"symbol": "305720.KS", "name": "KODEX 2차전지산업", "theme": "2차전지 산업", "group": "테마"},
+]
+KR_ASSET_COUNT = len(KR_STOCKS) + len(KR_ETFS)
+
+
+def kr_asset_templates() -> list[dict]:
+    """국내 추적 종목의 정적 메타 템플릿(동적 값은 갱신 시 채운다)."""
+    out: list[dict] = []
+    for s in KR_STOCKS:
+        out.append({
+            "symbol": s["symbol"], "name": s["name"], "sector": s["sector"],
+            "kind": "stock", "market": "KR", "currency": "KRW",
+        })
+    for e in KR_ETFS:
+        out.append({
+            "symbol": e["symbol"], "name": e["name"], "theme": e["theme"], "group": e["group"],
+            "kind": "etf", "market": "KR", "currency": "KRW",
+        })
+    return out
+
 # 뉴스 수집 설정 -----------------------------------------------------------------
 NEWS_QUERIES = [
     ("연준 금리", "연준·금리"),
@@ -1220,6 +1263,166 @@ def compute_risk(data: dict, today: str | None = None) -> dict:
             "title": title, "desc": desc, "short": short, "since": since,
         })
 
+    # --- 오늘의 시장 요약 브리핑 (규칙 기반 · 체크포인트 3가지) ---------------
+    top_group = max(groups, key=lambda g: g["score"])
+    low_group = min(groups, key=lambda g: g["score"])
+    breadth_ratio = (
+        f"{breadth.get('above')}/{breadth.get('total')}"
+        if breadth.get("total") not in (None, 0) else "—"
+    )
+    cnn_rating = str((inds.get("cnn") or {}).get("rating") or "").strip()
+    cnn_txt = f"{cnn:.1f}" + (f" {cnn_rating}" if cnn_rating else "")
+    vix_d1_pct = chg("vix", "d1", "pct")
+    move_d1_pt = chg("move", "d1", "abs")
+    us10y_m1_bp = chg("us10y", "m1", "abs") * 100
+
+    # 1) 금리: 10년-2년 금리차 + 10년물 수준
+    if spread < 0:
+        rates_pri, rates_tone = 3, "warn"
+        rates_text = (
+            f"10년-2년 금리차 {spread:+.2f}%p로 역전 — 경기 둔화 우려를 시사하는 구간입니다. "
+            f"미국 10년물은 {v10:.2f}%입니다."
+        )
+    else:
+        if v10 >= 5.0 or spread < 0.25:
+            rates_pri = 3 if v10 >= 5.0 else 2
+        elif v10 >= 4.75:
+            rates_pri = 2
+        else:
+            rates_pri = 1
+        rates_tone = "warn" if v10 >= 4.75 else ("watch" if v10 >= 4.5 or spread < 0.25 else "good")
+        if v10 >= 4.75:
+            rates_level = f"4.75% 주의선 위({(v10 - 4.75) * 100:+.0f}bp)"
+        elif v10 >= 4.5:
+            rates_level = f"4.75% 주의선까지 {(4.75 - v10) * 100:.0f}bp"
+        else:
+            rates_level = "4.5% 아래 안정 구간"
+        rates_text = (
+            f"10년-2년 금리차 {spread:+.2f}%p(정상·역전 아님) · 미국 10년물 {v10:.2f}%로 {rates_level} · "
+            f"10년물 1개월 변화 {us10y_m1_bp:+.0f}bp."
+        )
+
+    # 2) 변동성: VIX · MOVE
+    vix_level = "위험" if vix >= 30 else ("경계" if vix >= 20 else "안정")
+    move_level = "위험" if move >= 120 else ("경계" if move >= 80 else "안정")
+    vol_tone = "warn" if (vix >= 30 or move >= 120) else ("watch" if (vix >= 20 or move >= 80) else "good")
+    vol_pri = 3 if vol_tone == "warn" else (2 if vol_tone == "watch" else 1)
+    vol_bits = []
+    if abs(move_d1_pt) >= 5:
+        vol_bits.append(f"MOVE 전일 {move_d1_pt:+.1f}pt")
+    if abs(vix_d1_pct) >= 10:
+        vol_bits.append(f"VIX 전일 {vix_d1_pct:+.1f}%")
+    vol_text = f"VIX {vix:.1f}({vix_level}) · MOVE {move:.1f}({move_level})"
+    if vol_bits:
+        vol_text += " · " + " · ".join(vol_bits)
+    if move >= 80 and vix < 20:
+        vol_state = "채권 변동성이 주식보다 먼저 경계 신호를 보냅니다."
+    elif move >= 80 and vix >= 20:
+        vol_state = "채권·주식 모두 변동성이 큰 구간입니다."
+    else:
+        vol_state = "변동성은 아직 안정 구간입니다."
+    vol_text += " — " + vol_state
+
+    # 3) 시장 폭 (200일선 상회 비율)
+    if b_pct < 40:
+        b_pri, b_tone, b_state = 3, "warn", "40% 아래"
+    elif b_pct < 50:
+        b_pri, b_tone, b_state = 2, "watch", "50% 주의선 아래"
+    elif b_pct <= 55:
+        b_pri, b_tone, b_state = 2, "watch", "50% 주의선 부근"
+    else:
+        b_pri, b_tone, b_state = 1, "good", "50% 주의선 위"
+    breadth_text = f"시장 폭 {b_pct:.1f}%({breadth_ratio}, 200일선 위) — {b_state}."
+
+    # 4) 공포·탐욕지수
+    if cnn < 10 or cnn >= 90:
+        s_pri, s_tone = 3, "warn"
+    elif cnn < 25 or cnn >= 75:
+        s_pri, s_tone = 2, "watch"
+    else:
+        s_pri, s_tone = 1, "good"
+    if cnn < 10:
+        sent_state = "극단 공포(10 미만) 구간"
+    elif cnn < 25:
+        sent_state = "공포 구간"
+    elif cnn >= 90:
+        sent_state = "극단 탐욕 구간"
+    elif cnn >= 75:
+        sent_state = "탐욕 구간"
+    else:
+        sent_state = f"극단 공포(10 미만)까지 {max(0.0, cnn - 10):.1f}p"
+    sentiment_text = f"CNN 공포·탐욕지수 {cnn_txt} — {sent_state}."
+
+    # 5) 신용
+    if hy >= 5.0:
+        c_pri, c_tone = 3, "warn"
+    elif hy >= 4.0:
+        c_pri, c_tone = 2, "watch"
+    else:
+        c_pri, c_tone = 1, "good"
+    credit_text = (
+        f"하이일드 스프레드 {hy:.2f}%(주의선 4% {'위' if hy >= 4.0 else '아래'}) · "
+        f"1주 {hy_w1_bp:+.0f}bp — "
+        + ("신용 경계가 넓어지는 중입니다." if hy_w1_bp > 0 and hy >= 4.0 else
+           "신용 경계가 완화됐습니다." if hy_w1_bp <= 0 else "신용 스프레드를 지켜보세요.")
+    )
+
+    # 6) 지수 추세
+    if not spx200["above"] and not ndx200["above"]:
+        t_pri, t_tone, t_state = 3, "warn", "두 지수 모두 200일선 아래."
+    elif not spx200["above"] or not ndx200["above"]:
+        t_pri, t_tone, t_state = 2, "watch", "지수 흐름이 엇갈립니다."
+    else:
+        t_pri, t_tone, t_state = 1, "good", "두 지수 모두 200일선 위."
+    trend_text = (
+        f"S&P 500 200일선 {'위' if spx200['above'] else '아래'} {spx200['pct']:+.1f}% · "
+        f"나스닥100 {'위' if ndx200['above'] else '아래'} {ndx200['pct']:+.1f}% — {t_state}"
+    )
+
+    candidates = [
+        {"key": "rates", "label": "금리·장단기차", "tone": rates_tone, "text": rates_text, "_pri": rates_pri},
+        {"key": "volatility", "label": "변동성(VIX·MOVE)", "tone": vol_tone, "text": vol_text, "_pri": vol_pri},
+        {"key": "breadth", "label": "시장 폭", "tone": b_tone, "text": breadth_text, "_pri": b_pri},
+        {"key": "sentiment", "label": "공포·탐욕", "tone": s_tone, "text": sentiment_text, "_pri": s_pri},
+        {"key": "credit", "label": "신용", "tone": c_tone, "text": credit_text, "_pri": c_pri},
+        {"key": "trend", "label": "지수 추세", "tone": t_tone, "text": trend_text, "_pri": t_pri},
+    ]
+    ranked = sorted(enumerate(candidates), key=lambda pair: (-pair[1]["_pri"], pair[0]))
+    checkpoints = [
+        {"key": c["key"], "label": c["label"], "tone": c["tone"], "text": c["text"]}
+        for _, c in ranked[:3]
+    ]
+
+    if stage == "해당 없음":
+        b_headline = (
+            f"{regime} · 종합위험도 {score}점({zone}) — 가장 높은 위험 그룹은 "
+            f"{top_group['label']} {top_group['score']}점({top_group['level']}), "
+            f"가장 낮은 그룹은 {low_group['label']} {low_group['score']}점({low_group['level']})"
+        )
+    else:
+        b_headline = (
+            f"경보 '{stage}' 단계 · {regime} · 종합위험도 {score}점({zone}) — "
+            f"가장 높은 위험 그룹은 {top_group['label']} {top_group['score']}점({top_group['level']})"
+        )
+    b_signal_line = (
+        f"켜진 위험 신호 {len(signals)}개 — " + " · ".join(s["short"] for s in signals[:3]) + "."
+        if signals else "지금 켜진 위험 신호가 없습니다."
+    )
+    b_summary = (
+        f"미국 10년물 {v10:.2f}% · 10년-2년 금리차 {spread:+.2f}%p · VIX {vix:.1f} · MOVE {move:.1f} · "
+        f"CNN 공포·탐욕 {cnn_txt} · 시장 폭 {b_pct:.1f}%({breadth_ratio}) · 하이일드 {hy:.2f}% 기준. "
+        + b_signal_line
+    )
+    briefing = {
+        "title": "오늘의 시장 요약",
+        "date": today,
+        "asOfLabel": f"{int(today[5:7])}/{int(today[8:10])} 기준",
+        "headline": b_headline,
+        "summary": b_summary,
+        "checkpoints": checkpoints,
+        "disclaimer": "지표 값에서 규칙 기반으로 자동 생성한 참고용 요약이며 매수·매도 권유가 아닙니다.",
+    }
+
     return {
         "score": score,
         "zone": zone,
@@ -1246,6 +1449,7 @@ def compute_risk(data: dict, today: str | None = None) -> dict:
         "as_of_label": f"{int(today[5:7])}/{int(today[8:10])} 마감 기준",
         "relation": prev.get("relation"),
         "weights": weights,
+        "briefing": briefing,
         "disclaimer": "규칙 기반 참고 점수이며 매수·매도 권유가 아닙니다.",
     }
 
@@ -1557,6 +1761,10 @@ def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
         "peakDate": wdates[peak_idx],
         "stale": False,
     })
+    if res.get("currency"):
+        out["currency"] = res["currency"]
+    elif not out.get("currency"):
+        out["currency"] = "KRW" if str(symbol).endswith((".KS", ".KQ")) else "USD"
     return out
 
 
@@ -1595,21 +1803,40 @@ def _ytd_view(items: list[dict], name_fn, sector_fn, total: int, note_prefix: st
             "asOfLabel": as_of_label, "asOf": as_of}
 
 
+def _kr_asset_item(tpl: dict, prev: dict | None) -> dict:
+    """국내 추적 종목 항목: 직전 값(있으면)을 유지하고 정적 메타를 반영한다."""
+    item = {
+        "price": None, "ret": {}, "ytd": None, "sinceListed": None,
+        "drawdown": None, "peakDate": None, "asOf": None, "stale": False,
+    }
+    if isinstance(prev, dict):
+        item.update(prev)
+    item.update(tpl)
+    return item
+
+
 def update_leaders(data: dict, session: requests.Session | None = None,
                    status: dict | None = None, sleep: float = 0.0) -> dict:
-    """주도주 ETF 42개 + 시총 상위주 32개를 Yahoo 차트로 갱신한다.
+    """주도주 ETF 42개 + 시총 상위주 32개(미국) + 국내 대표주·ETF 16개를 Yahoo 차트로 갱신한다.
 
-    각 종목의 2년 주간 히스토리(50일·200일선 포함)를 저장하고, 이 74개 종목·ETF의
+    각 종목의 2년 주간 히스토리(50일·200일선 포함)를 저장하고, 미국 74개 종목·ETF의
     실제 200일선 상회 비율(시장 폭)과 실제 YTD 순위를 매번 다시 계산한다.
+    국내 종목은 market="KR" 로 별도 목록(leaders.kr)에 저장하며, 미국 시장 폭 계산에는
+    포함하지 않는다.
     """
     session = session or default_session()
     status = status if status is not None else {}
     leaders = data.setdefault("leaders", {})
     etfs = leaders.get("etfs") or []
     mega = leaders.get("mega") or []
+    prev_kr = {k.get("symbol"): k for k in (leaders.get("kr") or []) if isinstance(k, dict)}
+    kr = [_kr_asset_item(tpl, prev_kr.get(tpl["symbol"])) for tpl in kr_asset_templates()]
+    for item in etfs + mega:
+        item["market"] = "US"
+        item.setdefault("currency", "USD")
     hist_all = data.setdefault("history", {})
     ok = fail = 0
-    for items in (etfs, mega):
+    for items in (etfs, mega, kr):
         for i, item in enumerate(items):
             sym = item["symbol"]
             try:
@@ -1629,14 +1856,16 @@ def update_leaders(data: dict, session: requests.Session | None = None,
     # 시총 순 정렬 (시총 없는 종목은 뒤로)
     leaders["mega"] = sorted(mega, key=lambda m: (m.get("marketCap") is None, -(m.get("marketCap") or 0)))
     leaders["etfs"] = etfs
-    tracked = leaders["etfs"] + leaders["mega"]
-    as_ofs = [e.get("asOf") for e in tracked if e.get("asOf")]
+    leaders["kr"] = kr
+    us_tracked = leaders["etfs"] + leaders["mega"]
+    all_tracked = us_tracked + leaders["kr"]
+    as_ofs = [e.get("asOf") for e in all_tracked if e.get("asOf")]
     leaders["asOf"] = max(as_ofs) if as_ofs else None
     leaders["queriedAt"] = iso_utc(now_utc())
     leaders["ok_count"] = ok
     leaders["fail_count"] = fail
 
-    # --- 200일선 상회 여부와 시장 폭 -------------------------------------
+    # --- 200일선 상회 여부와 시장 폭 (미국 추적 74개 기준) -------------------
     def _above200(sym: str) -> bool | None:
         h = hist_all.get(sym) or {}
         cs = h.get("c") or []
@@ -1645,7 +1874,7 @@ def update_leaders(data: dict, session: requests.Session | None = None,
             return None
         return float(cs[-1]) >= float(mas[-1])
 
-    for item in tracked:
+    for item in all_tracked:
         ab = _above200(item["symbol"])
         if ab is not None:
             item["above200"] = bool(ab)
@@ -1657,20 +1886,20 @@ def update_leaders(data: dict, session: requests.Session | None = None,
         above = sum(1 for f in flags if f)
         return {"above": above, "total": len(flags), "pct": round(above / len(flags) * 100.0, 1)}
 
-    b_all = _breadth_of(tracked)
+    b_all = _breadth_of(us_tracked)
     b_stocks = _breadth_of(leaders["mega"])
     b_etfs = _breadth_of(leaders["etfs"])
     if b_all:
         hist_dates = [hist_all[s]["d"][-1] for s in
-                      {x["symbol"] for x in tracked if isinstance(x.get("above200"), bool)}
+                      {x["symbol"] for x in us_tracked if isinstance(x.get("above200"), bool)}
                       if hist_all.get(s) and hist_all[s].get("d")]
         n_stocks, n_etfs = len(leaders["mega"]), len(leaders["etfs"])
         breadth = {
             "pct": b_all["pct"], "above": b_all["above"], "total": b_all["total"],
             "date": max(hist_dates) if hist_dates else None,
             "source": (
-                f"이 대시보드가 추적하는 주식 {n_stocks}개·ETF {n_etfs}개 중 최신 종가가 자기 200일 이동평균선 위에 있는 종목 비율"
-                f" ({b_all['above']}/{b_all['total']} · 200일 자료가 없는 종목은 분모에서 제외) · "
+                f"이 대시보드가 추적하는 미국 주식 {n_stocks}개·ETF {n_etfs}개 중 최신 종가가 자기 200일 이동평균선 위에 있는 종목 비율"
+                f" ({b_all['above']}/{b_all['total']} · 200일 자료가 없는 종목은 분모에서 제외 · 국내 종목은 제외) · "
                 "Yahoo Finance 일간 종가로 매 갱신마다 다시 계산"
             ),
             "breakdown": {"stocks": b_stocks, "etfs": b_etfs},
@@ -1737,6 +1966,26 @@ def update_leaders(data: dict, session: requests.Session | None = None,
     )
     if view:
         ytd["etf_all"] = view
+
+    # --- 국내 대표주·ETF YTD 순위 -----------------------------------------
+    kr_stocks = [k for k in leaders["kr"] if k.get("kind") != "etf"]
+    kr_etfs = [k for k in leaders["kr"] if k.get("kind") == "etf"]
+    view = _ytd_view(
+        kr_stocks, lambda k: k.get("name") or k["symbol"], lambda k: k.get("sector") or "국내 주식",
+        len(kr_stocks),
+        f"이 대시보드가 추적하는 국내 대표주 {len(kr_stocks)}개 전체",
+        as_of_iso, as_of_label, "원화(KRW) 기준 · Yahoo Finance .KS 심볼",
+    )
+    if view:
+        ytd["kr_stock"] = view
+    view = _ytd_view(
+        kr_etfs, lambda k: k.get("name") or k.get("theme") or k["symbol"], lambda k: f"{k.get('group') or 'ETF'} ETF",
+        len(kr_etfs),
+        f"이 대시보드가 추적하는 국내 ETF {len(kr_etfs)}개 전체",
+        as_of_iso, as_of_label, "원화(KRW) 기준 · Yahoo Finance .KS 심볼",
+    )
+    if view:
+        ytd["kr_etf"] = view
     return status
 
 

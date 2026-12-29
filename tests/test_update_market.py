@@ -411,6 +411,8 @@ def test_update_leaders_falls_back_and_rebuilds_etf_ytd(monkeypatch):
     def fake(symbol, range_="2y", interval="1d", session=None):
         if symbol == "M1":
             raise RuntimeError("fail")
+        if symbol.endswith(".KS"):
+            return _chart(symbol, 100.0, n=300, step=0.1, start_date=datetime(2025, 12, 1))
         start = 100.0 + int(symbol[1:]) * 5
         return _chart(symbol, start, n=300, step=0.1, start_date=datetime(2025, 12, 1))
 
@@ -422,7 +424,7 @@ def test_update_leaders_falls_back_and_rebuilds_etf_ytd(monkeypatch):
     assert data["leaders"]["mega"][0]["symbol"] == "M1"
     assert data["leaders"]["mega"][0]["pct" if False else "stale"] is True  # 실패 시 기존 값 유지 + stale
     assert data["leaders"]["mega"][0]["price"] == 100.0
-    assert "15 ok" in status["yahoo:leaders"] and "1 fallback" in status["yahoo:leaders"]
+    assert "31 ok" in status["yahoo:leaders"] and "1 fallback" in status["yahoo:leaders"]  # 미국 15 + 국내 16 ok
     ytd = data["leaders"]["ytd"]["etf"]
     # 테마 ETF 12개 → 위·아래가 겹치지 않게 6개씩
     assert len(ytd["top"]) == 6 and len(ytd["bottom"]) == 6
@@ -497,8 +499,12 @@ def test_run_update_writes_json_with_mocked_sources(tmp_path, monkeypatch):
     assert summary["updated_at"] == "2026-12-29T14:30:00Z"
     assert len(saved["indicators"]) == 16
     # 새로 추가된 자동 계산 산출물
-    assert len(saved["history"]) >= 74
+    assert len(saved["history"]) >= 90
     assert saved["risk"]["breadth"]["source"].startswith("이 대시보드가 추적하는")
+    assert len(saved["risk"]["briefing"]["checkpoints"]) == 3
+    assert len(saved["leaders"]["kr"]) == 16
+    assert saved["leaders"]["ytd"]["kr_stock"]["total"] == 10
+    assert saved["leaders"]["ytd"]["kr_etf"]["total"] == 6
     assert saved["leaders"]["ytd"]["sp500"]["total"] == len(src["leaders"]["mega"])
     assert saved["leaders"]["ytd"]["nasdaq100"]["total"] == 10
     assert "calendar:fomc" in saved["update_status"]["sources"]
@@ -537,13 +543,33 @@ def test_repository_data_file_structure():
             assert h["ma200"][-1] is not None
         assert h["stats"]["mdd"] <= 0
         assert h["stats"]["peak"] >= 0
-    # 시장 폭은 추적 중인 74개 종목·ETF에서 매번 재계산 (200일 자료 없는 신규 종목은 분모 제외)
+    # 시장 폭은 미국 추적 74개 종목·ETF에서 매번 재계산 (국내 종목은 제외)
     breadth = data["risk"]["breadth"]
     assert 55 <= breadth["total"] <= 74
     assert breadth["above"] / breadth["total"] * 100 == pytest.approx(breadth["pct"], abs=0.11)
     assert "200일 이동평균선" in breadth["source"] and "매 갱신마다" in breadth["source"]
+    assert "국내 종목은 제외" in breadth["source"]
     assert breadth["breakdown"]["stocks"]["total"] <= 32
     assert breadth["breakdown"]["etfs"]["total"] <= 42
+    # 3차 업그레이드: 국내 대표주·ETF 16개 (market="KR") 와 히스토리·YTD
+    kr = data["leaders"]["kr"]
+    assert len(kr) == 16 and len(um.KR_STOCKS) == 10 and len(um.KR_ETFS) == 6
+    assert {k["symbol"] for k in kr} == {k["symbol"] for k in um.kr_asset_templates()}
+    for k in kr:
+        assert k["market"] == "KR" and k["currency"] == "KRW" and k["kind"] in ("stock", "etf")
+        assert k["symbol"].endswith(".KS") and k["price"] > 0 and k["asOf"]
+        assert isinstance(k.get("above200"), bool)
+        h = history[k["symbol"]]
+        assert len(h["d"]) >= 2 and len(h["c"]) == len(h["d"]) == len(h["ma50"]) == len(h["ma200"])
+        assert "stats" in h and h["stats"]["mdd"] <= 0
+    assert all(e["market"] == "US" and e["currency"] == "USD" for e in data["leaders"]["etfs"] + data["leaders"]["mega"])
+    for u, total in (("kr_stock", 10), ("kr_etf", 6)):
+        view = data["leaders"]["ytd"][u]
+        assert view["total"] == total and view["count"] >= 1
+        assert 1 <= len(view["top"]) <= 10 and 1 <= len(view["bottom"]) <= 10
+        assert view["top"][0]["ytd"] >= view["top"][-1]["ytd"]
+        assert view["top"][-1]["rank"] < view["bottom"][0]["rank"]
+        assert "국내" in view["note"] and "원화(KRW)" in view["note"]
     # 파일 크기 1.5MB 이하
     assert DATA_PATH.stat().st_size <= int(1.5 * 1024 * 1024)
     risk = data["risk"]
@@ -551,6 +577,13 @@ def test_repository_data_file_structure():
     assert len(risk["groups"]) == 6
     assert len(risk["stages"]) == 3
     assert risk["recovery"]["total"] == 4
+    briefing = risk["briefing"]
+    assert briefing["title"] == "오늘의 시장 요약"
+    assert briefing["headline"] and briefing["summary"] and briefing["disclaimer"]
+    assert len(briefing["checkpoints"]) == 3
+    for cp in briefing["checkpoints"]:
+        assert cp["key"] and cp["label"] and cp["text"]
+        assert cp["tone"] in ("warn", "watch", "good")
     assert len(data["news"]) > 0
     assert len(data["archive"]["months"]) == 36
     assert len(data["calendar"]) >= 200
@@ -660,8 +693,10 @@ def test_update_leaders_builds_history_breadth_and_ytd_views(monkeypatch):
     status = {}
     um.update_leaders(data, session=object(), status=status)
 
-    # 히스토리: 추적 4개 모두 저장, d/c/ma50/ma200 길이 일치
-    assert set(data["history"]) == {"ETFUP", "ETFDN", "AAA", "BBB"}
+    # 히스토리: 미국 추적 4개 + 국내 16개 모두 저장, d/c/ma50/ma200 길이 일치
+    kr_symbols = {k["symbol"] for k in um.kr_asset_templates()}
+    assert {"ETFUP", "ETFDN", "AAA", "BBB"} <= set(data["history"])
+    assert set(data["history"]) == {"ETFUP", "ETFDN", "AAA", "BBB"} | kr_symbols
     for h in data["history"].values():
         assert len(h["d"]) == len(h["c"]) == len(h["ma50"]) == len(h["ma200"]) >= 30
         assert "stats" in h and h["stats"]["mdd"] <= 0
@@ -860,3 +895,185 @@ def test_frontend_contains_second_upgrade_hooks():
         assert token in app
     assert "alert-banner" in html and "detail-modal-root" in html
     assert ".detail-dialog" in css and ".alert-banner" in css
+
+
+# ---------------------------------------------------------------------------
+# 3차 업그레이드: 국내 대표주·ETF · 오늘의 시장 브리핑 · CSV 내보내기
+# ---------------------------------------------------------------------------
+def test_kr_asset_templates_metadata():
+    templates = um.kr_asset_templates()
+    assert len(templates) == 16 == um.KR_ASSET_COUNT
+    assert 12 <= len(templates) <= 16
+    syms = [t["symbol"] for t in templates]
+    assert len(set(syms)) == len(syms)
+    assert all(s.endswith(".KS") for s in syms)
+    assert sum(1 for t in templates if t["kind"] == "stock") == 10
+    assert sum(1 for t in templates if t["kind"] == "etf") == 6
+    for t in templates:
+        assert t["market"] == "KR" and t["currency"] == "KRW"
+        assert t["name"]
+        if t["kind"] == "stock":
+            assert t["sector"] and "group" not in t
+        else:
+            assert t["theme"] and t["group"] in ("시장", "국가", "섹터", "테마")
+    # 요청 예시 종목 포함
+    for sym in ("005930.KS", "000660.KS", "005380.KS", "373220.KS", "207940.KS",
+                "012450.KS", "267260.KS", "035420.KS", "105560.KS", "069500.KS",
+                "360750.KS", "396500.KS"):
+        assert sym in syms
+
+
+def test_update_leaders_adds_kr_market_history_and_ytd(monkeypatch):
+    data = {
+        "leaders": {
+            "etfs": [{"symbol": "E1", "theme": "미국테마", "group": "테마", "price": 10.0,
+                      "ret": {}, "ytd": 1.0, "drawdown": -1, "asOf": None}],
+            "mega": [{"symbol": "AAA", "name": "에이", "sector": "기술", "marketCap": 2e12,
+                      "price": 100.0, "ret": {}, "ytd": 5.0, "drawdown": -1, "asOf": None}],
+            "ytd": {},
+        },
+        "risk": {},
+    }
+
+    def fake(symbol, range_="3y", interval="1d", session=None):
+        # 국내 반도체·ETF 일부는 상승, 나머지는 하락하도록 갈라 놓는다
+        up = symbol in ("005930.KS", "000660.KS", "069500.KS", "AAA")
+        return _chart(symbol, 100.0 if up else 300.0, n=320, step=0.2 if up else -0.2)
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake)
+    monkeypatch.setattr(um, "fetch_index_membership",
+                        lambda session=None: {"sp500": ["AAA"], "nasdaq100": ["AAA"]})
+    status = {}
+    um.update_leaders(data, session=object(), status=status)
+
+    kr = data["leaders"]["kr"]
+    assert len(kr) == 16
+    assert [k["kind"] for k in kr].count("stock") == 10
+    assert [k["kind"] for k in kr].count("etf") == 6
+    for k in kr:
+        assert k["market"] == "KR" and k["currency"] == "KRW" and k["stale"] is False
+        assert k["price"] > 0 and k["ret"]["d1"] is not None and k["ytd"] is not None
+        assert k["symbol"] in data["history"]
+        assert isinstance(k["above200"], bool)
+    by = {k["symbol"]: k for k in kr}
+    assert by["005930.KS"]["above200"] is True and by["005490.KS"]["above200"] is False
+    # 미국 추적 종목에는 market="US" 가 붙는다
+    assert data["leaders"]["mega"][0]["market"] == "US"
+    assert data["leaders"]["etfs"][0]["market"] == "US"
+    # 시장 폭은 미국 2개 기준(국내 16개는 분모에서 제외)
+    b = data["risk"]["breadth"]
+    assert b["total"] == 2 and b["above"] == 1 and b["pct"] == 50.0
+    assert "국내 종목은 제외" in b["source"]
+    # 국내 YTD 순위
+    ytd = data["leaders"]["ytd"]
+    assert ytd["kr_stock"]["total"] == 10 and ytd["kr_stock"]["count"] == 10
+    assert ytd["kr_etf"]["total"] == 6 and ytd["kr_etf"]["count"] == 6
+    assert "국내 대표주 10개" in ytd["kr_stock"]["note"]
+    assert "국내 ETF 6개" in ytd["kr_etf"]["note"]
+    assert "원화(KRW)" in ytd["kr_stock"]["note"]
+    assert ytd["kr_stock"]["top"][0]["symbol"] in ("005930.KS", "000660.KS")
+    assert all(r["symbol"].endswith(".KS") for r in ytd["kr_stock"]["top"] + ytd["kr_stock"]["bottom"])
+    assert all(r["symbol"].endswith(".KS") for r in ytd["kr_etf"]["top"] + ytd["kr_etf"]["bottom"])
+    assert "18 ok" in status["yahoo:leaders"] and "0 fallback" in status["yahoo:leaders"]
+
+
+def test_update_leaders_kr_failure_keeps_previous_values(monkeypatch):
+    data = {
+        "leaders": {
+            "etfs": [],
+            "mega": [],
+            "kr": [{
+                "symbol": "005930.KS", "name": "삼성전자", "sector": "반도체", "kind": "stock",
+                "market": "KR", "currency": "KRW", "price": 123456.0,
+                "ret": {"d1": 1.0}, "ytd": 10.0, "drawdown": -5.0,
+                "asOf": "2026-12-28T06:30:00Z", "stale": False, "above200": True,
+            }],
+            "ytd": {},
+        },
+        "risk": {},
+    }
+
+    def fake(symbol, range_="3y", interval="1d", session=None):
+        if symbol == "005930.KS":
+            raise RuntimeError("yahoo down")
+        return _chart(symbol, 100.0, n=320, step=0.1)
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake)
+    monkeypatch.setattr(um, "fetch_index_membership",
+                        lambda session=None: {"sp500": [], "nasdaq100": []})
+    status = {}
+    um.update_leaders(data, session=object(), status=status)
+    kr = {k["symbol"]: k for k in data["leaders"]["kr"]}
+    assert len(kr) == 16
+    sam = kr["005930.KS"]
+    assert sam["price"] == 123456.0 and sam["stale"] is True
+    assert sam["ytd"] == 10.0 and sam["market"] == "KR" and sam["name"] == "삼성전자"
+    assert sam["above200"] is True  # 직전 값 유지
+    assert kr["000660.KS"]["stale"] is False and kr["000660.KS"]["price"] > 0
+    assert "15 ok" in status["yahoo:leaders"] and "1 fallback" in status["yahoo:leaders"]
+    # 국내 YTD 순위는 실패 종목(기존 ytd 10.0)도 포함해 계속 계산된다
+    assert data["leaders"]["ytd"]["kr_stock"]["total"] == 10
+
+
+def test_compute_risk_briefing_rule_based():
+    data = _risk_fixture()
+    r = um.compute_risk(data, today="2026-12-29")
+    b = r["briefing"]
+    assert b["title"] == "오늘의 시장 요약"
+    assert b["date"] == "2026-12-29" and b["asOfLabel"] == "12/29 기준"
+    assert "종합위험도" in b["headline"] and "가장 높은 위험 그룹" in b["headline"]
+    assert len(b["checkpoints"]) == 3
+    keys = [c["key"] for c in b["checkpoints"]]
+    assert len(set(keys)) == 3
+    assert keys[0] == "rates"  # 10년물 5.06% → 최우선 체크포인트
+    for cp in b["checkpoints"]:
+        assert cp["tone"] in ("warn", "watch", "good")
+        assert cp["label"] and cp["text"]
+    rates = b["checkpoints"][0]
+    assert rates["tone"] == "warn" and "5.06%" in rates["text"] and "10년-2년 금리차" in rates["text"]
+    assert "장단기" in rates["label"]
+    for token in ("미국 10년물", "10년-2년 금리차", "VIX", "MOVE", "CNN", "시장 폭", "하이일드"):
+        assert token in b["summary"]
+    assert "규칙 기반" in b["disclaimer"] and "매수·매도 권유가 아" in b["disclaimer"]
+    # 같은 입력이면 같은 브리핑 (결정적)
+    r2 = um.compute_risk(_risk_fixture(), today="2026-12-29")
+    assert r2["briefing"] == b
+
+
+def test_compute_risk_briefing_extreme_and_empty():
+    data = _risk_fixture()
+    for i in data["indicators"]:
+        if i["id"] == "hy":
+            i["value"] = 5.6
+        if i["id"] == "move":
+            i["value"] = 130.0
+        if i["id"] == "vix":
+            i["value"] = 35.0
+        if i["id"] == "cnn":
+            i["value"] = 5.0
+    data["series"]["vix"] = [{"d": f"2026-12-{20+i}", "v": 35.0} for i in range(9)]
+    r = um.compute_risk(data, today="2026-12-30")
+    checkpoints = r["briefing"]["checkpoints"]
+    tones = {c["key"]: c["tone"] for c in checkpoints}
+    assert len(checkpoints) == 3
+    assert tones.get("volatility") == "warn"
+    assert "경보 '강한 위험' 단계" in r["briefing"]["headline"]
+    vol = [c for c in checkpoints if c["key"] == "volatility"][0]
+    assert "MOVE 130.0(경계)" not in vol["text"]  # 120 이상은 '위험'
+    assert "위험" in vol["text"]
+
+    empty = um.compute_risk({"indicators": [], "series": {}}, today="2026-12-29")
+    assert len(empty["briefing"]["checkpoints"]) == 3
+    assert all(c["text"] for c in empty["briefing"]["checkpoints"])
+    assert "—" in empty["briefing"]["summary"] or "0/0" not in empty["briefing"]["summary"]
+
+
+def test_frontend_contains_third_upgrade_hooks():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    for token in ("data-leader-market", "data-stock-market", "briefingHtml", "briefing-checkpoints",
+                  "buildCsv", "downloadCsv", "new Blob", "text/csv", "marketSymbolText",
+                  "leaderMarket", "stockMarket", "krStocks", "krEtfs", "home-briefing",
+                  "csv-download-btn", "priceTxt(lastC, chartItem.currency)", "국내 대표주 현황"):
+        assert token in app
+    assert ".briefing-checkpoint" in css and ".briefing-card" in css and ".market-filter-row" in css
