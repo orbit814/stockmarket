@@ -1,0 +1,1398 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""시장지표 대시보드 데이터 갱신 스크립트.
+
+공개 소스에서 지표·주도주·뉴스를 수집해 data/market_data.json 을 갱신한다.
+- 지표/지수/환율/ETF/빅테크: Yahoo Finance chart API (yfinance 없이 순수 HTTP)
+- 미국 2년물: CNBC 실시간 + FRED DGS2 (일간 종가)
+- 신용스프레드(HY·IG OAS): FRED CSV
+- CNN 공포·탐욕지수: CNN dataviz JSON
+- 뉴스: Google News RSS (한국어)
+
+어떤 소스가 일시 실패해도 기존 JSON 값으로 안전하게 폴백하며, 실제 수집 시각과
+지표별 기준시각·지연 여부를 JSON 에 정확히 기록한다.
+
+사용법:
+    python scripts/update_market.py                 # 전체 갱신
+    python scripts/update_market.py --skip-news     # 지표/주도주만 갱신
+    python scripts/update_market.py --dry-run       # 파일을 쓰지 않고 결과만 확인
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import requests
+
+try:  # lxml 이 있으면 깨진 XML 도 복구해서 읽는다 (GitHub Actions 에서 설치됨)
+    from lxml import etree as LET  # type: ignore
+except Exception:  # pragma: no cover - lxml 미설치 환경
+    LET = None
+import xml.etree.ElementTree as ET
+
+KST = timezone(timedelta(hours=9))
+NEW_YORK = ZoneInfo("America/New_York")
+SEOUL = ZoneInfo("Asia/Seoul")
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DATA_PATH = ROOT / "data" / "market_data.json"
+
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+BASE_HEADERS = {
+    "User-Agent": UA,
+    "Accept": "*/*",
+    "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+TIMEOUT = 20
+SERIES_MAX_POINTS = 700
+
+# ---------------------------------------------------------------------------
+# 지표 설정 (스냅샷 HTML 의 카드 메타데이터와 동일)
+# style: bp(금리 bp) | pt(포인트+%) | abs(값+%)
+# ---------------------------------------------------------------------------
+INDICATOR_CONFIG = [
+    {
+        "id": "us10y", "name": "미국 10년물 금리", "core": True,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "주식 가격을 정하는 할인율 — 오르면 주식 부담이 커져요",
+        "source": "Yahoo Finance (^TNX)", "fetch": ("yahoo", "^TNX", "3y"),
+        "decimals": 2, "prefix": "", "suffix": "%", "style": "bp", "delayed": False,
+    },
+    {
+        "id": "us2y", "name": "미국 2년물 금리", "core": False,
+        "badge": "최신값 장중 · 차트는 일간 종가",
+        "meaning": "FOMC·물가 발표 전후, 연준 금리 인하·인상 기대가 바뀌는지 볼 때",
+        "source": "CNBC (최신) · FRED DGS2 (일간 종가)", "fetch": ("cnbc_fred",),
+        "decimals": 2, "prefix": "", "suffix": "%", "style": "bp", "delayed": False,
+    },
+    {
+        "id": "spread", "name": "10년-2년 금리차", "core": False,
+        "badge": "최신값은 양쪽 최신 시세 차이(기준시각 다를 수 있음) · 차트·변화는 같은 날짜 종가",
+        "meaning": "장기·단기 금리 차이 — 음수(역전)면 경기 둔화 우려를 읽어요",
+        "source": "10년물 − 2년물 (최신값은 양쪽 최신 시세 차이 — 기준시각이 다를 수 있음, 차트·변화는 같은 날짜 종가)",
+        "fetch": ("derived_spread",),
+        "decimals": 2, "prefix": "", "suffix": "%p", "style": "bp", "delayed": False,
+    },
+    {
+        "id": "vix", "name": "VIX (주식 변동성)", "core": True,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "주식시장 불안 온도계",
+        "source": "Yahoo Finance (^VIX, Cboe)", "fetch": ("yahoo", "^VIX", "3y"),
+        "decimals": 1, "prefix": "", "suffix": "", "style": "pt", "delayed": False,
+    },
+    {
+        "id": "move", "name": "MOVE (채권 변동성)", "core": True,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "채권시장 불안 온도계",
+        "source": "Yahoo Finance (^MOVE, ICE BofA)", "fetch": ("yahoo", "^MOVE", "3y"),
+        "decimals": 1, "prefix": "", "suffix": "", "style": "pt", "delayed": False,
+    },
+    {
+        "id": "hy", "name": "하이일드 신용스프레드 (HY OAS)", "core": True,
+        "badge": "일간 공표 · 실시간 아님 (보통 1영업일 지연)",
+        "meaning": "기업이 돈 빌리기 어려워지는지 보여주는 신호",
+        "source": "FRED BAMLH0A0HYM2 (ICE BofA)", "fetch": ("fred", "BAMLH0A0HYM2"),
+        "decimals": 2, "prefix": "", "suffix": "%", "style": "bp", "delayed": True,
+    },
+    {
+        "id": "ig", "name": "투자등급 신용스프레드 (IG OAS)", "core": False,
+        "badge": "일간 공표 · 실시간 아님 (보통 1영업일 지연)",
+        "meaning": "우량 기업까지 돈 빌리기 어려워지는지 보는 신호",
+        "source": "FRED BAMLC0A0CM (ICE BofA)", "fetch": ("fred", "BAMLC0A0CM"),
+        "decimals": 2, "prefix": "", "suffix": "%", "style": "bp", "delayed": True,
+    },
+    {
+        "id": "cnn", "name": "CNN 공포·탐욕지수", "core": True,
+        "badge": "CNN 갱신 주기 따름 · 지연 가능",
+        "meaning": "투자자 심리 — 10 미만은 특별히 주목하는 극단 공포·투매 구간",
+        "source": "CNN Fear & Greed Index", "fetch": ("cnn",),
+        "decimals": 1, "prefix": "", "suffix": "", "style": "pt", "delayed": False,
+    },
+    {
+        "id": "wti", "name": "WTI 유가", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "기름값 — 오르면 물가와 금리 부담이 커져요",
+        "source": "Yahoo Finance (CL=F, NYMEX 선물)", "fetch": ("yahoo", "CL=F", "3y"),
+        "decimals": 1, "prefix": "$", "suffix": "", "style": "abs", "delayed": False,
+    },
+    {
+        "id": "dxy", "name": "달러인덱스 (DXY)", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "달러의 힘 — 강하면 한국·신흥국 시장에 부담이에요",
+        "source": "Yahoo Finance (DX-Y.NYB, ICE)", "fetch": ("yahoo", "DX-Y.NYB", "3y"),
+        "decimals": 1, "prefix": "", "suffix": "", "style": "abs", "delayed": False,
+    },
+    {
+        "id": "usdkrw", "name": "원/달러 환율", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "원화 가치 — 오르면 원화 약세예요",
+        "source": "Yahoo Finance (KRW=X)", "fetch": ("yahoo", "KRW=X", "3y"),
+        "decimals": 0, "prefix": "", "suffix": "원", "style": "abs", "delayed": False,
+    },
+    {
+        "id": "spx", "name": "S&P 500", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "미국 대표 500개 기업의 주가 흐름",
+        "source": "Yahoo Finance (^GSPC)", "fetch": ("yahoo", "^GSPC", "3y"),
+        "decimals": 0, "prefix": "", "suffix": "", "style": "abs", "delayed": False,
+    },
+    {
+        "id": "ndx", "name": "나스닥100", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "나스닥 대형 기술주 100개 기업 지수 (나스닥 종합과 구분)",
+        "source": "Yahoo Finance (^NDX)", "fetch": ("yahoo", "^NDX", "3y"),
+        "decimals": 0, "prefix": "", "suffix": "", "style": "abs", "delayed": False,
+    },
+    {
+        "id": "ixic", "name": "나스닥 종합", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능",
+        "meaning": "기술주 중심 주가 흐름 — 금리에 민감해요",
+        "source": "Yahoo Finance (^IXIC)", "fetch": ("yahoo", "^IXIC", "3y"),
+        "decimals": 0, "prefix": "", "suffix": "", "style": "abs", "delayed": False,
+    },
+    {
+        "id": "kospi", "name": "코스피 (KOSPI)", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능 · 한국 장 마감·휴장 시 마지막 체결가",
+        "meaning": "한국 대형주 중심 대표 지수 — 참고용 보조 지표예요 (점수·경보 미반영)",
+        "source": "Yahoo Finance (^KS11)", "fetch": ("yahoo", "^KS11", "3y"),
+        "decimals": 2, "prefix": "", "suffix": "", "style": "abs", "delayed": False,
+    },
+    {
+        "id": "kosdaq", "name": "코스닥 (KOSDAQ)", "core": False,
+        "badge": "장중 시세 · 출처 지연 가능 · 한국 장 마감·휴장 시 마지막 체결가",
+        "meaning": "한국 중소·성장주 중심 지수 — 참고용 보조 지표예요 (점수·경보 미반영)",
+        "source": "Yahoo Finance (^KQ11)", "fetch": ("yahoo", "^KQ11", "3y"),
+        "decimals": 2, "prefix": "", "suffix": "", "style": "abs", "delayed": False,
+    },
+]
+INDICATOR_BY_ID = {c["id"]: c for c in INDICATOR_CONFIG}
+
+CNN_RATING_KO = {
+    "extreme fear": "극단 공포",
+    "fear": "공포",
+    "neutral": "중립",
+    "greed": "탐욕",
+    "extreme greed": "극단 탐욕",
+}
+
+# 뉴스 수집 설정 -----------------------------------------------------------------
+NEWS_QUERIES = [
+    ("연준 금리", "연준·금리"),
+    ("미국 증시", "지정학·시장"),
+    ("빅테크 AI", "빅테크·AI"),
+    ("트럼프 관세 정책", "트럼프·정책"),
+    ("미국 물가 CPI 금리", "물가·고용"),
+    ("유가 원자재", "에너지·원자재"),
+    ("원달러 환율", "지정학·시장"),
+    ("버핏 투자 대가", "투자 대가"),
+]
+GURU_NAMES = [
+    "워런 버핏", "버핏", "빌 애크먼", "스탠리 드러켄밀러", "레이 달리오", "하워드 막스",
+    "마이클 버리", "칼 아이칸", "데이비드 테퍼", "댄 로브", "캐시 우드", "조지 소로스", "피터 린치",
+]
+CATEGORY_KEYWORDS = [
+    ("연준·금리", ["연준", "fomc", "금리", "파월", "국채", "연방준비"]),
+    ("트럼프·정책", ["트럼프", "관세", "백악관", "행정명령"]),
+    ("빅테크·AI", ["엔비디아", "오픈ai", "반도체", "빅테크", "애플", "마이크로소프트", "알파벳", "구글", "메타", "tsmc", "ai"]),
+    ("테슬라·전기차", ["테슬라", "일론 머스크", "전기차"]),
+    ("에너지·원자재", ["유가", "원유", "wti", "금값", "구리", "천연가스", "opec"]),
+    ("물가·고용", ["물가", "cpi", "고용", "실업", "pce", "gdp", "경제지표"]),
+    ("실적", ["실적", "어닝", "매출", "영업이익"]),
+    ("해외 중앙은행", ["일본은행", "boj", "ecb", "중국 인민은행", "영란은행"]),
+    ("규제·보안", ["규제", "보안", "반독점", "해킹"]),
+    ("생활·소비", ["소비", "물가 체감", "생활"]),
+]
+
+
+# ---------------------------------------------------------------------------
+# 공통 유틸
+# ---------------------------------------------------------------------------
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_utc(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        v = value.replace("Z", "+00:00")
+        d = datetime.fromisoformat(v)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d
+    except Exception:
+        return None
+
+
+def kst_label(iso: str | None) -> str:
+    """'2026. 12. 29. 22:37 KST' 형식."""
+    d = parse_iso(iso)
+    if not d:
+        return "—"
+    k = d.astimezone(KST)
+    return f"{k.year}. {k.month}. {k.day}. {k.hour:02d}:{k.minute:02d} KST"
+
+
+def kst_date(iso: str | None) -> str:
+    d = parse_iso(iso)
+    if not d:
+        return "—"
+    return d.astimezone(KST).strftime("%Y-%m-%d")
+
+
+def short_md(iso: str | None) -> str:
+    """'12/28' 형식의 월/일."""
+    d = parse_iso(iso)
+    if not d:
+        return "—"
+    k = d.astimezone(KST)
+    return f"{k.month}/{k.day}"
+
+
+def sign_str(x: float, eps: float = 1e-12) -> str:
+    if x > eps:
+        return "+"
+    if x < -eps:
+        return "-"
+    return ""
+
+
+def fmt_num(v: float, decimals: int) -> str:
+    return f"{v:,.{decimals}f}"
+
+
+def format_value(cfg: dict, value: float | None, rating: str | None = None) -> str:
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return "—"
+    dec = int(cfg.get("decimals", 2))
+    txt = f"{cfg.get('prefix', '')}{fmt_num(value, dec)}{cfg.get('suffix', '')}"
+    if cfg.get("id") == "cnn" and rating:
+        txt += f" · {rating}"
+    return txt
+
+
+def _format_change(style: str, diff: float, pct: float, decimals: int) -> str:
+    """전일/1주/1개월 변화 문구."""
+    dsign = sign_str(diff)
+    psign = sign_str(pct)
+    if style == "bp":
+        if abs(diff) < 1e-9:
+            return "0bp"
+        return f"{dsign}{abs(round(diff * 100))}bp"
+    if style == "pt":
+        return f"{dsign}{abs(diff):.{decimals}f}pt ({psign}{abs(pct):.1f}%)"
+    # abs
+    return f"{dsign}{abs(diff):,.{decimals}f} ({psign}{abs(pct):.2f}%)"
+
+
+def compute_changes(cfg: dict, series: list[dict]) -> dict:
+    """시계열(일봉 종가)에서 전일·1주(5거래일)·1개월(21거래일) 변화를 계산한다."""
+    out = {}
+    if not series or len(series) < 2:
+        return {k: {"abs": None, "pct": None, "text": "—"} for k in ("d1", "w1", "m1")}
+    last = float(series[-1]["v"])
+    for key, offset in (("d1", 1), ("w1", 5), ("m1", 21)):
+        if len(series) > offset:
+            base = float(series[-1 - offset]["v"])
+            diff = last - base
+            pct = (diff / base * 100.0) if base else 0.0
+            out[key] = {
+                "abs": round(diff, 6),
+                "pct": round(pct, 4),
+                "text": _format_change(cfg.get("style", "abs"), diff, pct, int(cfg.get("decimals", 2))),
+            }
+        else:
+            out[key] = {"abs": None, "pct": None, "text": "—"}
+    return out
+
+
+def _round_series(series: list[dict], max_points: int = SERIES_MAX_POINTS) -> list[dict]:
+    out = []
+    for p in series[-max_points:]:
+        try:
+            v = float(p["v"])
+        except Exception:
+            continue
+        if not math.isfinite(v):
+            continue
+        out.append({"d": str(p["d"]), "v": round(v, 6)})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# HTTP 소스
+# ---------------------------------------------------------------------------
+def default_session() -> requests.Session:
+    s = requests.Session()
+    s.headers.update(BASE_HEADERS)
+    return s
+
+
+def fetch_yahoo_chart(symbol: str, range_: str = "3y", interval: str = "1d",
+                      session: requests.Session | None = None) -> dict:
+    """Yahoo Finance chart API. 반환: series/price/as_of/currency."""
+    s = session or default_session()
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(symbol, safe='')}"
+    r = s.get(url, params={"range": range_, "interval": interval, "includePrePost": "false"}, timeout=TIMEOUT)
+    r.raise_for_status()
+    payload = r.json()
+    result = ((payload.get("chart") or {}).get("result") or [None])[0]
+    if not result:
+        raise ValueError(f"Yahoo chart empty result for {symbol}: {payload.get('chart', {}).get('error')}")
+    meta = result.get("meta") or {}
+    ts = result.get("timestamp") or []
+    quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    closes = quote.get("close") or []
+    tzname = meta.get("exchangeTimezoneName") or "America/New_York"
+    try:
+        tz = ZoneInfo(tzname)
+    except Exception:
+        tz = timezone.utc
+    series = []
+    seen = {}
+    for t, c in zip(ts, closes):
+        if c is None:
+            continue
+        try:
+            cf = float(c)
+        except Exception:
+            continue
+        if not math.isfinite(cf):
+            continue
+        d = datetime.fromtimestamp(int(t), tz).strftime("%Y-%m-%d")
+        seen[d] = cf  # 같은 날 마지막 값 사용
+    for d in sorted(seen):
+        series.append({"d": d, "v": seen[d]})
+    if not series:
+        raise ValueError(f"Yahoo chart has no closes for {symbol}")
+    price = meta.get("regularMarketPrice")
+    try:
+        price = float(price) if price is not None else series[-1]["v"]
+    except Exception:
+        price = series[-1]["v"]
+    reg_time = meta.get("regularMarketTime")
+    as_of = iso_utc(datetime.fromtimestamp(int(reg_time), timezone.utc)) if reg_time else None
+    # 장중에는 마지막 일봉 종가가 현재가와 같으므로 현재가로 맞춘다.
+    if as_of:
+        last_date = datetime.fromtimestamp(int(reg_time), tz).strftime("%Y-%m-%d")
+        if series[-1]["d"] == last_date:
+            series[-1]["v"] = price
+        elif last_date > series[-1]["d"]:
+            series.append({"d": last_date, "v": price})
+    return {
+        "series": _round_series(series),
+        "price": round(price, 6),
+        "as_of": as_of or iso_utc(now_utc()),
+        "currency": meta.get("currency"),
+        "previous_close": meta.get("chartPreviousClose"),
+    }
+
+
+def fetch_fred_series(series_id: str, session: requests.Session | None = None) -> list[dict]:
+    """FRED CSV (일간 공표 시리즈). 예: BAMLH0A0HYM2."""
+    s = session or default_session()
+    url = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+    r = s.get(url, params={"id": series_id}, timeout=max(TIMEOUT, 25))
+    r.raise_for_status()
+    rows = []
+    for line in r.text.splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith("observation_date") or "," not in line:
+            continue
+        d, v = line.split(",", 1)
+        v = v.strip()
+        if v in ("", ".", "NaN"):
+            continue
+        try:
+            rows.append({"d": d.strip(), "v": float(v)})
+        except ValueError:
+            continue
+    if len(rows) < 2:
+        raise ValueError(f"FRED {series_id}: not enough rows")
+    return _round_series(rows)
+
+
+def fetch_cnbc_us2y(session: requests.Session | None = None) -> dict:
+    """CNBC US2Y 실시간 호가."""
+    s = session or default_session()
+    url = (
+        "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+        "?symbols=US2Y&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
+    )
+    r = s.get(url, timeout=TIMEOUT)
+    r.raise_for_status()
+    data = r.json()
+    q = ((data.get("FormattedQuoteResult") or {}).get("FormattedQuote") or [None])[0]
+    if not q:
+        raise ValueError("CNBC US2Y empty")
+    last = float(str(q.get("last", "")).replace("%", ""))
+    prev = q.get("previous_day_closing")
+    try:
+        prev = float(str(prev).replace("%", ""))
+    except Exception:
+        prev = None
+    lt = q.get("last_time")
+    as_of = None
+    if lt:
+        try:
+            as_of = iso_utc(datetime.strptime(lt, "%Y-%m-%dT%H:%M:%S.%f%z"))
+        except Exception:
+            try:
+                as_of = iso_utc(datetime.strptime(lt, "%Y-%m-%dT%H:%M:%S%z"))
+            except Exception:
+                as_of = None
+    return {"value": last, "prev_close": prev, "as_of": as_of or iso_utc(now_utc())}
+
+
+def fetch_cnn_fear_greed(session: requests.Session | None = None) -> dict:
+    """CNN 공포·탐욕지수 + 1년 일간 히스토리."""
+    s = session or default_session()
+    url = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata"
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.cnn.com/",
+        "Origin": "https://www.cnn.com",
+    }
+    r = s.get(url, headers=headers, timeout=TIMEOUT)
+    r.raise_for_status()
+    data = r.json()
+    fg = data.get("fear_and_greed") or {}
+    score = float(fg.get("score"))
+    rating = str(fg.get("rating") or "neutral").lower()
+    ts = fg.get("timestamp")
+    as_of = None
+    if ts:
+        try:
+            as_of = iso_utc(datetime.fromisoformat(ts))
+        except Exception:
+            as_of = None
+    hist = ((data.get("fear_and_greed_historical") or {}).get("data") or [])
+    by_day: dict[str, float] = {}
+    for p in hist:
+        try:
+            ms = float(p.get("x"))
+            v = float(p.get("y"))
+        except Exception:
+            continue
+        d = datetime.fromtimestamp(ms / 1000.0, timezone.utc).strftime("%Y-%m-%d")
+        by_day[d] = v
+    series = [{"d": d, "v": round(by_day[d], 4)} for d in sorted(by_day)]
+    if series:
+        d = datetime.fromtimestamp(float(fg.get("timestamp") and datetime.fromisoformat(ts).timestamp() or time.time()),
+                                   timezone.utc).strftime("%Y-%m-%d") if ts else series[-1]["d"]
+        series = [p for p in series if p["d"] != d] + [{"d": d, "v": round(score, 4)}]
+        series.sort(key=lambda p: p["d"])
+    else:
+        series = [{"d": as_of[:10] if as_of else now_utc().strftime("%Y-%m-%d"), "v": round(score, 4)}]
+    return {
+        "value": score,
+        "rating": rating,
+        "rating_ko": CNN_RATING_KO.get(rating, rating),
+        "as_of": as_of or iso_utc(now_utc()),
+        "series": _round_series(series),
+    }
+
+
+def fetch_google_news(query: str, default_category: str,
+                      session: requests.Session | None = None,
+                      timeout: int = TIMEOUT) -> list[dict]:
+    """Google News RSS 검색 결과를 뉴스 아이템 목록으로 변환한다."""
+    s = session or default_session()
+    url = "https://news.google.com/rss/search"
+    params = {"q": f"{query} when:2d", "hl": "ko", "gl": "KR", "ceid": "KR:ko"}
+    r = s.get(url, params=params, timeout=timeout)
+    r.raise_for_status()
+    text = r.content.decode("utf-8", errors="ignore")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    root = None
+    if LET is not None:
+        try:
+            root = LET.fromstring(text.encode("utf-8"), LET.XMLParser(recover=True, no_network=True))
+        except Exception:
+            root = None
+    if root is None:
+        try:
+            root = ET.fromstring(text)
+        except Exception as exc:
+            raise ValueError(f"RSS parse failed: {exc}")
+    items = []
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        link = (it.findtext("link") or "").strip()
+        pub = (it.findtext("pubDate") or "").strip()
+        source = (it.findtext("source") or "").strip()
+        if not title or not link:
+            continue
+        # Google News 제목은 "헤드라인 - 매체명" 형식
+        if source and title.endswith(" - " + source):
+            title = title[: -(len(source) + 3)].strip()
+        elif " - " in title and not source:
+            title, source = title.rsplit(" - ", 1)
+            title, source = title.strip(), source.strip()
+        published = None
+        try:
+            published = parsedate_to_datetime(pub)
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        items.append({"title": title, "url": link, "source": source or "Google News",
+                      "publishedAt": iso_utc(published), "default_category": default_category})
+    return items
+
+
+def _classify_news(item: dict) -> dict:
+    title = item.get("title", "")
+    low = title.lower()
+    gurus = [g for g in GURU_NAMES if g in title]
+    # "버핏"은 성씨만으로는 투자 대가가 아닌 동명이인(가수 지미 버핏 등)을 걸러낸다.
+    if "버핏" in gurus and not any(k in title for k in ("워런", "버크셔", "버크셔해서웨이", "버크셔 해서웨이")):
+        gurus = [g for g in gurus if g != "버핏"]
+    category = None
+    for cat, kws in CATEGORY_KEYWORDS:
+        if any(k in low for k in kws):
+            category = cat
+            break
+    if gurus:
+        category = "투자 대가"
+    if not category:
+        category = item.get("default_category") or "지정학·시장"
+    return {"category": category, "gurus": gurus}
+
+
+def _news_id(title: str, url: str) -> str:
+    h = hashlib.sha1((title + "|" + url).encode("utf-8")).hexdigest()[:10]
+    return "news-" + h
+
+
+def _norm_title(title: str) -> str:
+    return re.sub(r"[\s\-_·.,'’\"()[\]·:：!?]+", "", (title or "").lower())
+
+
+def build_live_news(queries: list[tuple[str, str]] | None = None,
+                    session: requests.Session | None = None,
+                    per_query: int = 8) -> list[dict]:
+    """여러 검색어로 뉴스를 모아 카테고리·대가 정보를 붙인다."""
+    queries = queries or NEWS_QUERIES
+    raw = []
+    errors = []
+    for q, cat in queries:
+        try:
+            got = fetch_google_news(q, cat, session=session)
+            raw.extend(got[:per_query])
+        except Exception as exc:  # 한 검색어 실패는 전체 실패로 보지 않는다
+            errors.append(f"{q}: {exc}")
+    seen = set()
+    out = []
+    for it in sorted(raw, key=lambda x: x["publishedAt"], reverse=True):
+        key = _norm_title(it["title"])
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        cls = _classify_news(it)
+        out.append({
+            "id": _news_id(it["title"], it["url"]),
+            "title": it["title"],
+            "titleKo": it["title"],
+            "source": it["source"],
+            "sourceLabel": f"{it['source']} · Google News",
+            "url": it["url"],
+            "publishedAt": it["publishedAt"],
+            "category": cls["category"],
+            "gurus": cls["gurus"],
+            "comment": "",
+            "summaryError": "자동 수집된 헤드라인입니다. 자세한 내용은 원문에서 확인해 주세요.",
+            "highlights": [],
+            "displayTier": 99,
+            "imageDataUri": None,
+            "imageRemoteUrl": None,
+            "imageAlt": None,
+            "imageCredit": None,
+            "linkKind": "via",
+        })
+    return out if out else (_ for _ in ()).throw(ValueError("; ".join(errors) or "no news"))
+
+
+def merge_news(existing: list[dict], fresh: list[dict], now: datetime | None = None,
+               max_items: int = 24, max_gurus: int = 5) -> list[dict]:
+    """새 뉴스를 앞에 두고 기존 뉴스를 중복 없이 이어 붙인다 (투자 대가 최대 5건)."""
+    now = now or now_utc()
+    cutoff = now - timedelta(days=5)
+    old = []
+    for it in existing or []:
+        pub = parse_iso(it.get("publishedAt"))
+        if pub and pub < cutoff:
+            continue
+        old.append(dict(it))
+    merged = []
+    seen = set()
+    guru_count = 0
+    for it in list(fresh or []) + old:
+        key = _norm_title(it.get("title", ""))
+        if not key or key in seen:
+            continue
+        pub = parse_iso(it.get("publishedAt"))
+        if not pub or pub < cutoff:
+            continue
+        is_guru = bool(it.get("gurus")) or it.get("category") == "투자 대가"
+        if is_guru and guru_count >= max_gurus:
+            continue
+        seen.add(key)
+        if is_guru:
+            guru_count += 1
+        merged.append(dict(it))
+        if len(merged) >= max_items:
+            break
+    for i, it in enumerate(merged):
+        it["displayTier"] = i
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# 위험도·경보 계산 (규칙 기반 참고값)
+# ---------------------------------------------------------------------------
+def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    return max(lo, min(hi, x))
+
+
+def _ma_stats(series: list[dict], window: int = 200) -> dict:
+    """마지막 종가의 200일선 대비 위치와 연속 거래일 수."""
+    closes = [float(p["v"]) for p in series]
+    if len(closes) < window:
+        return {"pct": 0.0, "above": True, "days": 0, "date": series[-1]["d"] if series else None}
+    def above_at(i: int) -> bool:
+        ma = sum(closes[i - window + 1: i + 1]) / window
+        return closes[i] >= ma
+    last_v = closes[-1]
+    ma = sum(closes[-window:]) / window
+    pct = (last_v / ma - 1.0) * 100.0 if ma else 0.0
+    above = last_v >= ma
+    days = 0
+    i = len(closes) - 1
+    while i >= window - 1 and above_at(i) == above:
+        days += 1
+        i -= 1
+    return {
+        "pct": round(pct, 2),
+        "above": above,
+        "days": days,
+        "date": series[-1]["d"],
+        "ma": round(ma, 2),
+    }
+
+
+def _vix_streak(series: list[dict], threshold: float = 30.0, days: int = 3) -> bool:
+    vals = [float(p["v"]) for p in (series or [])[-days:]]
+    return len(vals) == days and all(v >= threshold for v in vals)
+
+
+def _fmt_signed_pct(p: float) -> str:
+    return f"{p:+.1f}%"
+
+
+def compute_risk(data: dict, today: str | None = None) -> dict:
+    """지표 값·시계열에서 종합위험도, 경보 단계, 신호, 칩을 계산한다.
+
+    원본 앱의 산식은 공개되지 않았으므로, 스냅샷의 그룹 점수·경계값과 일치하도록
+    역설계한 투명한 규칙 기반 점수다. (참고용, 매수·매도 권유 아님)
+    """
+    inds = {i["id"]: i for i in data.get("indicators", [])}
+    series = data.get("series", {})
+    prev = data.get("risk") or {}
+    today = today or datetime.now(KST).strftime("%Y-%m-%d")
+
+    def val(idx: str, default: float = 0.0) -> float:
+        try:
+            return float(inds[idx]["value"])
+        except Exception:
+            return default
+
+    def chg(idx: str, period: str, field: str = "abs", default: float = 0.0) -> float:
+        try:
+            v = inds[idx]["changes"][period][field]
+            return float(v) if v is not None else default
+        except Exception:
+            return default
+
+    v10, v2, spread = val("us10y", 4.0), val("us2y", 4.0), val("spread", 0.0)
+    vix, move, hy, ig, cnn = val("vix", 18.0), val("move", 90.0), val("hy", 3.5), val("ig", 1.0), val("cnn", 50.0)
+    wti, dxy, krw = val("wti", 70.0), val("dxy", 100.0), val("usdkrw", 1300.0)
+    spx_series = series.get("spx") or []
+    ndx_series = series.get("ndx") or []
+    spx200 = _ma_stats(spx_series) if spx_series else dict(prev.get("spx200") or {"pct": 0.0, "above": True, "days": 0, "date": None})
+    ndx200 = _ma_stats(ndx_series) if ndx_series else dict(prev.get("ndx200") or {"pct": 0.0, "above": True, "days": 0, "date": None})
+
+    breadth = dict(prev.get("breadth") or {
+        "pct": 50.0, "above": None, "total": None, "date": None,
+        "source": "S&P 500 구성종목 공개 목록 + Yahoo Finance 일간 종가로 계산 (마지막 확인값)",
+    })
+    b_pct = float(breadth.get("pct") or 50.0)
+
+    # --- 그룹 점수 ---------------------------------------------------------
+    rates = round(
+        0.35 * _clamp((v10 - 3.4) / 2.0 * 100)
+        + 0.20 * _clamp((v2 - 3.0) / 2.2 * 100)
+        + 0.25 * _clamp(55 - spread * 40)
+        + 0.20 * _clamp(50 + chg("us10y", "m1", "abs") * 1.45)
+    )
+    volatility = round(
+        0.35 * _clamp((vix - 12) / 28 * 100)
+        + 0.35 * _clamp((move - 70) / 58 * 100)
+        + 0.20 * _clamp(50 + chg("move", "d1", "abs") * 4)
+        + 0.10 * _clamp(50 + chg("vix", "d1", "pct") * 3)
+    )
+    credit = round(
+        0.50 * _clamp((hy - 2.35) / 3.95 * 100)
+        + 0.20 * _clamp((ig - 0.7) / 1.5 * 100)
+        + 0.20 * _clamp(50 + chg("hy", "w1", "abs") * 100 * 0.65)
+        + 0.10 * _clamp(50 + chg("hy", "m1", "abs") * 100 * 0.6)
+    )
+    sentiment = round(_clamp(cnn * 0.6))
+    oil_fx = round(
+        0.30 * _clamp((wti - 55) / 55 * 100)
+        + 0.35 * _clamp((dxy - 95) / 20 * 100)
+        + 0.35 * _clamp((krw - 1250) / 200 * 100)
+    )
+    equity = round(
+        0.50 * _clamp((65 - b_pct) * 2.5)
+        + 0.15 * _clamp(50 - spx200["pct"] * 4)
+        + 0.15 * _clamp(50 - ndx200["pct"] * 4)
+        + 0.20 * _clamp(50 - chg("spx", "w1", "pct") * 8)
+    )
+
+    def level_of(score: int) -> str:
+        if score < 35:
+            return "안정"
+        if score < 55:
+            return "주의"
+        if score < 70:
+            return "경계"
+        return "위험"
+
+    groups = [
+        {"key": "rates", "label": "금리", "score": rates, "level": level_of(rates)},
+        {"key": "volatility", "label": "변동성", "score": volatility, "level": level_of(volatility)},
+        {"key": "credit", "label": "신용", "score": credit, "level": level_of(credit)},
+        {"key": "sentiment", "label": "심리", "score": sentiment, "level": level_of(sentiment)},
+        {"key": "oil_fx", "label": "유가·달러", "score": oil_fx, "level": level_of(oil_fx)},
+        {"key": "equity", "label": "주식 맥락", "score": equity, "level": level_of(equity)},
+    ]
+    weights = {"rates": 0.20, "volatility": 0.18, "credit": 0.21, "sentiment": 0.10, "oil_fx": 0.13, "equity": 0.18}
+    raw_score = sum(g["score"] * weights[g["key"]] for g in groups)
+    confirmed = sum(1 for g in groups if g["score"] >= 50)
+    cap = {0: 35, 1: 55, 2: 70}.get(confirmed, 100)
+    score = int(round(min(raw_score, cap)))
+    if score < 35:
+        zone = "안정"
+    elif score < 55:
+        zone = "주의"
+    elif score < 70:
+        zone = "경계"
+    else:
+        zone = "위험"
+    cap_note = None
+    if cap < 100:
+        cap_note = f"상한 {cap}점 — 확인 그룹 {confirmed}개뿐이라 점수는 여기까지만"
+
+    # --- 경보 조건 ---------------------------------------------------------
+    def c_breadth_below(threshold: float, label: str) -> dict:
+        met = b_pct < threshold
+        if met:
+            dist = f"{threshold:g}%보다 {threshold - b_pct:.1f}%p 아래"
+        else:
+            dist = f"{threshold:g}%까지 {b_pct - threshold:.1f}%p 내려가면 충족"
+        return {"met": met, "condition": label, "current": f"{b_pct:.1f}%", "distance": dist}
+
+    def c_hy_above(threshold: float, label: str) -> dict:
+        met = hy >= threshold
+        bp = abs(round((threshold - hy) * 100))
+        dist = f"{threshold:g}% 이상 유지" if met else f"{threshold:g}%까지 {bp}bp 오르면 충족"
+        return {"met": met, "condition": label, "current": f"{hy:.2f}%", "distance": dist}
+
+    def c_us10y_above(threshold: float) -> dict:
+        met = v10 >= threshold
+        bp = abs(round((v10 - threshold) * 100))
+        dist = f"{threshold:g}%보다 {bp}bp 위" if met else f"{threshold:g}%까지 {bp}bp 내려가면 충족"
+        return {"met": met, "condition": f"미국 10년물 {threshold:g}% 이상", "current": f"{v10:.2f}%", "distance": dist}
+
+    def c_both_below() -> dict:
+        met = (not spx200["above"]) and (not ndx200["above"])
+        cur = f"S&P {spx200['pct']:+.1f}% · 나스닥100 {ndx200['pct']:+.1f}%"
+        dist = "둘 다 200일선 아래" if met else "둘 다 아래로 내려가야 충족"
+        return {"met": met, "condition": "S&P 500·나스닥100 모두 200일선 아래", "current": cur, "distance": dist}
+
+    def c_move_above(threshold: float) -> dict:
+        met = move >= threshold
+        dist = f"{threshold:g}보다 {move - threshold:.1f} 위" if met else f"{threshold:g}까지 {threshold - move:.1f} 오르면 충족"
+        return {"met": met, "condition": f"MOVE {threshold:g} 이상", "current": f"{move:.1f}", "distance": dist}
+
+    def c_vix_streak(threshold: float = 30.0, days: int = 3) -> dict:
+        met = _vix_streak(series.get("vix") or [], threshold, days)
+        dist = f"{days}거래일째 {threshold:g} 이상" if met else f"{threshold:g}까지 {max(0.0, threshold - vix):.1f} 오르면 충족"
+        return {"met": met, "condition": f"VIX {threshold:g} 이상 {days}거래일 지속", "current": f"{vix:.1f}", "distance": dist}
+
+    def c_spx_recovery() -> dict:
+        met = spx200["above"]
+        cur = f"200일선 대비 {spx200['pct']:+.1f}%"
+        dist = f"{spx200['days']}거래일째 위" if met else f"{spx200['days']}거래일째 아래"
+        return {"met": met, "condition": "S&P 500 200일선 회복 (위)", "current": cur, "distance": dist}
+
+    def c_breadth_above(threshold: float = 50.0) -> dict:
+        met = b_pct >= threshold
+        if met:
+            dist = f"{threshold:g}%보다 {b_pct - threshold:.1f}%p 위"
+        else:
+            dist = f"{threshold:g}%까지 {threshold - b_pct:.1f}%p 올라가면 충족"
+        return {"met": met, "condition": "시장 폭 50% 회복", "current": f"{b_pct:.1f}%", "distance": dist}
+
+    def c_hy_recovery() -> dict:
+        m1_bp = chg("hy", "m1", "abs") * 100
+        met = m1_bp <= -25
+        cur = f"1개월 {m1_bp:+.0f}bp"
+        dist = "1개월 25bp 이상 축소" if met else f"축소 조건까지 {abs(m1_bp + 25):.0f}bp 더 좁아져야 함"
+        return {"met": met, "condition": "하이일드 스프레드 1개월 25bp 이상 축소", "current": cur, "distance": dist}
+
+    def c_cnn_below(threshold: float = 10.0) -> dict:
+        met = cnn < threshold
+        dist = f"{threshold:g} 미만 (극단 공포)" if met else f"{threshold:g}까지 {cnn - threshold:.1f}포인트 내려가면 충족"
+        return {"met": met, "condition": "CNN 공포지수 10 미만 (극단 공포·투매 구간)", "current": f"{cnn:.1f}", "distance": dist}
+
+    stages = [
+        {"key": "caution", "title": "주의", "rule": "3개 중 2개 충족", "needed": 2,
+         "conditions": [c_breadth_below(50, "시장 폭 50% 미만 (200일선 위 종목 비율)"),
+                        c_hy_above(4, "하이일드 스프레드 4% 돌파"),
+                        c_us10y_above(4.75)]},
+        {"key": "reduce", "title": "비중 축소 검토", "rule": "3개 모두 충족", "needed": 3,
+         "conditions": [c_both_below(), c_breadth_below(40, "시장 폭 40% 미만"),
+                        c_hy_above(4.5, "하이일드 스프레드 4.5% 이상")]},
+        {"key": "strong", "title": "강한 위험", "rule": "3개 중 2개 충족", "needed": 2,
+         "conditions": [c_hy_above(5.5, "하이일드 스프레드 5.5% 이상"),
+                        c_move_above(120), c_vix_streak(30, 3)]},
+    ]
+    for st in stages:
+        st["met_count"] = sum(1 for c in st["conditions"] if c["met"])
+        st["total"] = len(st["conditions"])
+        st["met"] = st["met_count"] >= st["needed"]
+    recovery = {"title": "다시 담기 검토 조건",
+                "conditions": [c_spx_recovery(), c_breadth_above(50), c_hy_recovery(), c_cnn_below(10)]}
+    recovery["met_count"] = sum(1 for c in recovery["conditions"] if c["met"])
+    recovery["total"] = len(recovery["conditions"])
+
+    if stages[2]["met"]:
+        stage = "강한 위험"
+    elif stages[1]["met"]:
+        stage = "비중 축소 검토"
+    elif stages[0]["met"]:
+        stage = "주의"
+    else:
+        stage = "해당 없음"
+    prev_stage = prev.get("stage")
+    stage_since = prev.get("stage_since") if prev_stage == stage else today
+    if not stage_since:
+        stage_since = today
+
+    next_stage = None
+    if stage == "해당 없음":
+        next_stage = stages[0]
+    elif stage == "주의":
+        next_stage = stages[1]
+    elif stage == "비중 축소 검토":
+        next_stage = stages[2]
+    next_line = ""
+    if next_stage:
+        unmet = [c for c in next_stage["conditions"] if not c["met"]]
+        if unmet:
+            next_line = f"다음 단계({next_stage['title']})까지: " + " · ".join(
+                f"{c['condition']}: {c['distance']}" for c in unmet)
+        else:
+            next_line = f"다음 단계({next_stage['title']}) 조건이 모두 충족됐어요."
+    else:
+        next_line = "현재 최고 단계(강한 위험) 조건이 충족된 상태예요."
+
+    if stage == "해당 없음":
+        status_line = "매도·비중축소 경보 조건이 켜지지 않은 상태예요."
+    else:
+        status_line = f"매도·비중축소 경보 현재 단계는 '{stage}'입니다. 아래 표에서 충족 조건을 확인하세요."
+
+    trend_line = (
+        f"S&P 500 200일선 대비 {spx200['pct']:+.1f}% ({spx200['days']}거래일째 {'위' if spx200['above'] else '아래'}) · "
+        f"나스닥100 200일선 대비 {ndx200['pct']:+.1f}% ({ndx200['days']}거래일째 {'위' if ndx200['above'] else '아래'})"
+    )
+
+    # --- 구간(레짐) --------------------------------------------------------
+    if stage == "강한 위험":
+        regime, regime_color = "강한 위험 구간", "#b91c1c"
+    elif stage == "비중 축소 검토":
+        regime, regime_color = "비중 축소 검토 구간", "#9a3412"
+    elif stage == "주의":
+        regime, regime_color = "주의 구간", "#92400e"
+    elif recovery["met_count"] >= 2:
+        regime, regime_color = "다시 담기 검토 구간", "#166534"
+    elif score < 35:
+        regime, regime_color = "안정 구간", "#166534"
+    else:
+        regime, regime_color = "중립 구간", "#92400e"
+
+    headline = {
+        "다시 담기 검토 구간": "위험 신호가 풀리고 다시 담기 조건이 채워지는 중이에요.",
+        "안정 구간": "위험 신호가 적은 안정 구간이에요.",
+        "중립 구간": "위험 신호가 크지 않은 중립 구간이에요. 지표 변화를 지켜보세요.",
+        "주의 구간": "주의 신호가 켜진 구간이에요. 위험 지표를 함께 살펴보세요.",
+        "비중 축소 검토 구간": "비중 축소를 검토할 만큼 경보 조건이 충족됐어요.",
+        "강한 위험 구간": "강한 위험 구간입니다. 위험 관리가 우선이에요.",
+    }.get(regime, "시장 위험 지표를 확인하세요.")
+    hy_w1_bp = chg("hy", "w1", "abs") * 100
+    summary = (
+        f"미국 10년물 금리는 {v10:.2f}%이고, 하이일드 스프레드는 1주 {hy_w1_bp:+.0f}bp "
+        f"{'좁혀져 신용 경계가 완화됐어요' if hy_w1_bp < 0 else '넓어져 신용 경계가 커졌어요'} · "
+        f"가장 높은 위험 그룹은 {max(groups, key=lambda g: g['score'])['label']}"
+        f"({max(groups, key=lambda g: g['score'])['score']} {max(groups, key=lambda g: g['score'])['level']})"
+    )
+
+    # --- 홈 칩 -------------------------------------------------------------
+    spx_date = short_md((spx_series[-1]["d"] + "T00:00:00+09:00") if spx_series else None)
+    hy_date = short_md((series.get("hy")[-1]["d"] + "T00:00:00+09:00") if series.get("hy") else None)
+    b_date = short_md((breadth.get("date") + "T00:00:00+09:00") if breadth.get("date") else None)
+    chips = [
+        {"text": f"시장 폭 {b_pct:.1f}%", "basis": f"· 주의선 50% {'위' if b_pct >= 50 else '아래'}",
+         "date": f"{b_date} 기준", "delayed": False},
+        {"text": f"S&P 500 200일선 {'위' if spx200['above'] else '아래'} {spx200['pct']:+.1f}%",
+         "basis": "", "date": f"{spx_date} 기준", "delayed": False},
+        {"text": f"하이일드 {hy:.2f}%", "basis": f"· 주의선 4% {'위' if hy >= 4 else '아래'}",
+         "date": f"{hy_date} 기준·지연", "delayed": True},
+    ]
+
+    # --- 켜진 신호 ---------------------------------------------------------
+    rules = []
+    d1_move = chg("move", "d1", "abs")
+    d1_vix_pct = chg("vix", "d1", "pct")
+    d1_10y_bp = chg("us10y", "d1", "abs") * 100
+    d1_krw_pct = chg("usdkrw", "d1", "pct")
+    d1_wti_pct = chg("wti", "d1", "pct")
+    rules.append(("move_spike", "경고", d1_move >= 5,
+                  "채권 불안이 하루 만에 급등 (MOVE +5pt 이상)", "채권 변동성 급등",
+                  f"MOVE 경고 하루 {d1_move:+.1f}pt"))
+    rules.append(("us10y_high", "경고", v10 >= 5.0,
+                  "금리가 주식에 강하게 부담되는 수준 (미국 10년물 5.0% 상회)", "밸류에이션 압박이 강한 구간",
+                  f"10년물 경고 {v10:.2f}%"))
+    rules.append(("move_high", "주의", move >= 80,
+                  "채권시장 불안이 경계 수준 (MOVE 80 상회)", "채권 변동성 경계 구간 진입",
+                  f"MOVE 주의 {move:.1f}"))
+    rules.append(("move_extreme", "경고", move >= 120,
+                  "채권시장 불안이 위험 수준 (MOVE 120 상회)", "채권 변동성 위험 구간",
+                  f"MOVE 경고 {move:.1f}"))
+    rules.append(("vix_high", "경고", vix >= 30,
+                  "주식시장 공포가 극단 수준 (VIX 30 상회)", "주식 변동성 위험 구간",
+                  f"VIX 경고 {vix:.1f}"))
+    rules.append(("vix_jump", "주의", d1_vix_pct >= 20,
+                  "VIX가 하루 만에 급등 (전일 대비 +20% 이상)", "단기 변동성 확대",
+                  f"VIX 주의 {vix:.1f}"))
+    rules.append(("hy_high", "주의", hy >= 4.0,
+                  "하이일드 스프레드 4% 돌파", "신용 경계 구간 진입",
+                  f"하이일드 주의 {hy:.2f}%"))
+    rules.append(("hy_stress", "경고", hy >= 5.0,
+                  "하이일드 스프레드 5% 이상", "신용 위험 확대",
+                  f"하이일드 경고 {hy:.2f}%"))
+    rules.append(("breadth_low", "주의", b_pct < 50,
+                  "시장 폭 50% 미만 (200일선 위 종목 비율)", "상승 종목 비율 축소",
+                  f"시장 폭 주의 {b_pct:.1f}%"))
+    rules.append(("cnn_fear", "주의", cnn < 10,
+                  "CNN 공포·탐욕지수 10 미만 (극단 공포)", "투매 구간 진입",
+                  f"CNN 공포 {cnn:.1f}"))
+    rules.append(("us10y_jump", "주의", d1_10y_bp >= 10,
+                  "미국 10년물 금리가 하루 만에 급등 (+10bp 이상)", "금리 충격",
+                  f"10년물 주의 {v10:.2f}%"))
+    rules.append(("krw_jump", "주의", d1_krw_pct >= 1.0,
+                  "원/달러 환율 급등 (하루 +1% 이상)", "원화 약세 확대",
+                  f"원/달러 주의 {krw:,.0f}원"))
+    rules.append(("wti_jump", "주의", d1_wti_pct >= 4.0,
+                  "WTI 유가 급등 (하루 +4% 이상)", "유가 충격",
+                  f"WTI 주의 ${wti:.1f}"))
+    rules.append(("spx_below_200", "주의", not spx200["above"],
+                  "S&P 500이 200일선 아래로 내려감", "중기 추세 약화",
+                  f"S&P 200일선 아래 {spx200['pct']:+.1f}%"))
+    prev_signals = {s.get("key"): s for s in (prev.get("signals") or []) if isinstance(s, dict)}
+    signals = []
+    ordered = sorted(enumerate(rules), key=lambda pair: (0 if pair[1][1] == "경고" else 1, pair[0]))
+    for _, (key, sev, active, title, desc, short) in ordered:
+        if not active or len(signals) >= 6:
+            continue
+        since = (prev_signals.get(key) or {}).get("since") or today
+        signals.append({
+            "key": key, "severity": sev, "color": "#9a3412" if sev == "경고" else "#92400e",
+            "title": title, "desc": desc, "short": short, "since": since,
+        })
+
+    return {
+        "score": score,
+        "zone": zone,
+        "regime": regime,
+        "regime_color": regime_color,
+        "headline": headline,
+        "summary": summary,
+        "groups": groups,
+        "cap": cap if cap < 100 else None,
+        "cap_note": cap_note,
+        "stage": stage,
+        "stage_since": stage_since,
+        "status_line": status_line,
+        "next_line": next_line,
+        "trend_line": trend_line,
+        "chips": chips,
+        "signals": signals,
+        "spx200": spx200,
+        "ndx200": ndx200,
+        "breadth": breadth,
+        "stages": stages,
+        "recovery": recovery,
+        "as_of_date": today,
+        "as_of_label": f"{int(today[5:7])}/{int(today[8:10])} 마감 기준",
+        "relation": prev.get("relation"),
+        "weights": weights,
+        "disclaimer": "규칙 기반 참고 점수이며 매수·매도 권유가 아닙니다.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 갱신 로직
+# ---------------------------------------------------------------------------
+def _ensure_indicator_meta(data: dict) -> None:
+    """지표 설정을 데이터에 반영한다 (기존 값·시계열은 유지)."""
+    inds = {i["id"]: i for i in data.get("indicators", [])}
+    new_list = []
+    for cfg in INDICATOR_CONFIG:
+        cur = inds.get(cfg["id"], {})
+        item = dict(cur)
+        item.update({
+            "id": cfg["id"], "name": cfg["name"], "core": cfg["core"], "badge": cfg["badge"],
+            "meaning": cfg["meaning"], "source": cfg["source"], "decimals": cfg["decimals"],
+            "prefix": cfg["prefix"], "suffix": cfg["suffix"], "style": cfg["style"],
+            "delayed": cfg["delayed"], "key": cfg["id"],
+        })
+        item.setdefault("value", None)
+        item.setdefault("as_of", None)
+        item.setdefault("as_of_label", "—")
+        item.setdefault("stale", False)
+        new_list.append(item)
+    data["indicators"] = new_list
+    data.setdefault("series", {})
+
+
+def _apply_indicator(data: dict, idx_id: str, value: float | None, as_of: str | None,
+                     series: list[dict] | None, rating_ko: str | None = None,
+                     as_of_label: str | None = None, stale: bool = False) -> None:
+    cfg = INDICATOR_BY_ID[idx_id]
+    ind = next(i for i in data["indicators"] if i["id"] == idx_id)
+    if value is not None:
+        ind["value"] = round(float(value), 6)
+    if as_of:
+        ind["as_of"] = as_of
+    ind["as_of_label"] = as_of_label if as_of_label is not None else kst_label(ind.get("as_of"))
+    ind["stale"] = stale
+    if rating_ko is not None:
+        ind["rating"] = rating_ko
+    if series is not None and len(series) >= 2:
+        data.setdefault("series", {})[idx_id] = _round_series(series)
+    ind["display"] = format_value(cfg, ind.get("value"), ind.get("rating"))
+    ind["changes"] = compute_changes(cfg, data.get("series", {}).get(idx_id, []))
+
+
+def update_indicators(data: dict, session: requests.Session | None = None,
+                      status: dict | None = None, sleep: float = 0.0) -> dict:
+    """모든 지표를 갱신한다. 실패한 지표는 기존 값 유지(stale=True)."""
+    session = session or default_session()
+    status = status if status is not None else {}
+    _ensure_indicator_meta(data)
+
+    def mark(src: str, ok: bool, err: str = "") -> None:
+        status[src] = "ok" if ok else f"fallback: {err[:120]}"
+
+    # 1) Yahoo 계열
+    for cfg in INDICATOR_CONFIG:
+        if cfg["fetch"][0] != "yahoo":
+            continue
+        idx_id = cfg["id"]
+        try:
+            res = fetch_yahoo_chart(cfg["fetch"][1], cfg["fetch"][2], session=session)
+            _apply_indicator(data, idx_id, res["price"], res["as_of"], res["series"])
+            mark(f"yahoo:{cfg['fetch'][1]}", True)
+        except Exception as exc:
+            ind = next(i for i in data["indicators"] if i["id"] == idx_id)
+            ind["stale"] = True
+            ind["display"] = format_value(cfg, ind.get("value"), ind.get("rating"))
+            ind["changes"] = compute_changes(cfg, data.get("series", {}).get(idx_id, []))
+            mark(f"yahoo:{cfg['fetch'][1]}", False, str(exc))
+        if sleep:
+            time.sleep(sleep)
+
+    # 2) 미국 2년물: CNBC 최신 + FRED DGS2 일간 종가
+    cnbc = None
+    fred2 = None
+    try:
+        cnbc = fetch_cnbc_us2y(session=session)
+        mark("cnbc:US2Y", True)
+    except Exception as exc:
+        mark("cnbc:US2Y", False, str(exc))
+    try:
+        fred2 = fetch_fred_series("DGS2", session=session)
+        mark("fred:DGS2", True)
+    except Exception as exc:
+        mark("fred:DGS2", False, str(exc))
+    if cnbc is not None or fred2 is not None:
+        cur_ind = next(i for i in data["indicators"] if i["id"] == "us2y")
+        series = fred2 if fred2 else list(data.get("series", {}).get("us2y", []))
+        value = cnbc["value"] if cnbc else (fred2[-1]["v"] if fred2 else cur_ind.get("value"))
+        as_of = cnbc["as_of"] if cnbc else (fred2[-1]["d"] + "T21:00:00Z" if fred2 else cur_ind.get("as_of"))
+        if cnbc is not None:
+            # CNBC 최신값을 오늘(미국 동부 날짜) 일봉으로 반영
+            d = parse_iso(cnbc["as_of"])
+            dkey = d.astimezone(NEW_YORK).strftime("%Y-%m-%d") if d else now_utc().astimezone(NEW_YORK).strftime("%Y-%m-%d")
+            series = [p for p in series if p["d"] != dkey] + [{"d": dkey, "v": cnbc["value"]}]
+            series.sort(key=lambda p: p["d"])
+        _apply_indicator(data, "us2y", value, as_of, series)
+    else:
+        cur_ind = next(i for i in data["indicators"] if i["id"] == "us2y")
+        cur_ind["stale"] = True
+
+    # 3) FRED 신용스프레드
+    for cfg in INDICATOR_CONFIG:
+        if cfg["fetch"][0] != "fred":
+            continue
+        idx_id = cfg["id"]
+        try:
+            rows = fetch_fred_series(cfg["fetch"][1], session=session)
+            last = rows[-1]
+            _apply_indicator(data, idx_id, last["v"], last["d"] + "T00:00:00Z", rows,
+                             as_of_label=f"{last['d']} 기준 (일간 공표)")
+            mark(f"fred:{cfg['fetch'][1]}", True)
+        except Exception as exc:
+            ind = next(i for i in data["indicators"] if i["id"] == idx_id)
+            ind["stale"] = True
+            mark(f"fred:{cfg['fetch'][1]}", False, str(exc))
+
+    # 4) CNN 공포·탐욕
+    try:
+        cnn = fetch_cnn_fear_greed(session=session)
+        _apply_indicator(data, "cnn", cnn["value"], cnn["as_of"], cnn["series"], rating_ko=cnn["rating_ko"])
+        mark("cnn:fear_greed", True)
+    except Exception as exc:
+        ind = next(i for i in data["indicators"] if i["id"] == "cnn")
+        ind["stale"] = True
+        mark("cnn:fear_greed", False, str(exc))
+
+    # 5) 10년-2년 금리차 (파생)
+    us10 = next(i for i in data["indicators"] if i["id"] == "us10y")
+    us2 = next(i for i in data["indicators"] if i["id"] == "us2y")
+    s10 = data.get("series", {}).get("us10y", [])
+    s2 = data.get("series", {}).get("us2y", [])
+    if us10.get("value") is not None and us2.get("value") is not None:
+        dmap2 = {p["d"]: p["v"] for p in s2}
+        spread_series = [{"d": p["d"], "v": round(p["v"] - dmap2[p["d"]], 6)} for p in s10 if p["d"] in dmap2]
+        value = round(float(us10["value"]) - float(us2["value"]), 6)
+        if spread_series:
+            last_date = spread_series[-1]["d"]
+            d_final = (parse_iso(us10.get("as_of")) or now_utc()).astimezone(NEW_YORK).strftime("%Y-%m-%d")
+            if d_final > last_date:
+                spread_series.append({"d": d_final, "v": value})
+            elif d_final == last_date:
+                spread_series[-1]["v"] = value
+        _apply_indicator(data, "spread", value, us10.get("as_of"), spread_series)
+        mark("derived:spread", True)
+
+    # 6) CNN 부가 문구
+    cnn_ind = next(i for i in data["indicators"] if i["id"] == "cnn")
+    if cnn_ind.get("value") is not None:
+        cnn_ind["extra_line"] = f"주목 구간 10 미만까지 {max(0.0, cnn_ind['value'] - 10):.1f}포인트"
+
+    data["risk"] = compute_risk(data)
+    return status
+
+
+def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
+    """Yahoo 차트 결과에서 가격·기간 수익률·YTD·고점 대비를 계산한다."""
+    series = res["series"]
+    closes = [float(p["v"]) for p in series]
+    dates = [p["d"] for p in series]
+    last = closes[-1]
+
+    def ret_n(n: int):
+        if len(closes) > n:
+            base = closes[-1 - n]
+            return round((last / base - 1.0) * 100.0, 4) if base else None
+        return None
+
+    ret = {"d1": ret_n(1), "w1": ret_n(5), "m1": ret_n(21), "y1": ret_n(252)}
+    year = int(dates[-1][:4])
+    prev_year_end = None
+    for d, c in zip(dates, closes):
+        if d <= f"{year - 1}-12-31":
+            prev_year_end = c
+        else:
+            break
+    ytd = None
+    since_listed = None
+    if prev_year_end:
+        ytd = round((last / prev_year_end - 1.0) * 100.0, 4)
+    elif closes[0]:
+        since_listed = round((last / closes[0] - 1.0) * 100.0, 4)
+    window = closes[-252:] if len(closes) >= 252 else closes
+    wdates = dates[-len(window):]
+    hi = max(window)
+    peak_idx = window.index(hi)
+    drawdown = round((last / hi - 1.0) * 100.0, 4) if hi else None
+    out = dict(prev or {})
+    out.update({
+        "asOf": res["as_of"],
+        "price": round(last, 4),
+        "ret": ret,
+        "ytd": ytd,
+        "sinceListed": since_listed,
+        "drawdown": drawdown,
+        "peakDate": wdates[peak_idx],
+        "stale": False,
+    })
+    return out
+
+
+def update_leaders(data: dict, session: requests.Session | None = None,
+                   status: dict | None = None, sleep: float = 0.0) -> dict:
+    """주도주 ETF 42개 + 시총 상위주 32개를 Yahoo 차트로 갱신한다."""
+    session = session or default_session()
+    status = status if status is not None else {}
+    leaders = data.setdefault("leaders", {})
+    etfs = leaders.get("etfs") or []
+    mega = leaders.get("mega") or []
+    ok = fail = 0
+    for items, label in ((etfs, "etf"), (mega, "mega")):
+        for i, item in enumerate(items):
+            sym = item["symbol"]
+            try:
+                res = fetch_yahoo_chart(sym, "2y", "1d", session=session)
+                items[i] = _compute_leader_metrics(sym, res, item)
+                ok += 1
+            except Exception:
+                item["stale"] = True
+                fail += 1
+            if sleep:
+                time.sleep(sleep)
+    status["yahoo:leaders"] = f"ok ({ok} ok, {fail} fallback)"
+    # 시총 순 정렬 (시총 없는 종목은 뒤로)
+    leaders["mega"] = sorted(mega, key=lambda m: (m.get("marketCap") is None, -(m.get("marketCap") or 0)))
+    leaders["etfs"] = etfs
+    as_ofs = [e.get("asOf") for e in leaders["etfs"] + leaders["mega"] if e.get("asOf")]
+    leaders["asOf"] = max(as_ofs) if as_ofs else None
+    leaders["queriedAt"] = iso_utc(now_utc())
+    leaders["ok_count"] = ok
+    leaders["fail_count"] = fail
+
+    # 섹터·테마 ETF YTD 순위는 ETF 시세에서 매번 다시 계산한다.
+    ytd = leaders.setdefault("ytd", {})
+    universe = [e for e in leaders["etfs"] if e.get("group") in ("섹터", "테마") and e.get("ytd") is not None]
+    if len(universe) >= 10:
+        ordered = sorted(universe, key=lambda e: e["ytd"], reverse=True)
+        n = len(ordered)
+        top = [{
+            "rank": i + 1, "symbol": e["symbol"], "name": f"{e['theme']} ETF",
+            "sector": f"{e['group']} ETF", "ytd": e["ytd"], "drawdown": e.get("drawdown"),
+        } for i, e in enumerate(ordered[:10])]
+        bottom_slice = ordered[-10:]
+        bottom = [{
+            "rank": n - 9 + i, "symbol": e["symbol"], "name": f"{e['theme']} ETF",
+            "sector": f"{e['group']} ETF", "ytd": e["ytd"], "drawdown": e.get("drawdown"),
+        } for i, e in enumerate(bottom_slice)]
+        etf_view = ytd.setdefault("etf", {})
+        etf_view["top"] = top
+        etf_view["bottom"] = bottom
+        etf_view["count"] = n
+        etf_view["total"] = n
+        etf_view["asOf"] = leaders["asOf"]
+    return status
+
+
+def update_news(data: dict, session: requests.Session | None = None,
+                status: dict | None = None, now: datetime | None = None) -> dict:
+    status = status if status is not None else {}
+    now = now or now_utc()
+    try:
+        fresh = build_live_news(session=session)
+        merged = merge_news(data.get("news", []), fresh, now=now)
+        data["news"] = merged
+        meta = data.setdefault("news_meta", {})
+        meta["fetchedAt"] = iso_utc(now)
+        meta["freshCount"] = len([n for n in fresh if n["id"] in {m["id"] for m in merged}])
+        meta["status"] = "ok"
+        meta["failedSummaries"] = 0
+        meta.pop("notice", None)
+        meta["source"] = "Google News RSS (헤드라인 자동 수집) + 스냅샷 시드 뉴스"
+        status["news:google"] = f"ok ({len(fresh)} fetched, {len(merged)} shown)"
+    except Exception as exc:
+        data.setdefault("news_meta", {})["status"] = f"fallback: {str(exc)[:120]}"
+        data["news_meta"]["fetchedAt"] = iso_utc(now)
+        status["news:google"] = f"fallback: {str(exc)[:120]}"
+    return status
+
+
+def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Session | None = None,
+               now: datetime | None = None, skip_leaders: bool = False,
+               skip_news: bool = False, sleep: float = 0.0, dry_run: bool = False) -> dict:
+    """전체 갱신을 실행하고 JSON 파일에 저장한다. 요약 dict 를 반환."""
+    data_path = Path(data_path)
+    with open(data_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    session = session or default_session()
+    now = now or now_utc()
+    status: dict = {}
+    update_indicators(data, session=session, status=status, sleep=sleep)
+    if not skip_leaders:
+        update_leaders(data, session=session, status=status, sleep=sleep)
+    if not skip_news:
+        update_news(data, session=session, status=status, now=now)
+    data["updated_at"] = iso_utc(now)
+    data["updated_at_kst"] = kst_label(iso_utc(now))
+    data["update_status"] = {"updated_at": iso_utc(now), "sources": status}
+    if not dry_run:
+        tmp = data_path.with_suffix(data_path.suffix + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+        tmp.replace(data_path)
+    return {"updated_at": data["updated_at"], "sources": status,
+            "score": (data.get("risk") or {}).get("score"),
+            "stage": (data.get("risk") or {}).get("stage")}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="시장지표 대시보드 데이터 갱신")
+    parser.add_argument("--data", default=str(DEFAULT_DATA_PATH), help="market_data.json 경로")
+    parser.add_argument("--skip-leaders", action="store_true", help="주도주 ETF/빅테크 갱신 건너뛰기")
+    parser.add_argument("--skip-news", action="store_true", help="뉴스 갱신 건너뛰기")
+    parser.add_argument("--sleep", type=float, default=0.15, help="Yahoo 요청 간 대기(초)")
+    parser.add_argument("--dry-run", action="store_true", help="파일을 쓰지 않고 결과만 출력")
+    args = parser.parse_args(argv)
+    t0 = time.time()
+    summary = run_update(args.data, skip_leaders=args.skip_leaders, skip_news=args.skip_news,
+                         sleep=args.sleep, dry_run=args.dry_run)
+    print(json.dumps({"summary": summary, "elapsed_sec": round(time.time() - t0, 1)},
+                     ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

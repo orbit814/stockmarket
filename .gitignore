@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tmp
+.DS_Store
+# 로컬 분석용(비공개 스냅샷 원본 등)은 저장소에 올리지 않는다.
+reference/
