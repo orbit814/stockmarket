@@ -56,8 +56,12 @@ let BY_SYMBOL = {};
 let HIST = {};
 let IND_BY_ID = {};
 
+const SUB_DEFAULT = { briefing: "risk", heatmap: "all", screener: "screener", compare: "compare", macro: "rates", research: "reports", portfolio: "backtest" };
+const RESEARCH_SUBS = { "research-reports": "reports", "research-news": "news", "research-gurus": "gurus", "research-calendar": "calendar" };
+
 const state = {
   tab: "briefing",
+  sub: { briefing: "risk", heatmap: "all", screener: "screener", compare: "compare", macro: "rates", research: "reports", portfolio: "backtest" },
   moversPeriod: "d1",
   moversUniverse: "stock",
   heatPeriod: "d1",
@@ -548,33 +552,188 @@ function ringSvg(score) {
     "</svg>";
 }
 
-/* ------------------------------ 내비게이션 ------------------------------ */
+/* ------------------------------ 내비게이션 (9차: 호버 드롭다운 + 스크롤 없는 하위 뷰 전환) ------------------------------ */
+// 상단 메뉴·드롭다운 항목은 index.html 이 단일 원천이다. 하위 뷰 키·순서·표시 이름을 모두 거기서 읽어
+// "메뉴명 = 서브탭 이름 = 화면 제목" 이 100% 일치하도록 유지한다.
+function navItems() {
+  return $$("#top-nav [data-nav-tab][data-nav-sub]").map(el => ({
+    tab: el.getAttribute("data-nav-tab"),
+    sub: el.getAttribute("data-nav-sub"),
+    label: String(el.textContent || "").trim(),
+  }));
+}
+function subviewsOf(tab) { return navItems().filter(it => it.tab === tab); }
+function subKeysOf(tab) { return subviewsOf(tab).map(it => it.sub); }
+function validSubOf(tab, sub) {
+  const keys = subKeysOf(tab);
+  if (sub && keys.indexOf(sub) >= 0) return sub;
+  if (keys.indexOf(SUB_DEFAULT[tab]) >= 0) return SUB_DEFAULT[tab];
+  return keys[0] || "";
+}
+function subLabel(tab, sub) {
+  const found = subviewsOf(tab).filter(it => it.sub === sub)[0];
+  return found ? found.label : (tab + " · " + sub);
+}
+function ensureSub(tab) {
+  const sub = validSubOf(tab, state.sub[tab]);
+  state.sub[tab] = sub;
+  return sub;
+}
+function subBarHtml(tab) {
+  const cur = ensureSub(tab);
+  const items = subviewsOf(tab);
+  return '<nav class="subtab-bar" aria-label="하위 뷰 바로 전환" role="tablist">' +
+    items.map(it => '<button type="button" role="tab" class="subtab' + (it.sub === cur ? " active" : "") + '" data-action="go-sub" data-go-tab="' + esc(tab) + '" data-go-sub="' + esc(it.sub) + '" aria-selected="' + (it.sub === cur ? "true" : "false") + '">' + esc(it.label) + "</button>").join("") +
+    "</nav>";
+}
+function subOpen(tab, sub) {
+  return '<div class="subview" data-sub="' + esc(sub) + '"' + (ensureSub(tab) === sub ? "" : " hidden") + ">";
+}
+
+function normalizeLocation() {
+  const raw = String(location.hash || "").replace(/^#/, "");
+  let path = raw;
+  if (path.indexOf("tab-") === 0) path = path.slice(4);
+  else if (path.indexOf("/") === 0) path = path.slice(1);
+  const parts = path.split(/[/?]/);
+  let tab = parts[0] || "";
+  let sub = parts[1] || "";
+  if (LEGACY_TABS[tab]) tab = LEGACY_TABS[tab];
+  if (TAB_KEYS.indexOf(tab) < 0) return null;
+  return { tab: tab, sub: validSubOf(tab, sub) };
+}
 function normalizeTabFromHash() {
-  const h = String(location.hash || "").replace(/^#/, "");
-  let key = "";
-  if (h.indexOf("tab-") === 0) key = h.slice(4);
-  else if (h.indexOf("/") === 0) key = h.slice(1).split(/[/?]/)[0];
-  else key = h;
-  if (LEGACY_TABS[key]) key = LEGACY_TABS[key];
-  return TAB_KEYS.indexOf(key) >= 0 ? key : null;
+  const loc = normalizeLocation();
+  return loc ? loc.tab : null;
+}
+
+// 현재 보고 있는 메뉴·하위 부제만 active 로 표시한다(중복 하이라이트 없음).
+function syncNav(tab, sub) {
+  if (!sub) sub = ensureSub(tab);
+  $$(".bottom-tab[data-tab]").forEach(el => {
+    const on = el.getAttribute("data-tab") === tab;
+    el.classList.toggle("active", on);
+    if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
+  });
+  $$(".brand[data-tab]").forEach(el => el.classList.toggle("active", el.getAttribute("data-tab") === tab));
+  $$("#top-nav .nav-menu").forEach(menu => {
+    const has = !!menu.querySelector('[data-nav-tab="' + tab + '"]');
+    menu.classList.toggle("current", has);
+    const trig = menu.querySelector("[data-menu-trigger]");
+    if (trig) trig.classList.toggle("active", has);
+  });
+  $$("[data-nav-tab][data-nav-sub]").forEach(el => {
+    const on = el.getAttribute("data-nav-tab") === tab && el.getAttribute("data-nav-sub") === sub;
+    el.classList.toggle("active", on);
+    el.setAttribute("aria-current", on ? "page" : "false");
+  });
+}
+
+function closeDropdowns(except) {
+  $$("#top-nav .nav-menu").forEach(m => {
+    if (m === except) return;
+    m.classList.remove("open");
+    const trig = m.querySelector("[data-menu-trigger]");
+    if (trig) trig.setAttribute("aria-expanded", "false");
+  });
+}
+function toggleDropdown(menu) {
+  if (!menu) return;
+  menu.classList.remove("dismissed");
+  const willOpen = !menu.classList.contains("open");
+  closeDropdowns(menu);
+  menu.classList.toggle("open", willOpen);
+  const trig = menu.querySelector("[data-menu-trigger]");
+  if (trig) trig.setAttribute("aria-expanded", willOpen ? "true" : "false");
+}
+function closeAllMenu() {
+  const p = $("#all-menu-panel");
+  if (!p || p.hidden) return;
+  p.hidden = true;
+  const btn = $("#all-menu-btn");
+  if (btn) { btn.setAttribute("aria-expanded", "false"); btn.classList.remove("active"); }
+}
+function toggleAllMenu() {
+  const p = $("#all-menu-panel");
+  if (!p) return;
+  const open = p.hidden;
+  p.hidden = !open;
+  const btn = $("#all-menu-btn");
+  if (btn) { btn.setAttribute("aria-expanded", open ? "true" : "false"); btn.classList.toggle("active", open); }
+  if (open) closeDropdowns();
+}
+function buildAllMenuPanel() {
+  const grid = $("#all-menu-grid");
+  if (!grid) return;
+  grid.innerHTML = $$("#top-nav .nav-menu").map(menu => {
+    const trig = menu.querySelector("[data-menu-trigger]");
+    const title = trig ? (trig.getAttribute("data-menu-label") || "") : "";
+    const cols = $$(".mega-col, .nav-list", menu).map(col => {
+      const gt = col.querySelector(".mega-title");
+      const items = $$("[data-nav-tab][data-nav-sub]", col).map(it =>
+        '<button type="button" class="am-item" data-nav-tab="' + esc(it.getAttribute("data-nav-tab")) + '" data-nav-sub="' + esc(it.getAttribute("data-nav-sub")) + '">' + esc(String(it.textContent || "").trim()) + "</button>"
+      ).join("");
+      return (gt ? '<div class="am-group-title">' + esc(String(gt.textContent || "").trim()) + "</div>" : "") + '<div class="am-list">' + items + "</div>";
+    }).join("");
+    return '<div class="am-col"><div class="am-col-title">' + esc(title) + "</div>" + cols + "</div>";
+  }).join("");
+}
+function bindTopNav() {
+  $$("#top-nav .nav-menu").forEach(menu => {
+    menu.addEventListener("mouseenter", function () {
+      closeDropdowns(menu);
+      const trig = menu.querySelector("[data-menu-trigger]");
+      if (trig) trig.setAttribute("aria-expanded", "true");
+    });
+    menu.addEventListener("mouseleave", function () {
+      menu.classList.remove("dismissed");
+      const trig = menu.querySelector("[data-menu-trigger]");
+      if (trig && !menu.classList.contains("open")) trig.setAttribute("aria-expanded", "false");
+    });
+  });
+}
+
+const TAB_RENDERERS = {
+  briefing: function () { renderBriefing(); },
+  heatmap: function () { renderHeatmap(); },
+  screener: function () { renderScreener(); },
+  compare: function () { renderCompare(); },
+  macro: function () { renderMacro(); },
+  research: function () { renderResearch(); },
+  portfolio: function () { renderPortfolio(); },
+};
+
+// 하위 뷰 전환: 스크롤 없이 해당 뷰만 다시 그려 보여 준다.
+function goSub(tab, sub, opts) {
+  if (TAB_KEYS.indexOf(tab) < 0) tab = "briefing";
+  sub = validSubOf(tab, sub);
+  const prevSub = state.sub[tab];
+  state.tab = tab;
+  state.sub[tab] = sub;
+  if (tab === "heatmap" && prevSub !== sub) state.heatDrill = null;
+  $$(".tab-section").forEach(el => el.classList.toggle("active", el.id === "tab-" + tab));
+  syncNav(tab, sub);
+  if (DATA) {
+    const fn = TAB_RENDERERS[tab];
+    if (fn) fn();
+    syncNav(tab, sub);
+  }
+  if (!opts || !opts.keepScroll) window.scrollTo({ top: 0, behavior: "auto" });
+  if (!opts || !opts.fromHash) { try { history.replaceState(null, "", "#tab-" + tab + "/" + sub); } catch (e) {} }
+  closeDropdowns();
+  closeAllMenu();
 }
 function showTab(key, opts) {
   if (TAB_KEYS.indexOf(key) < 0) key = "briefing";
-  state.tab = key;
-  $$(".tab-section").forEach(el => el.classList.toggle("active", el.id === "tab-" + key));
-  $$("[data-tab]").forEach(el => el.classList.toggle("active", el.getAttribute("data-tab") === key));
-  if (!opts || !opts.silent) {
-    // 탭에 들어올 때마다 관심종목·비교함·포트폴리오 최신 상태를 다시 그린다
-    if (DATA) {
-      if (key === "portfolio") renderPortfolio();
-      else if (key === "compare") renderCompare();
-      else if (key === "research") renderResearch();
-      else if (key === "briefing") renderBriefing();
-      else if (key === "macro") renderMacro();
-    }
-    window.scrollTo({ top: 0, behavior: "auto" });
-    try { history.replaceState(null, "", "#tab-" + key); } catch (e) {}
+  const sub = validSubOf(key, (opts && opts.sub) || state.sub[key]);
+  if (opts && opts.silent) {
+    state.tab = key;
+    state.sub[key] = sub;
+    $$(".tab-section").forEach(el => el.classList.toggle("active", el.id === "tab-" + key));
+    syncNav(key, sub);
+    return;
   }
+  goSub(key, sub, opts);
 }
 
 /* ==========================================================================
@@ -749,12 +908,23 @@ function renderRadar() {
 
 /* ------------------------------ 6차 복원: 경보 · 신호 · 관계 차트 ------------------------------ */
 function riskConditionTable(conds) {
-  return '<div class="table-wrap"><table class="tbl risk-table"><thead><tr><th>상태</th><th>조건</th><th>현재</th><th>거리</th></tr></thead><tbody>' +
-    (conds || []).map(c => '<tr><td>' + (c.met ? '<span class="badge badge-bad">✓ 충족</span>' : '<span class="badge badge-slate">미충족</span>') + '</td>' +
+  const list = conds || [];
+  const stateBadge = c => c.met ? '<span class="badge badge-bad">✓ 충족</span>' : '<span class="badge badge-slate">미충족</span>';
+  // 데스크톱: 4열 조건 표 (상태·조건·현재·거리)
+  const table = '<div class="table-wrap risk-table-wrap"><table class="tbl risk-table"><thead><tr><th>상태</th><th>조건</th><th>현재</th><th>거리</th></tr></thead><tbody>' +
+    list.map(c => '<tr><td>' + stateBadge(c) + '</td>' +
       '<td style="white-space:normal;font-weight:600;min-width:120px">' + esc(c.condition || "") + '</td>' +
       '<td class="num"><b>' + esc(c.current || "—") + '</b></td>' +
       '<td style="white-space:normal">' + esc(c.distance || "") + '</td></tr>').join("") +
     '</tbody></table></div>';
+  // 모바일(≤640px): 조건마다 깔끔한 2줄 카드 — 1줄: 상태 배지 + 조건명 / 2줄: 현재값 · 거리
+  // (좁은 열에서 "둘\n다\n20\n0일…" 처럼 한 글자씩 세로로 꺾이는 현상 방지)
+  const cards = '<div class="risk-cards">' +
+    list.map(c => '<div class="risk-card">' +
+      '<div class="rc-line1">' + stateBadge(c) + '<span class="rc-cond">' + esc(c.condition || "") + '</span></div>' +
+      '<div class="rc-line2"><span class="rc-cur num">현재 <b>' + esc(c.current || "—") + '</b></span><span class="rc-dot" aria-hidden="true">·</span><span class="rc-dist">거리 ' + esc(c.distance || "") + '</span></div></div>').join("") +
+    '</div>';
+  return table + cards;
 }
 
 function alertCardHtml(r) {
@@ -940,12 +1110,14 @@ function renderBriefing() {
     '<div class="fw-text"><div class="fw-name">🦊 펄스 폭스</div><div class="fw-season">' + FOX_SEASON_NAME[foxSeasonNow] + ' 코스튬</div>' +
     '<div class="fw-tip">' + (foxMood === "dizzy" ? "위험 신호가 켜졌어요, 조심해요!" : foxMood === "normal" ? "차분히 지켜보는 중이에요" : "변동성이 낮아 한숨 돌려요") + '</div></div></div>';
 
+  const sub = ensureSub("briefing");
   el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">📰 오늘의 브리핑</h1>' +
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("briefing", sub)) + '</h1>' +
     '<p class="page-sub">' + esc(DATA.market_status || "시장 요약") + " · " + esc(r.as_of_label || "") + " · 규칙 기반 자동 요약</p></div>" +
     '<div class="page-head-right"><span class="badge badge-indigo">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div></div>" +
+    subBarHtml("briefing") +
+    subOpen("briefing", "risk") +
     foxSeasonBarHtml() +
-    '<div class="stack">' +
     '<section class="brief-hero" aria-label="시장 핵심 요약">' +
     '<div class="brief-hero-grid">' +
     '<div class="ring-wrap"><div class="ring">' + ringSvg(r.score) + '<div class="ring-center"><span class="ring-score num">' + esc(String(r.score != null ? r.score : "—")) + '</span><span class="ring-unit">/ 100</span></div></div>' +
@@ -966,9 +1138,11 @@ function renderBriefing() {
     alertCardHtml(r) +
     signalsCardHtml(r) +
     relationCardHtml(r) +
+    "</div>" +
 
-    radarCardHtml() +
+    subOpen("briefing", "radar") + radarCardHtml() + "</div>" +
 
+    subOpen("briefing", "movers") +
     '<section class="card card-pad" aria-label="주도주">' + moversHead + moversHtml + "</section>" +
 
     '<section aria-label="시장 폭">' + breadthHtml + "</section>" +
@@ -1013,7 +1187,8 @@ function renderHeatmap() {
   const p = state.heatPeriod;
   const pLabel = PERIOD_LABEL[p];
 
-  const groupsHtml = (hm.groups || []).map(g => {
+  const groupHtmlByKey = {};
+  (hm.groups || []).forEach(g => {
     const tiles = (g.tiles || []).map(t => {
       const v = t.ret ? t.ret[p] : null;
       const col = heatColor(v, p);
@@ -1025,25 +1200,34 @@ function renderHeatmap() {
         '<span><span class="ht-ret">' + fmtPct(v) + '</span> ' +
         '<span class="ht-sub" style="display:block">' + esc(kindLabel) + (t.count ? " · " + t.count + "종목" : "") + " · " + esc(t.sub || "") + "</span></span></button>";
     }).join("");
-    return '<section class="card card-pad heatmap-group" aria-label="' + esc(g.title) + '">' +
+    groupHtmlByKey[g.key] = '<section class="card card-pad heatmap-group" aria-label="' + esc(g.title) + '">' +
       '<div class="card-head"><div><h2 class="card-title">' + esc(g.title) + "</h2>" +
       '<p class="card-sub">' + esc(g.subtitle || "") + "</p></div>" +
       '<span class="badge badge-slate num">' + pLabel + " 기준</span></div>" +
       '<div class="tiles">' + tiles + "</div></section>";
+  });
+  const allGroupsHtml = (hm.groups || []).map(g => groupHtmlByKey[g.key]).join("");
+  const sub = ensureSub("heatmap");
+  // 하위 뷰: 전체(all) 또는 그룹 하나만 깔끔하게 보여 준다. 스크롤 없이 바로 전환.
+  const subBlocks = subviewsOf("heatmap").map(it => {
+    if (it.sub === "all") return subOpen("heatmap", "all") + allGroupsHtml + "</div>";
+    const one = groupHtmlByKey[it.sub] || '<div class="empty-state"><b>이 히트맵 그룹의 데이터가 없습니다</b>다른 그룹을 선택해 보세요.</div>';
+    return subOpen("heatmap", it.sub) + one + "</div>";
   }).join("");
 
   el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">🧭 시장 · 섹터 히트맵</h1>' +
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("heatmap", sub)) + '</h1>' +
     '<p class="page-sub">타일 색은 선택한 기간의 등락률 — 빨강은 상승, 파랑은 하락(한국식). 타일을 누르면 해당 섹터·종목을 자세히 봅니다.</p></div>' +
     '<div class="page-head-right"><div class="seg" role="tablist" aria-label="히트맵 기간">' +
     RET_KEYS.map(k => '<button type="button" class="' + (p === k ? "active" : "") + '" data-action="set-period" data-set="heatPeriod" data-val="' + k + '">' + PERIOD_LABEL[k] + "</button>").join("") +
     "</div></div></div>" +
-    '<div class="stack">' +
+    subBarHtml("heatmap") +
+    '<div class="subview-stack">' +
     '<div class="heatmap-legend"><span>하락</span><span class="heat-legend-bar" aria-hidden="true"></span><span>상승</span>' +
     '<span class="note">· 색 농도는 절대 등락폭에 비례 (0% 근처는 옅은 회색)</span>' +
     '<span class="note">· 기준 ' + esc(kst(hm.asOf || ((DATA.leaders || {}).asOf))) + " KST</span></div>" +
     '<div id="heatmap-drill">' + heatDrillHtml() + "</div>" +
-    groupsHtml +
+    subBlocks +
     "</div>";
 
   const drillEl = $("#heatmap-drill");
@@ -1270,13 +1454,16 @@ function renderScreener() {
   const el = $("#tab-screener");
   if (!DATA) return;
   const s = state.screener;
+  const sub = ensureSub("screener");
   el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">🔍 종목 스크리너 · 랭킹</h1>' +
-    '<p class="page-sub">미국 대형주·ETF와 국내 대표주·ETF ' + UNIVERSE.length + "개를 기간 수익률·RSI·52주 신고가 근접 조건으로 골라보세요.</p></div>" +
-    '<div class="page-head-right"><div class="seg seg-sm" role="tablist" aria-label="보기 방식">' +
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("screener", sub)) + '</h1>' +
+    '<p class="page-sub">' + (sub === "scatter" ? "연환산 변동성(X)과 1년 수익률(Y)을 한 지도에서 비교해 고수익·저변동 우량 영역을 찾습니다." : "미국 대형주·ETF와 국내 대표주·ETF " + UNIVERSE.length + "개를 기간 수익률·RSI·52주 신고가 근접 조건으로 골라 ñ보세요.") + "</p></div>" +
+    '<div class="page-head-right">' + (sub === "scatter" ? "" : '<div class="seg seg-sm" role="tablist" aria-label="보기 방식">' +
     '<button type="button" class="' + (s.view === "table" ? "active" : "") + '" data-action="set-view" data-val="table">▤ 테이블</button>' +
     '<button type="button" class="' + (s.view === "cards" ? "active" : "") + '" data-action="set-view" data-val="cards">▦ 카드</button>' +
-    "</div></div></div>" +
+    "</div>") + "</div></div>" +
+    subBarHtml("screener") +
+    subOpen("screener", "screener") +
     '<div class="card card-pad filter-card">' +
     '<div class="filter-row">' +
     '<div class="search-wrap"><input type="search" id="screener-search" class="input" placeholder="종목명 · 티커 · 섹터 검색 (예: 엔비디아, NVDA, 반도체)" value="' + esc(s.query) + '" aria-label="종목 검색"></div>' +
@@ -1298,8 +1485,9 @@ function renderScreener() {
     "</select>" +
     '<button type="button" class="btn btn-sm" data-action="toggle-sortdir" aria-label="정렬 방향 바꾸기">' + (s.sortDir === "desc" ? "↓ 내림차순" : "↑ 오름차순") + "</button>" +
     "</div></div>" +
-    scatterCardHtml() +
-    '<div id="screener-results"></div>';
+    '<div id="screener-results"></div>' +
+    "</div>" +
+    subOpen("screener", "scatter") + scatterCardHtml() + "</div>";
   renderScreenerResults();
 }
 
@@ -1442,10 +1630,12 @@ function renderCompare() {
       ' <span class="t-sym">' + esc(displaySym(sym)) + '</span><button type="button" data-action="compare-remove" data-sym="' + esc(sym) + '" aria-label="' + esc(stockName(it)) + ' 비교에서 빼기">✕</button></span>';
   }).join("") : '<span class="note">아직 선택한 종목이 없습니다. 아래에서 2~4개 종목을 골라 보세요.</span>';
 
+  const sub = ensureSub("compare");
   el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">⚖️ 종목 비교</h1>' +
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("compare", sub)) + '</h1>' +
     '<p class="page-sub">2~4개 종목을 골라 시작값을 100으로 맞춘 정규화 수익률을 겹쳐 보고, 핵심 지표를 나란히 비교합니다.</p></div></div>' +
-    '<div class="stack">' +
+    subBarHtml("compare") +
+    subOpen("compare", "compare") +
     '<div class="card card-pad">' +
     '<div class="card-head"><div><h2 class="card-title">비교할 종목 선택 <span class="badge badge-slate num">' + c.symbols.length + ' / 4</span></h2>' +
     '<p class="card-sub">최대 4개 · 검색해서 추가하거나 아래 추천 칩을 누르세요.</p></div></div>' +
@@ -1732,6 +1922,7 @@ function renderMacro() {
     return { value: ind.display, changes: ind.changes, series: seriesById(ind.id) };
   }
   const charts = [];
+  const assetCharts = [];
   if (us10 && us2) {
     charts.push(macroChartCard({
       title: "미국 국채 금리 (10년 vs 2년)", subtitle: "10년물 " + us10.display + " · 2년물 " + (us2.display || "—") + " · 단위 %",
@@ -1758,13 +1949,13 @@ function renderMacro() {
   }, indOpts(move))));
   const mdCard = marginDebtCardHtml();
   if (mdCard) charts.push(mdCard);
-  if (cnn) charts.push(macroChartCard(Object.assign({ title: "CNN 공포·탐욕지수", subtitle: "0~100 · 10 미만 극단 공포 주목", color: "#8b5cf6", fmtY: v => v.toFixed(0) }, indOpts(cnn))));
-  if (dxy) charts.push(macroChartCard(Object.assign({ title: "달러인덱스 (DXY)", subtitle: "달러의 힘 — 높을수록 신흥국·원화 부담", color: "#059669", fmtY: v => v.toFixed(0) }, indOpts(dxy))));
-  if (fx) charts.push(macroChartCard(Object.assign({ title: "원/달러 환율", subtitle: "KRW · 높을수록 원화 약세", color: "#d97706", fmtY: v => fmtNum(v, 0) + "원" }, indOpts(fx))));
-  if (gold && seriesById("gold").length) charts.push(macroChartCard({ title: "금 (Gold 선물)", subtitle: "COMEX 금 선물 · 단위 $", color: "#ca8a04", value: gold.display, changes: gold.changes, series: seriesById("gold"), fmtY: v => "$" + fmtNum(v, 0) }));
-  if (wti) charts.push(macroChartCard(Object.assign({ title: "WTI 유가", subtitle: "NYMEX WTI 선물 · 단위 $", color: "#dc2626", fmtY: v => "$" + v.toFixed(0) }, indOpts(wti))));
-  if (copper && seriesById("copper").length) charts.push(macroChartCard({ title: "구리 (Copper 선물)", subtitle: "COMEX 구리 선물 · 단위 $", color: "#b45309", value: copper.display, changes: copper.changes, series: seriesById("copper"), fmtY: v => "$" + v.toFixed(2) }));
-  if (btc && seriesById("btc").length) charts.push(macroChartCard({ title: "비트코인 (BTC)", subtitle: "BTC-USD · 단위 $", color: "#f97316", value: btc.display, changes: btc.changes, series: seriesById("btc"), fmtY: v => "$" + (v >= 1000 ? fmtNum(v, 0) : v.toFixed(0)) }));
+  if (cnn) assetCharts.push(macroChartCard(Object.assign({ title: "CNN 공포·탐욕지수", subtitle: "0~100 · 10 미만 극단 공포 주목", color: "#8b5cf6", fmtY: v => v.toFixed(0) }, indOpts(cnn))));
+  if (dxy) assetCharts.push(macroChartCard(Object.assign({ title: "달러인덱스 (DXY)", subtitle: "달러의 힘 — 높을수록 신흥국·원화 부담", color: "#059669", fmtY: v => v.toFixed(0) }, indOpts(dxy))));
+  if (fx) assetCharts.push(macroChartCard(Object.assign({ title: "원/달러 환율", subtitle: "KRW · 높을수록 원화 약세", color: "#d97706", fmtY: v => fmtNum(v, 0) + "원" }, indOpts(fx))));
+  if (gold && seriesById("gold").length) assetCharts.push(macroChartCard({ title: "금 (Gold 선물)", subtitle: "COMEX 금 선물 · 단위 $", color: "#ca8a04", value: gold.display, changes: gold.changes, series: seriesById("gold"), fmtY: v => "$" + fmtNum(v, 0) }));
+  if (wti) assetCharts.push(macroChartCard(Object.assign({ title: "WTI 유가", subtitle: "NYMEX WTI 선물 · 단위 $", color: "#dc2626", fmtY: v => "$" + v.toFixed(0) }, indOpts(wti))));
+  if (copper && seriesById("copper").length) assetCharts.push(macroChartCard({ title: "구리 (Copper 선물)", subtitle: "COMEX 구리 선물 · 단위 $", color: "#b45309", value: copper.display, changes: copper.changes, series: seriesById("copper"), fmtY: v => "$" + v.toFixed(2) }));
+  if (btc && seriesById("btc").length) assetCharts.push(macroChartCard({ title: "비트코인 (BTC)", subtitle: "BTC-USD · 단위 $", color: "#f97316", value: btc.display, changes: btc.changes, series: seriesById("btc"), fmtY: v => "$" + (v >= 1000 ? fmtNum(v, 0) : v.toFixed(0)) }));
 
   const mr = macroReads();
   const toneBadge = { good: "badge-good", neutral: "badge-slate", watch: "badge-warn", warn: "badge-bad" };
@@ -1775,13 +1966,21 @@ function renderMacro() {
     return '<div class="group-bar"><div class="gb-top"><span>' + esc(g.label) + '</span><span class="gb-score">' + score + " · " + esc(g.level || "") + '</span></div><div class="meter"><span style="width:' + score + '%"></span></div></div>';
   }).join("");
 
+  const sub = ensureSub("macro");
+  const periodTxt = esc({ "3m": "3개월", "6m": "6개월", "1y": "1년", "2y": "2년", "3y": "3년" }[state.macroPeriod] || "1년");
+  const subDesc = sub === "rates" ? "미국 국채 금리·장단기 금리차·변동성(VIX·MOVE)·빚투(신용잔고)를 한 화면에서 봅니다."
+    : sub === "assets" ? "달러·원/달러 환율·원자재·비트코인·심리 지표와 종합위험도 구성·해석을 봅니다."
+    : "16개 핵심 지표의 현재값·변화·상태를 한 표에서 비교합니다.";
   el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">🌐 거시 · 금리 · 환율</h1>' +
-    '<p class="page-sub">금리·달러·환율·변동성·신용·원자재를 한 화면에서 보고 시장 국면을 해석합니다.</p></div>' +
-    '<div class="page-head-right"><div class="seg seg-sm" role="tablist" aria-label="차트 기간">' + vs + "</div></div></div>" +
-    '<div class="stack">' +
-    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
-
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("macro", sub)) + '</h1>' +
+    '<p class="page-sub">' + esc(subDesc) + "</p></div>" +
+    '<div class="page-head-right">' + (sub === "table" ? "" : '<div class="seg seg-sm" role="tablist" aria-label="차트 기간">' + vs + "</div>") + "</div></div>" +
+    subBarHtml("macro") +
+    subOpen("macro", "rates") +
+    '<section aria-label="금리·변동성·빚투 차트"><h2 class="section-title">금리 · 변동성 · 빚투 추이</h2><p class="section-sub">' + periodTxt + ' 구간 추이(차트 기간 버튼으로 3개월~3년 전환) · 출처 Yahoo Finance · CNBC · FINRA</p>' +
+    '<div class="grid-2" style="margin-top:10px">' + charts.join("") + "</div></section>" +
+    "</div>" +
+    subOpen("macro", "assets") +
     '<section class="card card-pad" aria-label="시장 국면 해석"><div class="card-head"><div><h2 class="card-title">🧠 시장 국면 해석</h2>' +
     '<p class="card-sub">' + esc(r.regime || "") + " · " + esc(r.as_of_label || "") + " · 규칙 기반 자동 해석(참고용)</p></div>" +
     '<span class="badge ' + (r.score >= 50 ? "badge-warn" : "badge-good") + '">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div>" +
@@ -1791,10 +1990,11 @@ function renderMacro() {
     '<div class="read-list">' + readsHtml + "</div>" +
     (r.next_line ? '<p class="note" style="margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line-soft)">' + esc(r.next_line) + (r.trend_line ? " · " + esc(r.trend_line) : "") + "</p>" : "") +
     "</section>" +
-
-    '<section aria-label="거시 차트"><h2 class="section-title">금리 · 달러 · 변동성 · 원자재 차트</h2><p class="section-sub">' + esc({ "3m": "3개월", "6m": "6개월", "1y": "1년", "2y": "2년", "3y": "3년" }[state.macroPeriod] || "1년") + ' 일간 추이 · 출처 Yahoo Finance · FRED · CNN</p>' +
-    '<div class="grid-2" style="margin-top:10px">' + charts.join("") + "</div></section>" +
-
+    '<section aria-label="원자재·환율 차트"><h2 class="section-title">원자재 · 환율 · 심리 추이</h2><p class="section-sub">' + periodTxt + ' 구간 추이 · 출처 Yahoo Finance · CNN · FRED</p>' +
+    '<div class="grid-2" style="margin-top:10px">' + assetCharts.join("") + "</div></section>" +
+    "</div>" +
+    subOpen("macro", "table") +
+    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
     indicatorTableHtml() +
     "</div>";
 }
@@ -1830,14 +2030,23 @@ function renderPortfolio() {
       '<button type="button" class="star-btn" data-action="pf-remove" data-sym="' + esc(row.symbol) + '" aria-label="포트폴리오에서 빼기" title="빼기">✕</button></div>';
   }).join("") : '<div class="pf-empty">아직 담은 종목이 없습니다. 아래에서 종목을 검색해 추가하거나 관심종목에서 불러오세요.</div>';
 
-  el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">💼 관심종목 · 포트폴리오</h1>' +
-    '<p class="page-sub">관심종목은 이 브라우저에 저장되고, 포트폴리오 비중을 넣으면 과거 1~2년 합산 수익률을 백테스트합니다.</p></div></div>' +
-    '<div class="stack">' +
-    '<section class="card card-pad" aria-label="관심종목"><div class="card-head"><div><h2 class="card-title">⭐ 관심종목 <span class="badge badge-slate num">' + watchSymbols.length + '개</span></h2>' +
+  const sub = ensureSub("portfolio");
+  const watchSection = '<section class="card card-pad" aria-label="관심종목"><div class="card-head"><div><h2 class="card-title">⭐ 관심종목 <span class="badge badge-slate num">' + watchSymbols.length + '개</span></h2>' +
     '<p class="card-sub">스크리너·히트맵·종목 상세의 ☆ 버튼으로 추가 · 브라우저(localStorage)에 저장</p></div>' +
-    '<div class="page-head-right">' + (watchSymbols.length ? '<button type="button" class="btn btn-sm btn-soft" data-action="watch-to-pf">관심종목을 포트폴리오로 불러오기</button>' : "") + "</div></div>" + watchHtml + "</section>" +
+    '<div class="page-head-right">' + (watchSymbols.length ? '<button type="button" class="btn btn-sm btn-soft" data-action="watch-to-pf">관심종목을 포트폴리오로 불러오기</button>' : "") + "</div></div>" + watchHtml + "</section>";
+  const strategyCard = '<section class="card card-pad" aria-label="관심종목 활용 전략"><div class="card-head"><div><h2 class="card-title">🧭 관심종목 · 전략 메모</h2>' +
+    '<p class="card-sub">관심종목을 모아 두고 아래 흐름으로 확인해 보세요.</p></div></div>' +
+    '<ul class="strategy-list">' +
+    '<li><b>① 비교</b> 관심종목이 2개 이상이면 상단 <b>🔥 섹터·종목 ▸ 종목 비교</b>에서 정규화 수익률을 겹쳐 비교합니다.</li>' +
+    '<li><b>② 백테스트</b> <b>관심종목을 포트폴리오로 불러오기</b>로 비중을 넣고 1~2년 합산 수익률을 S&P 500과 비교합니다.</li>' +
+    '<li><b>③ 신호 확인</b> 52주 신고가 근접·RSI 과매도·골든 모멘텀 같은 신호는 <b>시그널 레이더</b>와 <b>종목 스크리너</b>에서 확인합니다.</li>' +
+    '</ul></section>';
 
+  el.innerHTML =
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("portfolio", sub)) + '</h1>' +
+    '<p class="page-sub">' + (sub === "watch" ? "관심종목은 이 브라우저에 저장되고, 모으면 포트폴리오 백테스트·종목 비교로 이어집니다." : "포트폴리오 비중을 넣으면 과거 1~2년 합산 수익률을 백테스트하고 S&P 500과 비교합니다.") + '</p></div></div>' +
+    subBarHtml("portfolio") +
+    subOpen("portfolio", "backtest") +
     '<section aria-label="포트폴리오 백테스트"><div class="portfolio-layout">' +
     '<div class="card card-pad"><div class="card-head"><div><h2 class="card-title">🧮 포트폴리오 구성</h2><p class="card-sub">종목별 비중(%)을 입력하세요. 합계가 100%가 아니면 자동 정규화합니다.</p></div></div>' +
     '<div class="compare-picker"><div class="search-wrap"><input type="search" id="pf-search" class="input" placeholder="종목 추가 검색 (예: AAPL, 삼성전자, QQQ)" value="' + esc(pf.query) + '" aria-label="포트폴리오 종목 검색" autocomplete="off"></div><div id="pf-suggest" class="suggest-list" hidden></div></div>' +
@@ -1847,7 +2056,9 @@ function renderPortfolio() {
     '<div class="card card-pad"><div class="card-head"><div><h2 class="card-title">📈 합산 수익률 백테스트</h2><p class="card-sub">시작값 100 · 배당 재투자 미반영 가격 수익률 · 일간 종가 기준</p></div>' +
     '<div class="seg seg-sm" role="tablist" aria-label="백테스트 기간"><button type="button" class="' + (pf.period === "1y" ? "active" : "") + '" data-action="pf-period" data-val="1y">1년</button><button type="button" class="' + (pf.period === "2y" ? "active" : "") + '" data-action="pf-period" data-val="2y">2년</button></div></div>' +
     '<div id="pf-result">' + portfolioResultHtml() + "</div></div>" +
-    "</div></section></div>";
+    "</div></section>" +
+    "</div>" +
+    subOpen("portfolio", "watch") + watchSection + strategyCard + "</div>";
 }
 
 function buildBacktest(period) {
@@ -2794,20 +3005,22 @@ function renderResearch() {
   const covText = cov.rangeStart
     ? "아카이브 " + cov.rangeStart + "~" + (cov.rangeEnd || "") + " 전체 " + (cov.totalMonths || archiveMonths.length) + "개월 중 " + (cov.filledMonths || archiveMonths.length) + "개월 수록 · 총 " + (cov.totalItems || 0) + "건 (투자 대가 " + (cov.totalGuruItems || 0) + "건)"
     : (DATA.archive ? DATA.archive.note : "");
+  const sub = ensureSub("research");
+  const subDesc = sub === "reports" ? "산업·섹터별 증권사·언론 리포트를 모아 보고, 증권사 리포트 원문 바로가기까지 확인합니다."
+    : sub === "news" ? "최신 헤드라인과 2024년 1월~ 아카이브를 카테고리 칩·검색으로 찾아봅니다."
+    : sub === "gurus" ? "SEC EDGAR 13F 공시 기준 대가들의 분기 포트폴리오를 봅니다."
+    : "연준·BLS·한국은행 공식 일정과 추적 종목 실적 발표일을 달력으로 봅니다.";
   el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">📑 리서치 · 일정</h1>' +
-    '<p class="page-sub">산업·기업 리포트, 전체 뉴스·구루 동향, 13F 대가 포트폴리오, 경제·실적 캘린더를 한 탭에서 봅니다.</p></div>' +
-    '<div class="page-head-right"><div class="seg seg-sm" role="tablist" aria-label="리서치 섹션 바로가기">' +
-    '<button type="button" data-action="research-jump" data-val="research-reports">🏭 산업 리포트</button>' +
-    '<button type="button" data-action="research-jump" data-val="research-news">🗞️ 전체 뉴스</button>' +
-    '<button type="button" data-action="research-jump" data-val="research-gurus">🏛️ 13F</button>' +
-    '<button type="button" data-action="research-jump" data-val="research-calendar">📅 캘린더</button>' +
-    '</div></div></div>' +
-    '<div class="stack">' +
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("research", sub)) + '</h1>' +
+    '<p class="page-sub">' + esc(subDesc) + '</p></div></div>' +
+    subBarHtml("research") +
+    subOpen("research", "reports") +
     '<section class="card card-pad" id="research-reports" aria-label="산업·기업 리포트"><div class="card-head"><div><h2 class="card-title">🏭 산업 · 기업 리포트 <span class="badge badge-slate num">' + (DATA.reports || []).length + '건</span></h2>' +
     '<p class="card-sub">' + esc(rmeta.source || "Google News RSS (산업·섹터별 검색)") + (rmeta.fetchedAtLabel ? ' · 수집 ' + esc(rmeta.fetchedAtLabel) : '') + ' · 섹터 칩으로 골라 보고, 아래 바로가기로 증권사 리포트 원문을 확인하세요.</p></div></div>' +
     '<div id="research-reports-body">' + reportsBodyHtml() + '</div></section>' +
+    "</div>" +
 
+    subOpen("research", "news") +
     '<section class="card card-pad" id="research-news" aria-label="전체 뉴스·구루 동향"><div class="card-head"><div><h2 class="card-title">🗞️ 전체 뉴스 &amp; 구루 · 기관 동향 <span class="badge badge-slate num">' + (DATA.news || []).length + '건</span></h2>' +
     '<p class="card-sub">최신 헤드라인 ' + (DATA.news || []).length + '건과 2024년 1월~ 아카이브 · 카테고리 칩과 검색(제목·출처·대가 이름)을 지원합니다. · ' + esc(meta.source || "Google News RSS") + (meta.fetchedAtLabel ? ' · ' + esc(meta.fetchedAtLabel) : '') + '</p></div></div>' +
     '<div class="news-toolbar"><div class="search-wrap"><input type="search" id="news-search" class="input" placeholder="뉴스 검색 (예: 반도체, 버핏, CPI, 관세)" value="' + esc(r.newsQuery) + '" aria-label="뉴스 검색" autocomplete="off"></div>' +
@@ -2820,9 +3033,11 @@ function renderResearch() {
     '<p class="num result-text" id="news-result-line" aria-live="polite"></p>' +
     '<div id="news-list"></div>' +
     '<p class="note mt-12">' + esc(covText) + '</p></section>' +
+    "</div>" +
 
-    gurusCardHtml() +
+    subOpen("research", "gurus") + gurusCardHtml() + "</div>" +
 
+    subOpen("research", "calendar") +
     '<section class="card card-pad" id="research-calendar" aria-label="경제·실적 캘린더"><div class="card-head"><div><h2 class="card-title">📅 경제 · 실적 캘린더 <span class="badge badge-slate num">' + (DATA.calendar || []).length + '건</span></h2>' +
     '<p class="card-sub">한국 시간(KST) 기준 · 공식 발표 일정 ' + (DATA.calendar || []).length + '건 전체와 추적 종목 실적 발표일을 함께 봅니다. 날짜를 누르면 그날 일정이 아래에 펼쳐집니다.</p></div></div>' +
     '<div class="cal-head"><button type="button" class="cal-nav" data-action="cal-move" data-val="-1" aria-label="이전 달 보기">‹</button>' +
@@ -2844,7 +3059,7 @@ function renderResearch() {
     '<h3 class="sub-head">📈 실적 발표 일정 <span class="note">추적 종목 ' + (DATA.earnings || []).length + '개</span></h3>' +
     '<div id="earnings-list"></div>' +
     '<p class="note mt-12">연준·BLS·BEA·한국은행·국가데이터처 공식 일정만 한국시간으로 바꿔 표시합니다. 일정은 기관 사정에 따라 바뀔 수 있습니다.' + (cmeta.lastAutoUpdate ? ' · 캘린더 보강 ' + esc(kstFull(cmeta.lastAutoUpdate)) : '') + '</p></section>' +
-    '</div>';
+    "</div>";
   renderNewsChips();
   renderArchiveControls();
   renderNewsList();
@@ -3101,6 +3316,39 @@ function loadData(force) {
 document.addEventListener("click", function (ev) {
   const t = ev.target;
   if (!(t instanceof Element)) return;
+
+  // 9차 내비게이션: 📌 전체 메뉴 토글 · 하위 메뉴 이동 · 호버/클릭 드롭다운 · 모바일 하단 탭
+  if (t.closest("#all-menu-btn")) { toggleAllMenu(); return; }
+  const subEl = t.closest("[data-nav-tab][data-nav-sub], [data-go-tab][data-go-sub]");
+  if (subEl) {
+    ev.preventDefault();
+    // 항목을 누르면 호버 중이어도 드롭다운을 닫고 새 뷰로 전환한다(마우스가 메뉴를 벗어나면 다시 열림).
+    const menuEl = subEl.closest(".nav-menu");
+    if (menuEl) menuEl.classList.add("dismissed");
+    const tab = subEl.getAttribute("data-nav-tab") || subEl.getAttribute("data-go-tab");
+    const sub = subEl.getAttribute("data-nav-sub") || subEl.getAttribute("data-go-sub");
+    goSub(tab, sub);
+    return;
+  }
+  const trigEl = t.closest("[data-menu-trigger]");
+  if (trigEl) {
+    ev.preventDefault();
+    toggleDropdown(trigEl.closest(".nav-menu"));
+    return;
+  }
+  const tabLink = t.closest(".bottom-tab, .brand");
+  if (tabLink && tabLink.getAttribute("data-tab")) {
+    ev.preventDefault();
+    const tab = tabLink.getAttribute("data-tab");
+    if (state.tab === tab) window.scrollTo({ top: 0, behavior: "auto" });
+    else goSub(tab, state.sub[tab] || SUB_DEFAULT[tab]);
+    closeAllMenu();
+    return;
+  }
+  // 열린 드롭다운·전체 메뉴 바깥을 누르면 닫기
+  if (!t.closest(".nav-menu")) closeDropdowns();
+  if (!t.closest("#all-menu-panel")) closeAllMenu();
+
   const el = t.closest("[data-action]");
   // 모달 바깥(배경) 클릭으로 닫기: 내부 클릭은 무시
   if (el && el.getAttribute("data-action") === "close-modal") {
@@ -3117,6 +3365,13 @@ document.addEventListener("click", function (ev) {
     return;
   }
   const action = el.getAttribute("data-action");
+  if (action === "toggle-all-menu") { toggleAllMenu(); return; }
+  if (action === "close-all-menu") { closeAllMenu(); return; }
+  if (action === "go-sub") {
+    ev.preventDefault();
+    goSub(el.getAttribute("data-go-tab"), el.getAttribute("data-go-sub"));
+    return;
+  }
   if (action === "open-detail") {
     const tip = $("#scatter-tip"); if (tip) tip.hidden = true;
     const sym = el.getAttribute("data-sym");
@@ -3249,12 +3504,8 @@ document.addEventListener("click", function (ev) {
   }
   if (action === "research-jump") {
     ev.preventDefault();
-    if (state.tab !== "research") {
-      showTab("research");
-      try { history.replaceState(null, "", "#tab-research"); } catch (e) {}
-    }
-    const target = document.getElementById(el.getAttribute("data-val") || "");
-    if (target) setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+    const sub = RESEARCH_SUBS[el.getAttribute("data-val") || ""] || "reports";
+    goSub("research", sub);
     return;
   }
   if (action === "news-mode") {
@@ -3322,11 +3573,13 @@ document.addEventListener("click", function (ev) {
     const add = syms.filter(s => !portfolio.some(r => r.symbol === s));
     if (!add.length) { toast("관심종목이 이미 모두 담겨 있어요"); return; }
     add.forEach(s => { if (portfolio.length < 8) portfolio.push({ symbol: s, weight: 10 }); });
-    savePortfolio(); renderPortfolio(); toast("관심종목을 포트폴리오에 불러왔어요"); return;
+    savePortfolio();
+    goSub("portfolio", "backtest");
+    toast("관심종목을 포트폴리오로 불러왔어요"); return;
   }
   if (action === "open-detail-ind") {
-    // 지표 카드는 클릭 시 거시 탭으로 안내
-    showTab("macro");
+    // 지표 카드는 클릭 시 거시 탭의 전체 지표 요약 표로 안내
+    goSub("macro", "table");
     return;
   }
 });
@@ -3443,6 +3696,8 @@ document.addEventListener("mousemove", function (ev) {
 
 document.addEventListener("keydown", function (ev) {
   if (ev.key === "Escape") {
+    closeDropdowns();
+    closeAllMenu();
     const mr = $("#modal-root");
     if (state.detail.symbol || (mr && mr.firstChild)) closeDetail();
     const cs = $("#compare-suggest"); if (cs) cs.hidden = true;
@@ -3458,9 +3713,9 @@ document.addEventListener("keydown", function (ev) {
 });
 
 window.addEventListener("hashchange", function () {
-  const key = normalizeTabFromHash();
-  if (!key) return;
-  if (key !== state.tab) showTab(key);
+  const loc = normalizeLocation();
+  if (!loc) return;
+  if (loc.tab !== state.tab || loc.sub !== state.sub[loc.tab]) goSub(loc.tab, loc.sub, { fromHash: true });
   else window.scrollTo({ top: 0, behavior: "auto" });
 });
 
@@ -3471,9 +3726,11 @@ if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true
 (function init() {
   state.foxSeason = loadFoxSeason();
   syncFoxBrand();
-  const initial = normalizeTabFromHash();
-  if (initial) state.tab = initial;
-  showTab(state.tab, { silent: true });
+  buildAllMenuPanel();
+  bindTopNav();
+  const initial = normalizeLocation();
+  if (initial) { state.tab = initial.tab; state.sub[initial.tab] = initial.sub; }
+  showTab(state.tab, { sub: state.sub[state.tab], silent: true });
   loadData(false);
   startLiveTimers();
 })();

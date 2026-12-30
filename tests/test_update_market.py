@@ -2428,3 +2428,120 @@ def test_readme_documents_eighth_upgrade():
                   "연간/분기", "기간 선택", "영업이익률(%)", "순이익률(%)",
                   "corpCode", "fnlttSinglAcntAll", "dart_corp_codes.json"):
         assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 9차 업그레이드: 오르빗 스타일 드롭다운 · 스크롤 없는 하위 뷰 전환 · 📌 전체 메뉴 · 모바일 경보 2줄 카드
+# ---------------------------------------------------------------------------
+EXPECTED_SUBVIEWS = {
+    "briefing": [("risk", "종합 위험도 & 경보"), ("radar", "시그널 레이더"), ("movers", "오늘의 주도주 & 브리핑")],
+    "heatmap": [("all", "시장·섹터 히트맵"), ("us_sectors", "미국 11개 섹터"), ("semis_tech", "반도체 · 빅테크"), ("kr", "한국 대표 업종")],
+    "screener": [("screener", "종목 스크리너"), ("scatter", "리스크-수익률 산점도")],
+    "compare": [("compare", "종목 비교")],
+    "macro": [("rates", "금리 · 변동성(VIX/MOVE) · 빚투"), ("assets", "원자재 · 환율 · 종합위험 추이"), ("table", "전체 지표 요약 표")],
+    "research": [("reports", "🏭 산업·기업 리포트"), ("news", "🗞️ 전체 뉴스·아카이브"), ("gurus", "🏛️ 13F 대가 포트폴리오"), ("calendar", "📅 경제·실적 캘린더")],
+    "portfolio": [("backtest", "백테스트 시뮬레이터"), ("watch", "내 관심종목 · 전략")],
+}
+
+
+def _parse_nav_items(html):
+    import re
+    from html import unescape
+    out = []
+    for m in re.finditer(r'<button[^>]*data-nav-tab="([^"]+)"[^>]*data-nav-sub="([^"]+)"[^>]*>(.*?)</button>', html):
+        out.append((m.group(1), m.group(2), unescape(re.sub(r"<[^>]+>", "", m.group(3))).strip()))
+    return out
+
+
+def test_frontend_contains_ninth_upgrade_dropdown_subviews():
+    import re
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # A. index.html 상단 드롭다운: 7개 탭의 모든 하위 뷰가 메뉴 항목으로 있고, 순서·이름이 기대와 같다
+    items = _parse_nav_items(html)
+    by_tab = {}
+    for tab, sub, label in items:
+        by_tab.setdefault(tab, []).append((sub, label))
+    assert by_tab == {k: list(v) for k, v in EXPECTED_SUBVIEWS.items()}
+    assert len(items) == 19
+    assert len(set((t, s) for t, s, _ in items)) == 19  # 중복 키 없음
+
+    # 상단 5개 메뉴 그룹(트리거) · 📌 전체 메뉴 버튼 · 고정 패널
+    triggers = re.findall(r'data-menu-trigger="([^"]+)"', html)
+    assert triggers == ["briefing", "sector", "macro", "research", "portfolio"]
+    assert html.count("data-menu-trigger=") == 5
+    for token in ("📰 오늘의 브리핑", "🔥 섹터·종목", "🌍 거시·금리·환율", "📑 리서치·일정", "💼 포트폴리오", "📌", "전체 메뉴",
+                  'id="all-menu-btn"', 'id="all-menu-panel"', 'id="all-menu-grid"', "관심·포트폴리오",
+                  'data-action="toggle-all-menu"', 'data-action="close-all-menu"'):
+        assert token in html, token
+    assert html.count('data-tab="research"') >= 2  # 상단 트리거 + 모바일 하단 탭
+    # 드롭다운은 헤더(사이트 헤더) 안에 있어 sticky 헤더 바로 아래 펼쳐진다
+    assert html.index('id="all-menu-panel"') < html.index("</header>")
+    assert html.index('id="top-nav"') < html.index('id="all-menu-panel"')
+
+    # B. app.js: 내비게이션·서브뷰·전체 메뉴 로직
+    for token in ("SUB_DEFAULT", "navItems", "subviewsOf", "subKeysOf", "subLabel", "ensureSub", "subBarHtml",
+                  "subOpen", "syncNav", "goSub", "normalizeLocation", "RESEARCH_SUBS",
+                  "closeDropdowns", "toggleDropdown", "toggleAllMenu", "closeAllMenu", "buildAllMenuPanel",
+                  "TAB_RENDERERS", 'data-nav-tab', 'data-nav-sub', "data-menu-trigger", "data-go-sub",
+                  'data-action="go-sub"', "dismissed",
+                  "history.replaceState(null, \"\", \"#tab-\" + tab + \"/\" + sub)"):
+        assert token in app, token
+    # 7개 탭 × 각 하위 뷰가 렌더링 결과에 존재해야 한다(숨김 처리용 subOpen)
+    # 히트맵은 데이터의 그룹 키를 돌므로 subOpen("heatmap", it.sub) 로 동적 생성한다.
+    for tab, subs in EXPECTED_SUBVIEWS.items():
+        if tab == "heatmap":
+            assert 'subOpen("heatmap", "all")' in app
+            assert 'subOpen("heatmap", it.sub)' in app
+            continue
+        for sub, _ in subs:
+            assert f'subOpen("{tab}", "{sub}")' in app, (tab, sub)
+    # 렌더링 함수가 제목을 메뉴 항목 이름(subLabel)으로 출력 — 메뉴명과 화면 제목 100% 일치
+    for tab in EXPECTED_SUBVIEWS:
+        assert f'subLabel("{tab}", sub)' in app, tab
+    # 히트맵 그룹 키와 하위 뷰 키를 런타임에 맞춘다 (그룹 키는 데이터·index.html 에서 온다)
+    assert "groupHtmlByKey[it.sub]" in app and "groupHtmlByKey[g.key]" in app
+    # 서브탭 바 + 전체 메뉴 버튼 토글 · 하단 탭 클릭 가로채기 · 해시 딥링크
+    assert 'subBarHtml("briefing")' in app and 'subBarHtml("macro")' in app and 'subBarHtml("research")' in app
+    assert 'subBarHtml("portfolio")' in app and 'subBarHtml("heatmap")' in app and 'subBarHtml("screener")' in app and 'subBarHtml("compare")' in app
+    assert 'closest(".bottom-tab, .brand")' in app
+    assert "goSub(loc.tab, loc.sub, { fromHash: true })" in app
+
+    # C. CSS: 드롭다운 · 전체 메뉴 패널 · 서브탭 바 · 하위 뷰 숨김
+    for token in (".nav-dropdown", ".nav-menu:hover > .nav-dropdown", ".nav-menu.open > .nav-dropdown",
+                  ".nav-dropdown.mega", ".nav-item.active", ".all-menu-panel", ".all-menu-panel[hidden]",
+                  ".am-item", ".subtab-bar", "overflow-x: auto", ".subtab.active", ".subview", ".subview[hidden]",
+                  ".nav-menu.dismissed:hover > .nav-dropdown", ".btn-allmenu", ".badge.asof-badge"):
+        assert token in css, token
+    assert "position: sticky" in css  # 헤더는 sticky → 전체 메뉴 패널도 헤더 바로 아래 고정
+    assert "overflow: visible;" in css  # 헤더 바가 드롭다운을 자르지 않는다
+
+
+def test_frontend_ninth_upgrade_mobile_alert_cards_and_table_wrap():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # 1) 좁은 표 셀 한글 줄바꿈: keep-all + overflow-wrap
+    assert "table.tbl th, table.tbl td { word-break: keep-all; overflow-wrap: break-word; }" in css
+    # 2) 경보 조건 표: 데스크톱 표 + 모바일 2줄 카드(1줄: 상태 배지 + 조건명, 2줄: 현재값 · 거리)
+    for token in ("risk-table-wrap", "risk-cards", "risk-card", "rc-line1", "rc-cond", "rc-line2",
+                  "rc-cur", "rc-dist", "현재 <b>", "거리 "):
+        assert token in app, token
+    for token in ("@media (max-width: 640px)", ".risk-table-wrap { display: none; }", ".risk-cards", ".risk-card",
+                  ".rc-line1", ".rc-line2", ".rc-cond", ".rc-dist", "word-break: keep-all"):
+        assert token in css, token
+    # 데스크톱 4열 표는 그대로 유지(상태·조건·현재·거리)
+    assert "<th>상태</th><th>조건</th><th>현재</th><th>거리</th>" in app
+    # 모바일에서 표 대신 카드가 보이도록 기본 숨김 + 미디어쿼리 토글
+    assert ".risk-cards { display: none; }" in css
+    assert ".risk-cards {\n    display: flex;" in css
+
+
+def test_readme_documents_ninth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("9차 업그레이드", "드롭다운", "전체 메뉴", "하위 뷰", "서브탭", "2줄 카드",
+                  "종합 위험도 & 경보", "시그널 레이더", "금리 · 변동성(VIX/MOVE) · 빚투",
+                  "원자재 · 환율 · 종합위험 추이", "전체 지표 요약 표", "13F 대가 포트폴리오",
+                  "백테스트 시뮬레이터", "내 관심종목 · 전략", "keep-all", "#tab-<탭>/<하위뷰>"):
+        assert token in readme, token
