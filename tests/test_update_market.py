@@ -1318,3 +1318,71 @@ def test_fetch_pe_ratio_and_update_fundamentals(monkeypatch):
     assert data["leaders"]["kr"][0]["peRatio"] == 20.0
     assert "peRatio" not in data["leaders"]["kr"][1]  # ETF 는 대상에서 제외
     assert status["yahoo:fundamentals"] == "ok (2 ok, 1 fallback)"
+
+
+# ---------------------------------------------------------------------------
+# 5차 업그레이드: 시그널 레이더 · 리스크-수익률 산점도 · 준실시간 보강
+# ---------------------------------------------------------------------------
+def test_frontend_contains_fifth_upgrade_signal_radar_scatter_live_hooks():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # A. 시그널 레이더 4종 + 상세 모달 연결
+    for token in ("오늘의 시그널 레이더", "radar-card", "radar-tab", "radar-more", "renderRadar",
+                  "52주 신고가 근접", "RSI 과매도 반등 후보", "골든·정배열 모멘텀", "고변동 주의",
+                  "drawdown) && it.drawdown >= -3", "it.rsi14 <= 35", "it.vol1y >= 50", "buildGoldenCache"):
+        assert token in app, token
+    assert 'data-action="open-detail"' in app
+
+    # A. 리스크-수익률 산점도 (X 변동성 · Y 1년 수익률 · 사분면 우량 영역 · 툴팁 · 클릭 상세)
+    for token in ("scatter-card", "scatter-dot", "scatter-tip", "scatter-wrap", "scatter-market",
+                  "리스크-수익률 지도", "고수익 · 저변동 (우량 영역)", "연환산 변동성 (리스크, %)",
+                  "scatterChartHtml", "renderScatter", "medianOf"):
+        assert token in app, token
+    for token in (".scatter-dot", ".scatter-tip", ".radar-tab", ".radar-item", ".live-badge", ".live-strip", ".help-dialog"):
+        assert token in css, token
+
+    # B. 준실시간 UX — 경과 시간 카운터 · 데이터 새로고침 · LIVE 보조 배지 · 자동 폴링
+    for token in ("live-ago", "live-strip", "데이터 ", "새로고침", "help-btn", "open-help"):
+        assert token in html, token
+    for token in ("updateLiveAgo", "fmtAgoText", "분 전 갱신", "refresh-btn", "DATA_URL",
+                  "open.er-api.com", "api.coingecko.com", "LIVE", "저장값", "AbortController",
+                  "LIVE_TIMEOUT_MS = 3000", "LIVE_REFRESH_MS", "DATA_POLL_MS", "pollData",
+                  "loadLiveFeeds", "startLiveTimers", "?t=\" + Date.now()"):
+        assert token in app, token
+
+    # B. 헤더 ? 안내 모달 — 실시간 연동 원리 · 자동 갱신 켜는 법
+    for token in ("openHelpModal", "실시간 연동이 동작하는 원리", "3초 타임아웃", "3분마다",
+                  "자동 갱신(Actions)을 켜는 법", "market_data.json"):
+        assert token in app, token
+
+
+def test_workflow_template_cron_denser_during_market_hours():
+    tpl = (ROOT / ".github" / "update-market.yml.template").read_text(encoding="utf-8")
+    crons = [l.strip() for l in tpl.splitlines() if "cron:" in l]
+    assert 5 <= len(crons) <= 8
+    # 장중 30분 간격 (한국 장 00~06 UTC · 미국 장 14~20 UTC) 이 포함되어야 한다
+    assert any('"0,30 0-6 * * 1-5"' in c for c in crons)
+    assert any('"0,30 14-20 * * 1-5"' in c for c in crons)
+    # 하루 실행 횟수 합계가 기존 6회보다 훨씬 촘촘해야 한다 (주말 제외 평일 기준)
+    total = 0
+    for c in crons:
+        expr = c.split("cron:")[1].strip().strip(",").strip('"').strip("'")
+        minute, hour = expr.split()[0], expr.split()[1]
+        mins = 1 if minute.isdigit() else len(minute.split(","))
+        if "-" in hour:
+            a, b = hour.split("-")
+            hours = int(b) - int(a) + 1
+        elif "," in hour:
+            hours = len(hour.split(","))
+        else:
+            hours = 1
+        total += mins * hours
+    assert total >= 24
+
+
+def test_readme_documents_fifth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("5차 업그레이드", "시그널 레이더", "산점도", "준실시간", "LIVE", "30분"):
+        assert token in readme, token
