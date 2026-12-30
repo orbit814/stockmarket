@@ -69,6 +69,7 @@ const state = {
   portfolio: { period: "1y", query: "" },
   radar: { tab: "nearHigh", expanded: false },
   scatterMarket: "all",
+  foxSeason: "auto",
   research: {
     reportSector: "전체",
     newsMode: "latest", newsCat: "전체", newsQuery: "", archiveMonth: "",
@@ -148,6 +149,154 @@ function toast(msg) {
   el.className = "toast"; el.textContent = msg;
   root.appendChild(el);
   setTimeout(() => { try { root.removeChild(el); } catch (e) {} }, 2200);
+}
+
+/* ------------------------------ 🦊 펄스 폭스(Pulse Fox) 마스코트 ------------------------------ */
+// 7차 업그레이드: 시그니처 캐릭터. mood(표정) × season(시즌 코스튬) 플랫 벡터 SVG.
+const FOX_SEASONS = ["auto", "santa", "newyear", "spring", "summer", "autumn"];
+const FOX_SEASON_LABEL = { auto: "자동", santa: "🎄 크리스마스", newyear: "🧧 새해", spring: "🌸 봄", summer: "🕶️ 여름", autumn: "🍂 가을" };
+const FOX_SEASON_NAME = { santa: "산타 모자", newyear: "복주머니 방한모", spring: "벚꽃 핀", summer: "선글라스", autumn: "가을 스카프" };
+const FOX_MOOD_NAME = { normal: "똑똑한 미소", dizzy: "어지럼", happy: "반달 눈 미소", cool: "쿨한 미소" };
+const FOX_SEASON_KEY = "market-dashboard:fox-season:v1";
+const FOX_SEASON_MONTHS = ["autumn", "newyear", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn", "autumn", "santa"]; // 1~12월
+function loadFoxSeason() {
+  try { const v = localStorage.getItem(FOX_SEASON_KEY); return FOX_SEASONS.indexOf(v) >= 0 ? v : "auto"; } catch (e) { return "auto"; }
+}
+function saveFoxSeason(v) { try { localStorage.setItem(FOX_SEASON_KEY, v); } catch (e) {} }
+function monthSeason(month) {
+  const m = month || (new Date().getMonth() + 1);
+  return FOX_SEASON_MONTHS[Math.max(1, Math.min(12, m)) - 1] || "autumn";
+}
+function resolvedFoxSeason(season) {
+  const s = season == null ? state.foxSeason : season;
+  if (!s || s === "auto") return monthSeason();
+  return FOX_SEASON_NAME[s] ? s : monthSeason();
+}
+
+function foxFlower(cx, cy, r) {
+  let out = "";
+  for (let i = 0; i < 5; i++) {
+    const a = (-90 + i * 72) * Math.PI / 180;
+    out += '<circle cx="' + (cx + Math.cos(a) * r).toFixed(1) + '" cy="' + (cy + Math.sin(a) * r).toFixed(1) + '" r="' + (r * 0.82).toFixed(1) + '" fill="#f9a8d4"/>';
+  }
+  out += '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 0.55).toFixed(1) + '" fill="#fde047"/>';
+  return out;
+}
+
+function foxInner(mood, season) {
+  mood = FOX_MOOD_NAME[mood] ? mood : "normal";
+  season = resolvedFoxSeason(season);
+  const scarf = {
+    santa: ["#dc2626", "#fecaca", "#991b1b"],
+    newyear: ["#1d4ed8", "#bfdbfe", "#1e3a8a"],
+    spring: ["#ec4899", "#fbcfe8", "#be185d"],
+    summer: ["#0ea5e9", "#bae6fd", "#0369a1"],
+    autumn: ["#b45309", "#fcd34d", "#92400e"],
+  }[season] || ["#b45309", "#fcd34d", "#92400e"];
+  const shades = mood === "cool" || (season === "summer" && mood === "normal");
+  const headShades = season === "summer" && (mood === "dizzy" || mood === "happy");
+  let s = "";
+  // 귀(뒤) + 안쪽 귀 + 짙은 귀끝
+  s += '<path d="M17 40 L11 11 L40 22 Z" fill="#fb923c" stroke="#fb923c" stroke-width="5" stroke-linejoin="round"/>';
+  s += '<path d="M83 40 L89 11 L60 22 Z" fill="#fb923c" stroke="#fb923c" stroke-width="5" stroke-linejoin="round"/>';
+  s += '<path d="M18.5 35 L14.5 16 L33 22.5 Z" fill="#fecdd3"/>';
+  s += '<path d="M81.5 35 L85.5 16 L67 22.5 Z" fill="#fecdd3"/>';
+  s += '<path d="M11 11 L19 19.5 L12.5 21.5 Z" fill="#7c2d12"/>';
+  s += '<path d="M89 11 L81 19.5 L87.5 21.5 Z" fill="#7c2d12"/>';
+  // 얼굴 + 흰 볼·주둥이 + 이마 털
+  s += '<path d="M50 19 C73 19 88 35 87 53 C86 72 70 85 50 85 C30 85 14 72 13 53 C12 35 27 19 50 19 Z" fill="#fb923c"/>';
+  s += '<path d="M50 41 C63 41 77 51 76 63 C75 75 63 84 50 84 C37 84 25 75 24 63 C23 51 37 41 50 41 Z" fill="#fff7ed"/>';
+  s += '<path d="M50 19 L45 30 L50 27.5 L55 30 Z" fill="#fff7ed" opacity=".9"/>';
+  // 볼터치
+  if (mood !== "dizzy") {
+    s += '<ellipse cx="23" cy="62" rx="5" ry="3" fill="#fca5a5" opacity=".55"/>';
+    s += '<ellipse cx="77" cy="62" rx="5" ry="3" fill="#fca5a5" opacity=".55"/>';
+  }
+  // 눈 · 안경 · 선글라스
+  if (shades) {
+    s += '<rect x="23" y="42" width="24" height="14" rx="6" fill="#0f172a"/>';
+    s += '<rect x="53" y="42" width="24" height="14" rx="6" fill="#0f172a"/>';
+    s += '<path d="M47 48 H53" stroke="#0f172a" stroke-width="3"/>';
+    s += '<path d="M23 47 L16 44 M77 47 L84 44" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>';
+    s += '<path d="M28 46 L36 46 M58 46 L66 46" stroke="#fff" stroke-width="2" opacity=".75" stroke-linecap="round"/>';
+    if (mood === "cool") s += '<path d="M52 69 L54 74 L55.5 69 Z" fill="#fff"/>';
+  } else {
+    if (mood === "dizzy") {
+      s += '<path d="M31 43 L41 53 M41 43 L31 53 M59 43 L69 53 M69 43 L59 53" stroke="#2b1a10" stroke-width="2.8" stroke-linecap="round" fill="none"/>';
+    } else if (mood === "happy") {
+      s += '<path d="M30 51 Q36 43 42 51 M58 51 Q64 43 70 51" stroke="#2b1a10" stroke-width="2.8" stroke-linecap="round" fill="none"/>';
+    } else {
+      s += '<ellipse cx="36" cy="48" rx="4.6" ry="5.4" fill="#2b1a10"/><circle cx="37.6" cy="46" r="1.6" fill="#fff"/>';
+      s += '<ellipse cx="64" cy="48" rx="4.6" ry="5.4" fill="#2b1a10"/><circle cx="65.6" cy="46" r="1.6" fill="#fff"/>';
+    }
+    // 시그니처 둥근 안경
+    s += '<g fill="rgba(255,255,255,.28)" stroke="#4f46e5" stroke-width="2.2"><circle cx="36" cy="48" r="10.5"/><circle cx="64" cy="48" r="10.5"/></g>';
+    s += '<path d="M46.5 47 Q50 44.5 53.5 47 M25.5 48 L17 45 M74.5 48 L83 45" stroke="#4f46e5" stroke-width="2.2" fill="none" stroke-linecap="round"/>';
+  }
+  // 코 + 입
+  s += '<path d="M50 58.5 C53 58.5 54.5 60.5 54.5 62 C54.5 64 52.5 65.5 50 65.5 C47.5 65.5 45.5 64 45.5 62 C45.5 60.5 47 58.5 50 58.5 Z" fill="#3b2314"/>';
+  if (mood === "happy") {
+    s += '<path d="M42 66 Q50 76 58 66 Q50 69.5 42 66 Z" fill="#7c2d12"/><path d="M47 70 Q50 73.5 53 70" fill="#fb7185"/>';
+  } else if (mood === "dizzy") {
+    s += '<path d="M43 69 Q46.5 65.5 50 69 Q53.5 72.5 57 69" stroke="#3b2314" stroke-width="2" fill="none" stroke-linecap="round"/>';
+    s += '<path d="M80 26 C85 33 87 38 83 42 C79 46 73 41 75 35 Z" fill="#38bdf8"/><circle cx="79.5" cy="36" r="1.5" fill="#e0f2fe"/>';
+    s += '<path d="M90 40 C92.5 43.5 93.5 46 91.5 48 C89.5 50 86.5 47.5 87.5 44 Z" fill="#7dd3fc"/>';
+  } else if (mood === "cool" || shades) {
+    s += '<path d="M44 67.5 Q50 72 57 66.5" stroke="#3b2314" stroke-width="2" fill="none" stroke-linecap="round"/>';
+  } else {
+    s += '<path d="M50 65.5 Q46.5 70 43 67.5 M50 65.5 Q53.5 70 57 67.5" stroke="#3b2314" stroke-width="2" fill="none" stroke-linecap="round"/>';
+  }
+  // 머플러 (시즌 색)
+  s += '<path d="M20 78 Q50 93 80 78 L80 85 Q50 100 20 85 Z" fill="' + scarf[0] + '"/>';
+  s += '<path d="M24 83 Q50 96 76 83" stroke="' + scarf[1] + '" stroke-width="2.2" fill="none" opacity=".9"/>';
+  s += '<path d="M66 84 L75 98 L63 96 Z" fill="' + scarf[2] + '"/>';
+  // 시즌 코스튬
+  if (season === "santa") {
+    s += '<path d="M24 31 C28 8 52 0 72 8 C64 11 56 14 48 16 C40 19 34 25 34 33 Z" fill="#dc2626"/>';
+    s += '<path d="M22 31 Q50 21 80 27 Q83 33 79 36 Q50 29 24 37 Q20 34 22 31 Z" fill="#ffffff"/>';
+    s += '<circle cx="74" cy="9" r="6.5" fill="#ffffff"/>';
+  } else if (season === "newyear") {
+    s += '<path d="M23 31 C25 10 44 5 50 5 C56 5 75 10 77 31 Q50 24 23 31 Z" fill="#1e3a8a"/>';
+    s += '<path d="M21 30 Q50 20 79 30 Q80 36 76 38 Q50 29 24 38 Q20 36 21 30 Z" fill="#ffffff"/>';
+    s += '<path d="M22 33 Q15 48 22 60 L31 50 Q27 42 28 35 Z" fill="#1e3a8a"/>';
+    s += '<path d="M78 33 Q85 48 78 60 L69 50 Q73 42 72 35 Z" fill="#1e3a8a"/>';
+    s += '<circle cx="22" cy="62" r="3.4" fill="#e11d48"/><circle cx="78" cy="62" r="3.4" fill="#e11d48"/>';
+    s += '<path d="M50 5 L46 15 L50 13 L54 15 Z" fill="#e11d48"/>';
+    // 복주머니 액세서리
+    s += '<g transform="translate(73 77)"><path d="M1 5 C6 -1 14 0 16 7 C18 14 13 20 7 20 C1 20 -3 14 -1 8 Z" fill="#e11d48"/><path d="M2 7 Q8 10 14 6" stroke="#facc15" stroke-width="2" fill="none"/><circle cx="8" cy="14.5" r="2.4" fill="#fde047"/></g>';
+  } else if (season === "spring") {
+    s += foxFlower(27, 23, 4.4) + foxFlower(43, 12, 5) + foxFlower(62, 13, 4.4) + foxFlower(74, 23, 3.6);
+  } else if (season === "autumn") {
+    // 가을 단풍잎 포인트
+    s += '<g class="fox-leaf" transform="translate(78 16) rotate(16)"><path d="M0 -9 L3 -4 L8 -5 L5 0 L9 4 L3 3 L0 9 L-3 3 L-9 4 L-5 0 L-8 -5 L-3 -4 Z" fill="#dc2626"/><path d="M0 2 L0 8" stroke="#7c2d12" stroke-width="1.5" stroke-linecap="round"/></g>';
+  }
+  // 여름에 어지럼·반달 눈 표정일 때는 선글라스를 머리 위에 올려둔다 (표정 유지)
+  if (headShades) {
+    s += '<g class="fox-head-shades" transform="translate(50 17)"><rect x="-16" y="-5" width="14" height="9" rx="4" fill="#0f172a"/><rect x="2" y="-5" width="14" height="9" rx="4" fill="#0f172a"/><path d="M-2 -1 H2" stroke="#0f172a" stroke-width="2.5"/><path d="M-12 -3 L-8 -3 M6 -3 L10 -3" stroke="#fff" stroke-width="1.6" opacity=".7" stroke-linecap="round"/></g>';
+  }
+  return s;
+}
+
+function foxSvg(mood, season, size) {
+  const sz = size || 44;
+  const moodKey = FOX_MOOD_NAME[mood] ? mood : "normal";
+  const seasonKey = resolvedFoxSeason(season);
+  const label = "펄스 폭스(" + FOX_MOOD_NAME[moodKey] + " · " + FOX_SEASON_NAME[seasonKey] + ")";
+  return '<svg class="fox-svg fox-' + moodKey + '" viewBox="0 0 100 100" width="' + sz + '" height="' + sz + '" role="img" aria-label="' + esc(label) + '">' + foxInner(moodKey, seasonKey) + "</svg>";
+}
+
+function foxSeasonBarHtml() {
+  const cur = state.foxSeason;
+  const resolved = resolvedFoxSeason(cur);
+  const btns = FOX_SEASONS.map(k => '<button type="button" class="fox-season-btn' + (cur === k ? " active" : "") + '" data-action="fox-season" data-val="' + k + '" aria-pressed="' + (cur === k ? "true" : "false") + '">' + FOX_SEASON_LABEL[k] + "</button>").join("");
+  return '<div class="fox-season-bar" role="group" aria-label="펄스 폭스 시즌 미리보기">' +
+    '<span class="fsb-label">🦊 시즌 미리보기</span>' + btns +
+    '<span class="fsb-now">지금: ' + FOX_SEASON_NAME[resolved] + (cur === "auto" ? " (자동)" : "") + "</span></div>";
+}
+
+function syncFoxBrand() {
+  const el = $("#brand-fox");
+  if (el) el.innerHTML = foxSvg("normal", undefined, 30);
 }
 
 /* ------------------------------ 로컬 저장 ------------------------------ */
@@ -251,6 +400,35 @@ function sparkSvg(values, opts) {
     '<path d="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>';
 }
 
+let chartWatermarkSeq = 0;
+function findFoxMarkers(pts, cfg) {
+  // 임계값을 넘은 고점(≥high)/저점(≤low) 중 가장 두드러진 지점을 골라 펄스 폭스 마커로 표시한다.
+  const n = (pts || []).length;
+  if (!n || !cfg) return [];
+  const limit = cfg.maxEach || 2;
+  const win = Math.max(2, Math.round(n / 36));
+  const highs = [], lows = [];
+  for (let i = 0; i < n; i++) {
+    const v = pts[i].v;
+    const lo = Math.max(0, i - win), hi = Math.min(n - 1, i + win);
+    if (cfg.high != null && v >= cfg.high) {
+      let peak = true;
+      for (let j = lo; j <= hi; j++) { if (pts[j].v > v) { peak = false; break; } }
+      if (peak && (i === n - 1 || pts[i + 1].v <= v)) highs.push(i);
+    }
+    if (cfg.low != null && v <= cfg.low) {
+      let trough = true;
+      for (let j = lo; j <= hi; j++) { if (pts[j].v < v) { trough = false; break; } }
+      if (trough && (i === n - 1 || pts[i + 1].v >= v)) lows.push(i);
+    }
+  }
+  const pick = (arr, cmp) => arr.slice().sort(cmp).slice(0, limit).sort((a, b) => a - b);
+  const topHigh = pick(highs, (a, b) => pts[b].v - pts[a].v);
+  const topLow = pick(lows, (a, b) => pts[a].v - pts[b].v);
+  return topHigh.map(i => ({ i: i, mood: cfg.highMood || "dizzy" }))
+    .concat(topLow.map(i => ({ i: i, mood: cfg.lowMood || "happy" })));
+}
+
 function lineChartSvg(lines, opts) {
   opts = opts || {};
   const W = 820, H = opts.height || 236, padL = 50, padR = 14, padT = 14, padB = 26;
@@ -263,6 +441,9 @@ function lineChartSvg(lines, opts) {
   const rawMin = min, rawMax = max;
   if (opts.zeroLine) { min = Math.min(min, 0); max = Math.max(max, 0); }
   if (!isFinite(min) || !isFinite(max)) return '<div class="chart-empty">차트를 그릴 데이터가 부족합니다.</div>';
+  if (opts.refLines && opts.refLines.length) {
+    opts.refLines.forEach(r => { if (isNum(r.value)) { min = Math.min(min, r.value); max = Math.max(max, r.value); } });
+  }
   if (min === max) { min -= 1; max += 1; }
   const range = max - min;
   min -= range * 0.07; max += range * 0.09;
@@ -272,6 +453,16 @@ function lineChartSvg(lines, opts) {
   const yOf = v => padT + (1 - (v - min) / (max - min)) * (H - padT - padB);
   const fmtY = opts.fmtY || (v => (Math.abs(v) >= 1000 ? fmtNum(v, 0) : Number(v).toFixed(1)));
   let s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(opts.label || "차트") + '">';
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  // 🦊 차트 백그라운드 펄스 폭스 워터마크 (opacity 0.075 — 숫자·선 가독성 유지)
+  if (opts.watermark) {
+    const wmMood = typeof opts.watermark === "string" ? opts.watermark : "normal";
+    const cid = "chart-wm-" + (++chartWatermarkSeq);
+    const size = Math.min(plotH * 0.98, plotW * 0.4);
+    const wx = padL + plotW / 2 - size / 2, wy = padT + plotH / 2 - size / 2;
+    s += '<clipPath id="' + cid + '"><rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" rx="6"/></clipPath>';
+    s += '<g class="chart-fox-wm" clip-path="url(#' + cid + ')" opacity="0.075" aria-hidden="true"><g transform="translate(' + wx.toFixed(1) + " " + wy.toFixed(1) + ") scale(" + (size / 100).toFixed(3) + ')">' + foxInner(wmMood, undefined) + "</g></g>";
+  }
   const ticks = 4;
   for (let t = 0; t <= ticks; t++) {
     const v = min + (max - min) * (t / ticks);
@@ -283,6 +474,17 @@ function lineChartSvg(lines, opts) {
     const y0 = yOf(0).toFixed(1);
     s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y0 + '" y2="' + y0 + '" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 4"/>';
   }
+  // 기준선 (예: VIX +20 주의 / +30 공포, MOVE +80 주의 / +110 경계)
+  if (opts.refLines && opts.refLines.length) {
+    opts.refLines.forEach(r => {
+      if (!isNum(r.value)) return;
+      const yy = yOf(r.value);
+      if (yy < padT - 1 || yy > H - padB + 1) return;
+      const yS = yy.toFixed(1);
+      s += '<line class="chart-refline" x1="' + padL + '" x2="' + (W - padR) + '" y1="' + yS + '" y2="' + yS + '" stroke="' + (r.color || "#f59e0b") + '" stroke-width="1.2" stroke-dasharray="5 4" opacity=".85"/>';
+      if (r.label) s += '<text class="chart-refline-label" x="' + (W - padR - 3) + '" y="' + (yy - 4).toFixed(1) + '" text-anchor="end" font-size="10.5" font-weight="800" fill="' + (r.color || "#f59e0b") + '">' + esc(r.label) + "</text>";
+    });
+  }
   const ref = active.reduce((a, b) => (b.pts.length > a.pts.length ? b : a));
   const nRef = ref.pts.length;
   const idxs = nRef >= 3 ? [0, Math.floor((nRef - 1) / 2), nRef - 1] : [0, nRef - 1];
@@ -293,7 +495,7 @@ function lineChartSvg(lines, opts) {
     if (k === 1 && nRef >= 3 && idx === 0) return;
     s += '<text x="' + xx + '" y="' + (H - 7) + '" text-anchor="' + anchor + '" font-size="10.5" fill="#94a3b8">' + esc(opts.fmtX ? opts.fmtX(p.d) : shortDate(p.d)) + "</text>";
   });
-  active.forEach(l => {
+  active.forEach((l, li) => {
     const n = l.pts.length;
     if (l.area) {
       const bottomY = (opts.zeroLine && min < 0 && max > 0) ? yOf(0) : (H - padB);
@@ -304,8 +506,32 @@ function lineChartSvg(lines, opts) {
     const d = l.pts.map((p, i) => (i ? "L" : "M") + xOf(i, n).toFixed(1) + " " + yOf(p.v).toFixed(1)).join(" ");
     s += '<path d="' + d + '" fill="none" stroke="' + l.color + '" stroke-width="' + (l.width || 2) + '" stroke-linejoin="round" stroke-linecap="round"' + (l.dashed ? ' stroke-dasharray="6 5"' : '') + ' vector-effect="non-scaling-stroke"/>';
     const last = l.pts[n - 1];
-    s += '<circle cx="' + xOf(n - 1, n).toFixed(1) + '" cy="' + yOf(last.v).toFixed(1) + '" r="3.2" fill="#fff" stroke="' + l.color + '" stroke-width="2"/>';
+    const lx = xOf(n - 1, n).toFixed(1), ly = yOf(last.v).toFixed(1);
+    // 최근 포인트 강조 원
+    if (opts.highlightLast && li === 0) {
+      s += '<circle class="chart-last-halo" cx="' + lx + '" cy="' + ly + '" r="8" fill="' + l.color + '" opacity="0.16"/>';
+      s += '<circle cx="' + lx + '" cy="' + ly + '" r="5.6" fill="none" stroke="' + l.color + '" stroke-width="1.4" opacity="0.45"/>';
+    }
+    s += '<circle cx="' + lx + '" cy="' + ly + '" r="3.2" fill="#fff" stroke="' + l.color + '" stroke-width="2"/>';
   });
+  // 🦊 고점/저점 펄스 폭스 마커 (첫 번째 선 기준)
+  if (opts.signal && active.length) {
+    const base = active[0];
+    const n = base.pts.length;
+    findFoxMarkers(base.pts, opts.signal).forEach(m => {
+      const p = base.pts[m.i];
+      if (!p) return;
+      const cx = xOf(m.i, n), cy = yOf(p.v);
+      const msize = 28;
+      let my = m.mood === "dizzy" ? cy - msize - 8 : cy + 8;
+      my = Math.max(padT + 1, Math.min(H - padB - msize - 1, my));
+      const mx = Math.max(padL + 1, Math.min(W - padR - msize - 1, cx - msize / 2));
+      s += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="4.2" fill="' + base.color + '" opacity=".22"/>';
+      s += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="2.4" fill="' + base.color + '"/>';
+      s += '<g class="chart-fox-marker" data-mood="' + m.mood + '" transform="translate(' + mx.toFixed(1) + " " + my.toFixed(1) + ") scale(" + (msize / 100).toFixed(3) + ')">' +
+        (m.mood === "dizzy" ? "<title>고점 구간 · 어지럼 펄스 폭스</title>" : "<title>저점 구간 · 반달 눈 펄스 폭스</title>") + foxInner(m.mood, undefined) + "</g>";
+    });
+  }
   s += "</svg>";
   return s;
 }
@@ -316,6 +542,7 @@ function ringSvg(score) {
   const color = pct >= 70 ? "#dc2626" : pct >= 50 ? "#ea580c" : pct >= 30 ? "#d97706" : "#059669";
   const off = c * (1 - pct / 100);
   return '<svg viewBox="0 0 108 108" aria-hidden="true">' +
+    '<g class="ring-fox-wm" opacity="0.09" transform="translate(54 54) scale(0.62) translate(-50 -50)">' + foxInner("normal", undefined) + "</g>" +
     '<circle cx="54" cy="54" r="' + r + '" fill="none" stroke="#e2e8f0" stroke-width="9"/>' +
     '<circle cx="54" cy="54" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="9" stroke-linecap="round" stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '"/>' +
     "</svg>";
@@ -617,7 +844,7 @@ function relationCardHtml(r) {
     '<div class="card-head"><div><h2 class="card-title">📉 종합위험도와 증시 관계 (최근 1년, 시작=100)</h2>' +
     '<p class="card-sub">위험 점수가 오를 때 주가가 어떻게 움직였는지 같은 기간에 겹쳐 봅니다. 과거 위기 비교 점수(주황 점선)와 현재 종합위험도(빨간 실선)는 재료가 달라 한 선으로 이어 붙이지 않았어요.</p></div></div>' +
     '<div class="rel-legend">' + legend.join("") + '</div>' +
-    '<div class="chart-box">' + lineChartSvg(lines, { height: 280, label: "종합위험도와 S&P 500, 나스닥100 관계 그래프 (최근 1년, 시작=100)", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d) }) + '</div>' +
+    '<div class="chart-box">' + lineChartSvg(lines, { height: 280, label: "종합위험도와 S&P 500, 나스닥100 관계 그래프 (최근 1년, 시작=100)", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d), watermark: "normal", highlightLast: true }) + '</div>' +
     '<p class="note mt-8">' + esc(rel.note || "") + ' · 위기 비교 점수는 스냅샷에서 복원한 참고 지수이며 S&P 500·나스닥100은 시계열 시작값을 100으로 정규화했습니다.</p></section>';
 }
 
@@ -706,16 +933,25 @@ function renderBriefing() {
       '<div class="cal-note">' + esc(ev.actualText || ev.note || ev.agency || "") + "</div></div></div>";
   }).join("") : '<div class="empty-state">예정된 주요 경제 일정이 없습니다.</div>';
 
+  // 🦊 펄스 폭스 웰컴 — 위험도에 따라 표정이 바뀐다
+  const foxMood = (r.score != null && r.score >= 70) ? "dizzy" : (r.score != null && r.score >= 50 ? "normal" : "happy");
+  const foxSeasonNow = resolvedFoxSeason();
+  const foxWelcome = '<div class="fox-welcome" id="fox-welcome">' + foxSvg(foxMood, undefined, 84) +
+    '<div class="fw-text"><div class="fw-name">🦊 펄스 폭스</div><div class="fw-season">' + FOX_SEASON_NAME[foxSeasonNow] + ' 코스튬</div>' +
+    '<div class="fw-tip">' + (foxMood === "dizzy" ? "위험 신호가 켜졌어요, 조심해요!" : foxMood === "normal" ? "차분히 지켜보는 중이에요" : "변동성이 낮아 한숨 돌려요") + '</div></div></div>';
+
   el.innerHTML =
     '<div class="page-head"><div><h1 class="page-title">📰 오늘의 브리핑</h1>' +
     '<p class="page-sub">' + esc(DATA.market_status || "시장 요약") + " · " + esc(r.as_of_label || "") + " · 규칙 기반 자동 요약</p></div>" +
     '<div class="page-head-right"><span class="badge badge-indigo">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div></div>" +
+    foxSeasonBarHtml() +
     '<div class="stack">' +
     '<section class="brief-hero" aria-label="시장 핵심 요약">' +
     '<div class="brief-hero-grid">' +
     '<div class="ring-wrap"><div class="ring">' + ringSvg(r.score) + '<div class="ring-center"><span class="ring-score num">' + esc(String(r.score != null ? r.score : "—")) + '</span><span class="ring-unit">/ 100</span></div></div>' +
     '<div class="ring-meta"><span class="ring-zone">종합위험도 · ' + esc(r.zone || "—") + '</span><span class="ring-regime">' + esc(r.regime || "—") + "</span>" +
     '<span class="note">' + (r.stage ? "경보 단계: " + esc(r.stage) : "") + (r.stage_since ? " (" + esc(r.stage_since) + "~)" : "") + "</span></div></div>" +
+    foxWelcome +
     "<div><h2 class=\"brief-headline\">" + esc(b.headline || r.headline || "시장 요약을 준비 중입니다") + "</h2>" +
     '<p class="brief-summary num">' + esc(b.summary || r.summary || "") + "</p>" +
     (lines ? '<ul class="brief-lines">' + lines + "</ul>" : "") +
@@ -1353,6 +1589,17 @@ function macroReads() {
     }
     add("변동성", tone, t + ". 주식·채권 변동성이 함께 낮으면 위험 선호가 유지되는 환경입니다.");
   }
+  const md = DATA && DATA.margin_debt;
+  if (md && isNum(md.yoy)) {
+    const y = md.yoy;
+    const tone = y >= 50 ? "warn" : y >= 25 ? "watch" : y <= -15 ? "watch" : y < 0 ? "neutral" : "good";
+    let t = "빛투(신용잔고 전년동기비) " + md.yoy_display + " — 신용잔고 " + md.display + " (" + (md.as_of_label || "") + ")";
+    if (y >= 50) t += ". 과열 구간(＋50% 이상)으로 레버리지가 빠르게 불었어요.";
+    else if (y <= -15) t += ". 레버리지가 줄어드는 침체 구간이에요.";
+    else t += ". 레버리지가 완만하게 " + (y >= 0 ? "늘고" : "줄고") + " 있어요.";
+    if (md.stale) t += " (직전 저장값)";
+    add("레버리지", tone, t);
+  }
   if (hy && isNum(hy.value)) {
     const tone = hy.value < 4.0 ? "good" : hy.value < 5.0 ? "watch" : "warn";
     let t = "하이일드 신용스프레드 " + hy.display + " (" + (hy.value < 4 ? "안정" : hy.value < 5 ? "주의" : "경계") + ")";
@@ -1399,7 +1646,9 @@ function macroChartCard(opts) {
   return '<div class="card card-pad chart-card"><div class="cc-top"><div><h3 class="cc-title">' + esc(opts.title) + '</h3><div class="cc-sub">' + esc(opts.subtitle || "") + "</div></div>" + valueHtml + "</div>" +
     '<div class="chart-box">' + lineChartSvg(lines, {
       height: opts.height || 190, label: opts.title, zeroLine: !!opts.zeroLine, fmtY: opts.fmtY || (v => v.toFixed(2)), fmtX: d => shortDate(d),
-    }) + "</div></div>";
+      refLines: opts.refLines, signal: opts.signal, watermark: opts.watermark !== false ? (typeof opts.watermark === "string" ? opts.watermark : "normal") : false,
+      highlightLast: opts.highlightLast !== false,
+    }) + "</div>" + (opts.note ? '<p class="note mt-8">' + esc(opts.note) + "</p>" : "") + "</div>";
 }
 
 function indStatusBadge(ind) {
@@ -1431,6 +1680,35 @@ function indicatorTableHtml() {
     '<p class="note mt-8">상태 배지: 정상(최신 수집) / 지연(일시 수집 실패로 이전 값 유지) / 일간 공표(실시간 아님) / 지표 등급. 기준시각·출처는 각 지표 카드 상세에도 표시됩니다.</p></section>';
 }
 
+function marginDebtPeriodSlice(series, period) {
+  const months = { "3m": 3, "6m": 6, "1y": 12, "2y": 24, "3y": 36 }[period] || 12;
+  const arr = series || [];
+  return arr.slice(-Math.min(arr.length, months + 1));
+}
+
+function marginDebtCardHtml() {
+  const md = DATA && DATA.margin_debt;
+  if (!md) return "";
+  const all = (md.yoy_series || []).filter(p => p && isNum(p.v));
+  if (all.length < 2) return "";
+  const sliced = marginDebtPeriodSlice(all, state.macroPeriod);
+  const periodLabel = { "3m": "3개월", "6m": "6개월", "1y": "1년", "2y": "2년", "3y": "3년" }[state.macroPeriod] || "1년";
+  return '<div class="card card-pad chart-card margin-debt-card" id="margin-debt-card">' +
+    '<div class="cc-top"><div><h3 class="cc-title">🦊 빛투 (Margin Debt YoY)</h3>' +
+    '<div class="cc-sub">FINRA 신용잔고 전년동기비 · 월간 · 0% 기준선 · 과열 고점(≥+50%) · 침체 저점(≤−15%) 펄스 폭스 마커 · ' + esc(periodLabel) + '</div></div>' +
+    '<div class="cc-right"><div class="cc-val num ' + pctCls(md.yoy) + '">' + esc(md.yoy_display || "—") + '</div>' +
+    '<div class="cc-sub num">신용잔고 ' + esc(md.display || "—") + ' · ' + esc(md.as_of_label || "—") + '</div></div></div>' +
+    '<div class="chart-box">' + lineChartSvg([{ name: "Margin Debt YoY", color: "#7c3aed", values: sliced, area: true, width: 2.2 }], {
+      height: 190, label: "빛투 FINRA 신용잔고 전년동기비 차트", zeroLine: true,
+      fmtY: v => (v > 0 ? "+" : "") + v.toFixed(0) + "%", fmtX: d => String(d).slice(0, 7).replace("-", "."),
+      refLines: [{ value: 50, color: "#f59e0b", label: "+50% 과열" }, { value: -15, color: "#2563eb", label: "−15% 침체" }],
+      signal: { high: 50, low: -15, highMood: "dizzy", lowMood: "happy", maxEach: 2 },
+      watermark: "normal", highlightLast: true,
+    }) + "</div>" +
+    '<p class="note mt-8">출처: ' + esc(md.source || "FINRA Margin Statistics") + ' · ' + esc(md.as_of_label || "") + (md.stale ? ' · <span class="badge badge-warn">지연</span> 일시 수집 실패로 직전 저장값 유지' : '') + ' · 월별 원자료에서 전년동기비를 직접 계산합니다.</p>' +
+    "</div>";
+}
+
 function renderMacro() {
   const el = $("#tab-macro");
   if (!DATA) return;
@@ -1446,7 +1724,7 @@ function renderMacro() {
       '<div class="im-spark">' + spark + "</div></div></div>";
   }).join("");
 
-  const us10 = IND("us10y"), us2 = IND("us2y"), spread = IND("spread"), vix = IND("vix"), cnn = IND("cnn"),
+  const us10 = IND("us10y"), us2 = IND("us2y"), spread = IND("spread"), vix = IND("vix"), move = IND("move"), cnn = IND("cnn"),
     dxy = IND("dxy"), fx = IND("usdkrw"), wti = IND("wti");
   const gold = macroSeriesValue("gold"), copper = macroSeriesValue("copper"), btc = macroSeriesValue("btc");
   function indOpts(ind) {
@@ -1468,7 +1746,18 @@ function renderMacro() {
     title: "10년-2년 금리차", subtitle: "0 아래면 장단기 금리 역전 · 단위 %p", zeroLine: true, color: "#7c3aed",
     fmtY: v => v.toFixed(2) + "%p",
   }, indOpts(spread))));
-  if (vix) charts.push(macroChartCard(Object.assign({ title: "VIX (주식 변동성)", subtitle: "20 아래 안정 · 30 위 경계 · 단위 포인트", color: "#0ea5e9", fmtY: v => v.toFixed(0) }, indOpts(vix))));
+  if (vix) charts.push(macroChartCard(Object.assign({
+    title: "VIX (주식 변동성)", subtitle: "노란 점선 +20 주의 · 빨간 점선 +30 공포 · 고점(≥25) 😵 / 저점(≤15) 😊 펄스 폭스 · 단위 포인트", color: "#0ea5e9", fmtY: v => v.toFixed(0),
+    refLines: [{ value: 20, color: "#f59e0b", label: "+20 주의" }, { value: 30, color: "#dc2626", label: "+30 공포" }],
+    signal: { high: 25, low: 15, highMood: "dizzy", lowMood: "happy", maxEach: 2 },
+  }, indOpts(vix))));
+  if (move) charts.push(macroChartCard(Object.assign({
+    title: "MOVE (채권 변동성)", subtitle: "노란 점선 +80 주의 · 빨간 점선 +110 경계 · 고점(≥110) 😵 / 저점(≤80) 😊 펄스 폭스 · 단위 포인트", color: "#0891b2", fmtY: v => v.toFixed(0),
+    refLines: [{ value: 80, color: "#f59e0b", label: "+80 주의" }, { value: 110, color: "#dc2626", label: "+110 경계" }],
+    signal: { high: 110, low: 80, highMood: "dizzy", lowMood: "happy", maxEach: 2 },
+  }, indOpts(move))));
+  const mdCard = marginDebtCardHtml();
+  if (mdCard) charts.push(mdCard);
   if (cnn) charts.push(macroChartCard(Object.assign({ title: "CNN 공포·탐욕지수", subtitle: "0~100 · 10 미만 극단 공포 주목", color: "#8b5cf6", fmtY: v => v.toFixed(0) }, indOpts(cnn))));
   if (dxy) charts.push(macroChartCard(Object.assign({ title: "달러인덱스 (DXY)", subtitle: "달러의 힘 — 높을수록 신흥국·원화 부담", color: "#059669", fmtY: v => v.toFixed(0) }, indOpts(dxy))));
   if (fx) charts.push(macroChartCard(Object.assign({ title: "원/달러 환율", subtitle: "KRW · 높을수록 원화 약세", color: "#d97706", fmtY: v => fmtNum(v, 0) + "원" }, indOpts(fx))));
@@ -1732,7 +2021,7 @@ function detailChartHtml(sym, range) {
     const legend = '<span class="lg"><span class="sw" style="background:#4f46e5"></span>종가</span>' +
       (showMA ? '<span class="lg"><span class="sw" style="background:#f59e0b"></span>50일선</span><span class="lg"><span class="sw" style="background:#94a3b8"></span>200일선</span>' : '<span class="note">이동평균선 숨김</span>');
     return '<div class="chart-legend">' + legend + '</div>' +
-      '<div class="chart-box">' + lineChartSvg(lines, { height: 230, label: stockName(it) + " 차트", fmtY: fmtY, fmtX: d2 => shortDate(d2) }) + "</div>";
+      '<div class="chart-box">' + lineChartSvg(lines, { height: 230, label: stockName(it) + " 차트", fmtY: fmtY, fmtX: d2 => shortDate(d2), watermark: "normal", highlightLast: true }) + "</div>";
   }
   // 히스토리가 없으면 일간 종가로 대체
   const daily = DATA.daily || {};
@@ -1742,7 +2031,7 @@ function detailChartHtml(sym, range) {
   const pts = dates.map((x, i) => ({ d: x, v: closes[i] })).filter(p => isNum(p.v));
   if (pts.length >= 2) {
     return '<div class="chart-legend"><span class="lg"><span class="sw" style="background:#4f46e5"></span>종가</span></div><div class="chart-box">' +
-      lineChartSvg([{ name: "가격", color: "#4f46e5", values: pts.slice(-(range === "1y" ? 252 : 504)), area: true, width: 2.2 }], { height: 230, label: stockName(it) + " 차트" }) + "</div>";
+      lineChartSvg([{ name: "가격", color: "#4f46e5", values: pts.slice(-(range === "1y" ? 252 : 504)), area: true, width: 2.2 }], { height: 230, label: stockName(it) + " 차트", watermark: "normal", highlightLast: true }) + "</div>";
   }
   return '<div class="chart-empty">차트 데이터가 부족합니다.</div>';
 }
@@ -1830,6 +2119,83 @@ function finBarsSvg(periods, currency, label) {
   return s;
 }
 
+function plPctOf(v, rev) { return isNum(v) && isNum(rev) && rev ? (v / rev * 100) : null; }
+
+function detailProfitFlowHtml(it) {
+  // 7차 업그레이드: "💰 얼마 벌고 어디에 썼나?" — 총매출 → 매출원가/매출총이익 → 영업비용(R&D+판관비) → 영업이익
+  const f = it.financials || {};
+  const b = f.breakdown || null;
+  const cur = f.currency || it.currency;
+  const title = '<div class="detail-section-title">💰 얼마 벌고 어디에 썼나?</div>';
+  const rev = b && isNum(b.revenue) ? b.revenue : null;
+  const usable = !!(b && rev && isNum(b.grossProfit) && isNum(b.operatingIncome));
+  if (!usable) {
+    let extra = "";
+    if (b && isNum(b.sellingGeneralAndAdministration)) {
+      extra = '<p class="note">공시된 판매관리비: <b class="num">' + finCompact(b.sellingGeneralAndAdministration, cur) + "</b>" + (b.asOf ? " · " + esc(String(b.asOf).slice(0, 7)) + " 기준" : "") + "</p>";
+    }
+    return title + '<div class="pl-card pl-empty" id="pl-flow-card"><div class="pl-empty-fox">' + foxSvg("normal", undefined, 54) + '</div>' +
+      '<div class="pl-empty-text"><b>손익 흐름을 그릴 수 없어요</b>' +
+      '<p>이 종목은 매출원가·매출총이익·영업이익 구조가 공시되지 않아 손익 흐름 카드를 표시하지 않습니다. (금융주 등은 해당 항목이 없습니다)</p>' + extra + "</div></div>";
+  }
+  const rawCost = isNum(b.costOfRevenue) ? b.costOfRevenue : (rev - b.grossProfit);
+  // Yahoo 가 매출원가 없이 매출총이익을 매출과 같게(100%) 공시하는 종목 — 0원 원가로 단정하지 않고 "미공시"로 표시
+  const costMissing = !isNum(b.costOfRevenue) && (rev - b.grossProfit) <= rev * 0.005;
+  const cost = costMissing ? null : rawCost;
+  const costDerived = !isNum(b.costOfRevenue) && !costMissing;
+  const rnd = isNum(b.researchAndDevelopment) ? b.researchAndDevelopment : null;
+  const sga = isNum(b.sellingGeneralAndAdministration) ? b.sellingGeneralAndAdministration : null;
+  const gross = b.grossProfit, op = b.operatingIncome;
+  const implied = isNum(b.operatingExpensesImplied) ? b.operatingExpensesImplied : (gross - op);
+  // 흐름이 산술적으로 맞도록(매출총이익 − 영업비용 = 영업이익) 총 영업비용은 매출총이익−영업이익을 우선 사용
+  let opex = isNum(implied) && implied >= 0 ? implied : (isNum(b.operatingExpenses) ? b.operatingExpenses : ((rnd || 0) + (sga || 0)));
+  const partSum = (rnd || 0) + (sga || 0);
+  const otherOpex = Math.max(0, opex - partSum);
+  const showOther = otherOpex > Math.max(rev * 0.005, 1);
+  const pct = v => plPctOf(v, rev);
+  const pctTxt = v => { const p2 = pct(v); return isNum(p2) ? p2.toFixed(1) + "%" : "—"; };
+  const opPct = pct(op), grossPct = pct(gross), costPct = cost == null ? null : pct(cost);
+  const rndPct = rnd != null ? pct(rnd) : null, sgaPct = sga != null ? pct(sga) : null;
+  const otherPct = showOther ? pct(otherOpex) : 0;
+  const segs = [];
+  if (isNum(costPct) && cost != null) segs.push({ k: "원가", v: costPct, c: "#fb7185" });
+  if (isNum(rndPct)) segs.push({ k: "연구개발", v: rndPct, c: "#f59e0b" });
+  if (isNum(sgaPct)) segs.push({ k: "판관비", v: sgaPct, c: "#fbbf24" });
+  if (isNum(otherPct) && otherPct > 0) segs.push({ k: "기타 비용", v: otherPct, c: "#fcd34d" });
+  if (isNum(opPct) && opPct > 0) segs.push({ k: "영업이익", v: opPct, c: "#34d399" });
+  const segTotal = segs.reduce((a, x) => a + Math.max(0, x.v), 0) || 1;
+  const barHtml = segs.length ? '<div class="pl-comp-bar" role="img" aria-label="매출 100% 구성">' +
+    segs.map(x => '<i style="width:' + (Math.max(0, x.v) / segTotal * 100).toFixed(1) + '%;background:' + x.c + '" title="' + x.k + " " + x.v.toFixed(1) + '%"></i>').join("") + "</div>" +
+    '<div class="pl-legend">' + segs.map(x => '<span><i style="background:' + x.c + '"></i>' + x.k + ' <b class="num">' + x.v.toFixed(1) + '%</b></span>').join("") + "</div>" : "";
+  const basisTxt = (b.basis === "quarterly" ? "최근 분기" : "최근 회계연도") + (b.asOf ? " · " + String(b.asOf).slice(0, 7) : "");
+  const foxMood = opPct != null && opPct < 0 ? "dizzy" : opPct != null && opPct >= 20 ? "cool" : opPct != null && opPct >= 5 ? "happy" : "normal";
+  const tip = "매출 " + finCompact(rev, cur) + " — " + (cost == null ? "매출원가가 공시되지 않아(매출총이익=매출)" : "원가 " + pctTxt(cost) + "를 빼고 매출총이익률 " + (isNum(grossPct) ? grossPct.toFixed(1) + "%" : "—")) +
+    ", 영업비용 " + pctTxt(opex) + "(연구개발 " + (rnd != null ? pctTxt(rnd) : "—") + " · 판관비 " + (sga != null ? pctTxt(sga) : "—") + (showOther ? " · 기타 " + pctTxt(otherOpex) : "") + ")를 쓰고도 " +
+    (opPct != null && opPct >= 0 ? "영업이익률 " + opPct.toFixed(1) + "%를 남겼어요." : "영업손실 " + (opPct != null ? Math.abs(opPct).toFixed(1) + "%" : "—") + "을 냈어요.");
+  return title +
+    '<div class="pl-card" id="pl-flow-card">' +
+      '<div class="pl-head"><div class="pl-title">매출 → 원가·총이익 → 비용 → 이익 흐름</div><span class="badge badge-slate">' + esc(basisTxt) + " · 매출 = 100%</span></div>" +
+      '<div class="pl-stage pl-rev"><div class="pl-label">① 총매출</div><div class="pl-amount num">' + finCompact(rev, cur) + '</div><div class="pl-ratio num">100%</div></div>' +
+      '<div class="pl-arrow" aria-hidden="true">▼</div>' +
+      '<div class="pl-duo">' +
+        '<div class="pl-stage pl-cost"><div class="pl-label">② 매출원가' + (costMissing ? ' <small>(미공시)</small>' : (costDerived ? ' <small>(매출−총이익)</small>' : "")) + '</div><div class="pl-amount num">' + (cost == null ? "—" : finCompact(cost, cur)) + '</div><div class="pl-ratio num">' + (cost == null ? "공개 데이터에 없음" : "매출의 " + pctTxt(cost)) + "</div></div>" +
+        '<div class="pl-stage pl-gross"><div class="pl-label">③ 매출총이익</div><div class="pl-amount num">' + finCompact(gross, cur) + '</div><div class="pl-ratio num">' + (costMissing ? "매출원가 미공시 · 매출총이익 = 매출" : "매출의 " + pctTxt(gross) + " · 매출총이익률 " + (isNum(grossPct) ? grossPct.toFixed(1) + "%" : "—")) + "</div></div>" +
+      "</div>" +
+      '<div class="pl-arrow" aria-hidden="true">▼</div>' +
+      '<div class="pl-stage pl-opex"><div class="pl-label">④ 영업비용 <small>(연구개발비 + 판관비)</small></div><div class="pl-amount num">' + finCompact(opex, cur) + '</div><div class="pl-ratio num">매출의 ' + pctTxt(opex) + "</div>" +
+        '<div class="pl-chips">' +
+          '<span class="pl-chip chip-rnd">연구개발비 <b class="num">' + (rnd != null ? finCompact(rnd, cur) : "—") + '</b> <small>' + (rndPct != null ? rndPct.toFixed(1) + "%" : "—") + "</small></span>" +
+          '<span class="pl-chip chip-sga">판관비 <b class="num">' + (sga != null ? finCompact(sga, cur) : "—") + '</b> <small>' + (sgaPct != null ? sgaPct.toFixed(1) + "%" : "—") + "</small></span>" +
+          (showOther ? '<span class="pl-chip chip-etc">기타 영업비용 <b class="num">' + finCompact(otherOpex, cur) + '</b> <small>' + pctTxt(otherOpex) + "</small></span>" : "") +
+        "</div>" +
+      "</div>" +
+      '<div class="pl-arrow" aria-hidden="true">▼</div>' +
+      '<div class="pl-stage pl-op"><div class="pl-label">⑤ 영업이익</div><div class="pl-amount num">' + finCompact(op, cur) + '</div><div class="pl-ratio num">영업이익률 ' + (isNum(opPct) ? opPct.toFixed(1) + "%" : "—") + "</div></div>" +
+      barHtml +
+      '<div class="pl-foot"><div class="pl-foot-fox">' + foxSvg(foxMood, undefined, 54) + '</div><div class="pl-foot-text">' + esc(tip) + "</div></div>" +
+    "</div>";
+}
+
 function detailFinancialsHtml(it) {
   const sectionTitle = '<div class="detail-section-title">📊 재무분석</div>';
   if (it.kind === "etf") {
@@ -1857,6 +2223,7 @@ function detailFinancialsHtml(it) {
   const annChart = '<div class="fin-chart-card"><div class="fin-chart-title">연간 매출·영업이익' + legend + '</div>' + (finBarsSvg(f.annual, cur, "연간") || '<div class="fin-empty">연간 손익 데이터가 없습니다.</div>') + '</div>';
   const qChart = '<div class="fin-chart-card"><div class="fin-chart-title">최근 분기 매출·영업이익' + legend + '</div>' + (finBarsSvg(f.quarterly, cur, "분기") || '<div class="fin-empty">분기 손익 데이터가 없습니다.</div>') + '</div>';
   return sectionTitle +
+    detailProfitFlowHtml(it) +
     '<div class="detail-stats fin-stats">' + cards + '</div>' +
     '<div class="fin-charts">' + annChart + qChart + '</div>' +
     '<p class="note mt-8">출처: ' + esc(f.source || "Yahoo Finance") + (f.asOf ? ' · 최근 분기 ' + esc(f.asOf) : '') + (f.fetchedAt ? ' · 수집 ' + esc(kst(f.fetchedAt)) : '') + ' · 수집하지 못한 항목은 — 로 표시하며 추정값으로 채우지 않습니다.</p>';
@@ -2502,6 +2869,10 @@ function openHelpModal() {
     '<div class="modal-sub"><span>데이터 갱신 · 준실시간 연동이 동작하는 원리 · 자동 갱신 켜는 법</span></div></div>' +
     '<button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button></div>' +
     help.map(x => '<section class="help-section"><h3>' + x.t + "</h3><p>" + x.b + "</p></section>").join("") +
+    '<section class="help-section help-fox"><h3>🦊 펄스 폭스(Pulse Fox) 마스코트와 시즌 코스튬</h3>' +
+    '<p>마켓 펄스의 시그니처 캐릭터 <b>펄스 폭스</b>가 위험도에 따라 표정이 바뀌고, 달마다 코스튬을 갈아입습니다: <b>12월 산타 모자 · 1~2월 복주머니 방한모 · 3~5월 벚꽃 핀 · 6~8월 선글라스 · 9~11월 가을 스카프</b>. 차트 배경 워터마크와 고점(😵 어지럼)·저점(😊 반달 눈) 마커로도 등장해요. 아래에서 다른 시즌 의상을 미리 구경해 보세요 — 선택은 이 브라우저에만 저장됩니다.</p>' +
+    '<div class="fox-mood-row">' + ["normal", "dizzy", "happy", "cool"].map(m => '<span class="fox-mood-item">' + foxSvg(m, undefined, 42) + '<em>' + FOX_MOOD_NAME[m] + '</em></span>').join("") + '</div>' +
+    foxSeasonBarHtml() + '</section>' +
     '<p class="note mt-12">모든 수치는 참고용 정보이며 매수·매도 권유가 아닙니다. · 이 안내는 헤더의 <b>?</b> 버튼으로 언제든 다시 열 수 있습니다.</p>' +
     "</div></div>";
   document.body.style.overflow = "hidden";
@@ -2527,6 +2898,7 @@ function renderStatus() {
     "yahoo:CL=F": "WTI 유가", "yahoo:DX-Y.NYB": "달러인덱스", "yahoo:KRW=X": "원/달러 환율",
     "yahoo:GC=F": "금(GC=F)", "yahoo:HG=F": "구리(HG=F)", "yahoo:BTC-USD": "비트코인",
     "yahoo:leaders": "종목·ETF 시세", "yahoo:fundamentals": "분기 PER",
+    "finra:margin_debt": "FINRA 신용잔고(빛투)",
   };
   const banner = $("#alert-banner");
   if (banner) {
@@ -2542,6 +2914,7 @@ function renderStatus() {
 function renderAll() {
   if (!DATA) return;
   buildUniverse();
+  syncFoxBrand();
   renderStatus();
   renderBriefing();
   renderHeatmap();
@@ -2623,6 +2996,17 @@ document.addEventListener("click", function (ev) {
     return;
   }
   if (action === "open-help") { openHelpModal(); return; }
+  if (action === "fox-season") {
+    const v = el.getAttribute("data-val") || "auto";
+    if (FOX_SEASONS.indexOf(v) < 0) return;
+    state.foxSeason = v;
+    saveFoxSeason(v);
+    syncFoxBrand();
+    if (DATA) { renderBriefing(); renderMacro(); }
+    if (state.detail.symbol) renderDetailModal();
+    if ($("#modal-root .help-dialog")) openHelpModal();
+    return;
+  }
   if (action === "toggle-watch") {
     ev.stopPropagation();
     const sym = el.getAttribute("data-sym");
@@ -2925,6 +3309,8 @@ const refreshBtn = $("#refresh-btn");
 if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true); });
 
 (function init() {
+  state.foxSeason = loadFoxSeason();
+  syncFoxBrand();
   const initial = normalizeTabFromHash();
   if (initial) state.tab = initial;
   showTab(state.tab, { silent: true });

@@ -353,7 +353,25 @@ FIN_TS_TYPES = [
     "annualTotalDebt", "quarterlyTotalDebt",
     "annualTotalAssets", "quarterlyTotalAssets",
     "annualStockholdersEquity", "quarterlyStockholdersEquity",
+    # 7차 업그레이드: 손익 구조 상세(매출원가·매출총이익·연구개발비·판매관리비)
+    "annualCostOfRevenue", "quarterlyCostOfRevenue",
+    "annualGrossProfit", "quarterlyGrossProfit",
+    "annualResearchAndDevelopment", "quarterlyResearchAndDevelopment",
+    "annualSellingGeneralAndAdministration", "quarterlySellingGeneralAndAdministration",
 ]
+
+# 7차 업그레이드: FINRA 신용잔고 (Margin Debt) — 공식 Excel 우선, 차단 시 공개 CSV 폴백
+#   공식: https://www.finra.org/rules-guidance/key-topics/margin-accounts/margin-statistics
+#   (FINRA 페이지는 Cloudflare 봇 차단이 있어 서버 환경에 따라 403 이 온다. 이때는
+#    같은 FINRA 월별 원자료를 그대로 받아 둔 공개 CSV 로 폴백한다. 두 경로 모두 실패하면
+#    직전 저장값을 유지하고 stale=True 로 표시한다 — 가짜 수치는 만들지 않는다.)
+FINRA_MARGIN_PAGE_URL = "https://www.finra.org/rules-guidance/key-topics/margin-accounts/margin-statistics"
+FINRA_MARGIN_XLSX_URL = "https://www.finra.org/sites/default/files/2021-03/margin-statistics.xlsx"
+MARGIN_DEBT_CSV_URL = "https://www.thetrading.tools/data/indicators/margin-debt.csv"
+MONTH_ABBR = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 CATEGORY_KEYWORDS = [
     ("연준·금리", ["연준", "fomc", "금리", "파월", "국채", "연방준비"]),
     ("트럼프·정책", ["트럼프", "관세", "백악관", "행정명령"]),
@@ -2228,7 +2246,8 @@ def fetch_quote_summary(symbol: str, session: requests.Session | None = None) ->
 def _merge_fin_periods(ts: dict, prefix: str) -> list[dict]:
     """timeseries 의 연간/분기 손익 계열을 날짜 기준으로 합치고 이익률을 계산한다."""
     dates: set[str] = set()
-    for key in ("OperatingRevenue", "OperatingIncome", "NetIncome"):
+    for key in ("OperatingRevenue", "OperatingIncome", "NetIncome", "CostOfRevenue", "GrossProfit",
+                "ResearchAndDevelopment", "SellingGeneralAndAdministration"):
         for r in ts.get(prefix + key, []):
             dates.add(r["date"])
 
@@ -2243,16 +2262,90 @@ def _merge_fin_periods(ts: dict, prefix: str) -> list[dict]:
         rev = val("OperatingRevenue", d)
         op = val("OperatingIncome", d)
         ni = val("NetIncome", d)
-        if rev is None and op is None and ni is None:
+        cor = val("CostOfRevenue", d)
+        gp = val("GrossProfit", d)
+        rnd = val("ResearchAndDevelopment", d)
+        sga = val("SellingGeneralAndAdministration", d)
+        if rev is None and op is None and ni is None and cor is None and gp is None and rnd is None and sga is None:
             continue
         row: dict = {"date": d, "revenue": _fin_round(rev),
                      "operatingIncome": _fin_round(op), "netIncome": _fin_round(ni)}
+        # 7차: 손익 구조 상세 — 수집된 항목만 넣고 없는 항목은 키를 만들지 않는다
+        if cor is not None:
+            row["costOfRevenue"] = _fin_round(cor)
+        if gp is not None:
+            row["grossProfit"] = _fin_round(gp)
+        if rnd is not None:
+            row["researchAndDevelopment"] = _fin_round(rnd)
+        if sga is not None:
+            row["sellingGeneralAndAdministration"] = _fin_round(sga)
         if rev not in (None, 0) and op is not None:
             row["operatingMargin"] = round(op / rev * 100.0, 2)
         if rev not in (None, 0) and ni is not None:
             row["netMargin"] = round(ni / rev * 100.0, 2)
+        if rev not in (None, 0) and gp is not None:
+            row["grossMargin"] = round(gp / rev * 100.0, 2)
         out.append(row)
     return out
+
+
+def _build_fin_breakdown(annual: list[dict], quarterly: list[dict]) -> dict | None:
+    """손익 흐름 카드용 상세 블록(최신 연간 우선, 없으면 최신 분기).
+
+    총매출 → 매출원가 / 매출총이익 → 영업비용(연구개발비 + 판관비) → 영업이익.
+    금융주처럼 매출원가·연구개발비가 공시되지 않는 종목은 None 을 돌려주고(추정 금지)
+    프론트엔드가 안내 문구로 처리한다.
+    """
+    detail_keys = ("costOfRevenue", "grossProfit", "researchAndDevelopment", "sellingGeneralAndAdministration")
+
+    def from_rows(rows: list[dict], basis: str) -> dict | None:
+        for r in reversed(rows or []):
+            rev = r.get("revenue")
+            if rev in (None, 0):
+                continue
+            if not any(r.get(k) is not None for k in detail_keys):
+                continue
+            rnd = r.get("researchAndDevelopment")
+            sga = r.get("sellingGeneralAndAdministration")
+            parts = [v for v in (rnd, sga) if v is not None]
+            opex = sum(parts) if parts else None
+            implied = None
+            if r.get("grossProfit") is not None and r.get("operatingIncome") is not None:
+                implied = r["grossProfit"] - r["operatingIncome"]
+            if opex is None:
+                opex = implied
+            opex_basis = None
+            if parts:
+                opex_basis = "연구개발비 + 판관비" if len(parts) == 2 else ("연구개발비" if rnd is not None else "판매관리비")
+            elif implied is not None:
+                opex_basis = "매출총이익 − 영업이익"
+
+            def ratio(v):
+                return round(v / rev * 100.0, 2) if v is not None else None
+
+            return {
+                "basis": basis,
+                "asOf": r.get("date"),
+                "revenue": _fin_round(rev),
+                "costOfRevenue": _fin_round(r.get("costOfRevenue")),
+                "grossProfit": _fin_round(r.get("grossProfit")),
+                "researchAndDevelopment": _fin_round(rnd),
+                "sellingGeneralAndAdministration": _fin_round(sga),
+                "operatingExpenses": _fin_round(opex) if opex is not None else None,
+                "operatingExpensesImplied": _fin_round(implied) if implied is not None else None,
+                "operatingExpensesBasis": opex_basis,
+                "operatingIncome": _fin_round(r.get("operatingIncome")),
+                "grossMargin": ratio(r.get("grossProfit")),
+                "operatingMargin": ratio(r.get("operatingIncome")),
+                "costRatio": ratio(r.get("costOfRevenue")),
+                "rndRatio": ratio(rnd),
+                "sgaRatio": ratio(sga),
+                "opexRatio": ratio(opex),
+                "source": "Yahoo Finance fundamentals-timeseries",
+            }
+        return None
+
+    return from_rows(annual, "annual") or from_rows(quarterly, "quarterly")
 
 
 def fetch_financials(symbol: str, session: requests.Session | None = None) -> dict:
@@ -2353,12 +2446,14 @@ def fetch_financials(symbol: str, session: requests.Session | None = None) -> di
         net_margin = latest_annual.get("netMargin")
 
     summary_src = latest_annual or latest_q or {}
+    breakdown = _build_fin_breakdown(annual, quarterly)
     fin = {
         "asOf": (latest_q or latest_annual or {}).get("date"),
         "fiscalYearEnd": (latest_annual or {}).get("date"),
         "currency": currency,
         "annual": annual,
         "quarterly": quarterly,
+        "breakdown": breakdown,
         "revenue": summary_src.get("revenue"),
         "operatingIncome": summary_src.get("operatingIncome"),
         "netIncome": summary_src.get("netIncome"),
@@ -2470,6 +2565,216 @@ def update_macro(data: dict, session: requests.Session | None = None,
         if sleep:
             time.sleep(sleep)
     data["macro"] = out
+    return status
+
+
+def _margin_month_key(raw) -> str | None:
+    """'2026-11' · 'Nov-26' · '2026-11-01' → '2026-11'."""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    m = re.match(r"^(\d{4})[-/.](\d{1,2})(?:[-/.]\d{1,2})?", s)
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        return f"{y:04d}-{mo:02d}" if 1 <= mo <= 12 else None
+    m = re.match(r"^([A-Za-z]{3})[a-z]*[-\s/']?(\d{2,4})$", s)
+    if m and m.group(1).lower() in MONTH_ABBR:
+        y = int(m.group(2))
+        if y < 100:
+            y += 2000 if y < 70 else 1900
+        return f"{y:04d}-{MONTH_ABBR[m.group(1).lower()]:02d}"
+    return None
+
+
+def _parse_finra_xlsx(blob: bytes) -> list[dict]:
+    """FINRA 공식 margin-statistics.xlsx (시트 1장) → [{'month': 'YYYY-MM', 'debit': 백만달러}].
+
+    openpyxl 없이 표준 zipfile + ElementTree 로만 읽는다(Actions 의존성 최소화).
+    A열 Year-Month('YYYY-MM'), B열 Debit Balances($ millions).
+    """
+    import io
+    import zipfile
+
+    NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(blob))
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"not an xlsx file: {exc}")
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" in zf.namelist():
+        root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+        for si in root.findall(NS + "si"):
+            shared.append("".join(t.text or "" for t in si.iter(NS + "t")))
+    sheets = sorted(n for n in zf.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+    if not sheets:
+        raise ValueError("xlsx has no worksheet")
+    root = ET.fromstring(zf.read(sheets[0]))
+    seen: dict[str, float] = {}
+    for row in root.iter(NS + "row"):
+        cells: dict[str, str] = {}
+        for c in row.findall(NS + "c"):
+            col_m = re.match(r"([A-Z]+)", c.get("r") or "")
+            col = col_m.group(1) if col_m else "A"
+            t = c.get("t")
+            if t == "inlineStr":
+                val = "".join(x.text or "" for x in c.iter(NS + "t"))
+            else:
+                v = c.find(NS + "v")
+                val = v.text if v is not None else ""
+                if t == "s" and str(val).strip().isdigit():
+                    idx = int(val)
+                    val = shared[idx] if 0 <= idx < len(shared) else ""
+            cells[col] = str(val or "").strip()
+        month = _margin_month_key(cells.get("A"))
+        if not month:
+            continue
+        try:
+            debit = float(str(cells.get("B", "")).replace(",", ""))
+        except ValueError:
+            continue
+        if math.isfinite(debit) and debit > 0:
+            seen[month] = debit
+    if not seen:
+        raise ValueError("no margin rows in xlsx")
+    return [{"month": m, "debit": seen[m]} for m in sorted(seen)]
+
+
+def _parse_margin_csv(text: str) -> list[dict]:
+    """월별 신용잔고 CSV(headers: date, debit_balances, …) → [{'month','debit'}]."""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    if len(lines) < 2:
+        raise ValueError("empty margin CSV")
+    header = [h.strip().lower() for h in next(csv.reader([lines[0]]))]
+    di = next((i for i, h in enumerate(header) if h in ("date", "month", "year-month") or h.startswith("month")), 0)
+    bi = next((i for i, h in enumerate(header) if "debit" in h), None)
+    if bi is None:
+        raise ValueError("debit column not found")
+    seen: dict[str, float] = {}
+    for row in csv.reader(lines[1:]):
+        if len(row) <= max(di, bi):
+            continue
+        month = _margin_month_key(row[di])
+        if not month:
+            continue
+        try:
+            debit = float(str(row[bi]).replace(",", ""))
+        except ValueError:
+            continue
+        if math.isfinite(debit) and debit > 0:
+            seen[month] = debit
+    if not seen:
+        raise ValueError("no margin rows in CSV")
+    return [{"month": m, "debit": seen[m]} for m in sorted(seen)]
+
+
+def _fmt_margin_display(v_millions: float) -> str:
+    if v_millions >= 1e6:
+        return f"${v_millions / 1e6:.2f}T"
+    if v_millions >= 1e3:
+        return f"${v_millions / 1e3:.0f}B"
+    return f"${v_millions:,.0f}M"
+
+
+def _build_margin_debt(rows: list[dict], source: str, source_url: str) -> dict:
+    """월별 차변 잔고 → 전년동기비(YoY %) 시계열 + 최신값 블록."""
+    dedup: dict[str, float] = {}
+    for r in rows or []:
+        m = _margin_month_key(r.get("month") or r.get("d"))
+        try:
+            v = float(r.get("debit") if r.get("debit") is not None else r.get("v"))
+        except (TypeError, ValueError):
+            continue
+        if m and math.isfinite(v) and v > 0:
+            dedup[m] = v
+    months = sorted(dedup)
+    if len(months) < 13:
+        raise ValueError("margin debt rows too short for YoY")
+    monthly: list[dict] = []
+    yoy_series: list[dict] = []
+    for i, m in enumerate(months):
+        y, mo = int(m[:4]), int(m[5:7])
+        yoy = None
+        if i >= 12:
+            pm = months[i - 12]
+            if int(pm[:4]) * 12 + int(pm[5:7]) == y * 12 + mo - 12:
+                prev = dedup[pm]
+                if prev > 0:
+                    yoy = round((dedup[m] / prev - 1.0) * 100.0, 2)
+        d = f"{m}-01"
+        monthly.append({"d": d, "debt": round(dedup[m], 1), "yoy": yoy})
+        if yoy is not None:
+            yoy_series.append({"d": d, "v": yoy})
+    latest = monthly[-1]
+    yoy = latest.get("yoy")
+    return {
+        "id": "margin_debt",
+        "name": "빛투 (FINRA 신용잔고 YoY)",
+        "as_of": latest["d"],
+        "as_of_label": f"{latest['d'][:4]}년 {int(latest['d'][5:7])}월 기준",
+        "value": latest["debt"],
+        "unit": "USD millions",
+        "display": _fmt_margin_display(latest["debt"]),
+        "yoy": yoy,
+        "yoy_display": (f"{'+' if yoy > 0 else ''}{yoy:.1f}%" if yoy is not None else "—"),
+        "monthly": monthly,
+        "yoy_series": yoy_series,
+        "source": source,
+        "source_url": source_url,
+        "fetchedAt": iso_utc(now_utc()),
+        "stale": False,
+    }
+
+
+def fetch_margin_debt(session: requests.Session | None = None) -> dict:
+    """FINRA 월별 신용잔고를 공식 Excel → 공개 CSV 순으로 시도한다."""
+    s = session or default_session()
+    errors: list[str] = []
+    try:
+        r = s.get(FINRA_MARGIN_XLSX_URL, timeout=TIMEOUT)
+        r.raise_for_status()
+        content = getattr(r, "content", b"") or b""
+        if not content.startswith(b"PK"):
+            raise ValueError("response is not xlsx (bot block page)")
+        rows = _parse_finra_xlsx(content)
+        md = _build_margin_debt(rows, "FINRA Margin Statistics (공식 Excel · 월별 차변 잔고, $ millions)", FINRA_MARGIN_PAGE_URL)
+        md["source_key"] = "finra_xlsx"
+        return md
+    except Exception as exc:
+        errors.append(f"finra xlsx: {exc}")
+    try:
+        r = s.get(MARGIN_DEBT_CSV_URL, timeout=TIMEOUT)
+        r.raise_for_status()
+        rows = _parse_margin_csv(getattr(r, "text", "") or "")
+        md = _build_margin_debt(rows, "FINRA Margin Statistics 월별 원자료 (공개 CSV 폴백 · thetrading.tools)", MARGIN_DEBT_CSV_URL)
+        md["source_key"] = "public_csv"
+        return md
+    except Exception as exc:
+        errors.append(f"public csv: {exc}")
+    raise ValueError("margin debt sources failed: " + "; ".join(errors)[:240])
+
+
+def update_margin_debt(data: dict, session: requests.Session | None = None,
+                       status: dict | None = None) -> dict:
+    """FINRA 신용잔고를 갱신해 data['margin_debt'] 와 series['margin_debt'](YoY) 에 저장한다.
+
+    모든 소스가 실패하면 직전 저장값을 유지하고 stale=True 로 표시한다.
+    """
+    session = session or default_session()
+    status = status if status is not None else {}
+    prev = data.get("margin_debt") if isinstance(data.get("margin_debt"), dict) else None
+    try:
+        md = fetch_margin_debt(session=session)
+        data["margin_debt"] = md
+        data.setdefault("series", {})["margin_debt"] = list(md.get("yoy_series") or [])
+        status["finra:margin_debt"] = f"ok ({md.get('source_key')})"
+    except Exception as exc:
+        if prev:
+            prev["stale"] = True
+            data["margin_debt"] = prev
+            ys = prev.get("yoy_series") or []
+            if ys:
+                data.setdefault("series", {})["margin_debt"] = ys
+        status["finra:margin_debt"] = f"fallback: {str(exc)[:120]}"
     return status
 
 
@@ -2906,6 +3211,7 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
     status: dict = {}
     update_indicators(data, session=session, status=status, sleep=sleep)
     update_macro(data, session=session, status=status, sleep=sleep)
+    update_margin_debt(data, session=session, status=status)
     if not skip_leaders:
         update_leaders(data, session=session, status=status, sleep=sleep)
         update_fundamentals(data, session=session, status=status, sleep=sleep)

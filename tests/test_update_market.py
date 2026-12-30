@@ -1689,3 +1689,279 @@ def test_readme_documents_sixth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("6차 업그레이드", "재무분석", "리서치", "산업·기업 리포트", "13F", "실적 캘린더", "매도·비중축소 경보"):
         assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 7차 업그레이드: 🦊 펄스 폭스 마스코트 · 시즌 코스튬 · 빛투(Margin Debt) · 손익 흐름 인포그래픽
+# ---------------------------------------------------------------------------
+def _make_mini_xlsx(rows):
+    """테스트용 최소 xlsx (sheet1.xml + inlineStr). rows: [(YYYY-MM, debit)]"""
+    import io
+    import zipfile
+
+    sheet_rows = ['<row r="1"><c r="A1" t="inlineStr"><is><t>Year-Month</t></is></c>'
+                  '<c r="B1" t="inlineStr"><is><t>Debit Balances in Customers\' Securities Margin Accounts</t></is></c></row>']
+    for i, (m, d) in enumerate(rows, start=2):
+        sheet_rows.append(f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>{m}</t></is></c><c r="B{i}"><v>{d}</v></c></row>')
+    sheet = ('<?xml version="1.0" encoding="UTF-8"?>'
+             '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+             + "".join(sheet_rows) + "</sheetData></worksheet>")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+    return buf.getvalue()
+
+
+def _margin_rows(n=25, start_year=2024, base=100000.0):
+    rows = []
+    for i in range(n):
+        y = start_year + (i // 12)
+        mo = i % 12 + 1
+        rows.append({"month": f"{y:04d}-{mo:02d}", "debit": base + i * 1000.0 + (i % 3) * 100.0})
+    return rows
+
+
+def test_margin_month_key_formats():
+    assert um._margin_month_key("2026-11") == "2026-11"
+    assert um._margin_month_key("2026-11-01") == "2026-11"
+    assert um._margin_month_key("Nov-26") == "2026-11"
+    assert um._margin_month_key("Jan-99") == "1999-01"
+    assert um._margin_month_key("Year-Month") is None
+    assert um._margin_month_key("") is None
+
+
+def test_parse_margin_csv_and_finra_xlsx():
+    csv_text = "date,debit_balances,debit_yoy,spy_yoy\n2026-09-01,1480054,,1\n2026-10-01,1448360,,2\n"
+    rows = um._parse_margin_csv(csv_text)
+    assert rows == [{"month": "2026-09", "debit": 1480054.0}, {"month": "2026-10", "debit": 1448360.0}]
+    xlsx = _make_mini_xlsx([("2026-10", 1448360), ("2026-11", 1360714)])
+    rows2 = um._parse_finra_xlsx(xlsx)
+    assert [r["month"] for r in rows2] == ["2026-10", "2026-11"]
+    assert rows2[-1]["debit"] == 1360714.0
+    with pytest.raises(ValueError):
+        um._parse_finra_xlsx(b"<html>blocked</html>")
+    with pytest.raises(ValueError):
+        um._parse_margin_csv("")
+
+
+def test_build_margin_debt_computes_yoy_and_latest_display():
+    rows = _margin_rows(25)
+    md = um._build_margin_debt(rows, "테스트", "https://example.test")
+    assert md["id"] == "margin_debt" and md["name"].startswith("빛투")
+    assert md["monthly"][0]["yoy"] is None
+    exp = round((rows[12]["debit"] / rows[0]["debit"] - 1) * 100, 2)
+    assert md["monthly"][12]["yoy"] == pytest.approx(exp, abs=0.01)
+    assert md["as_of"] == "2026-01-01"  # 2024-01 + 24개월 = 2026-01
+    assert md["display"].startswith("$") and md["display"][-1] in ("B", "T")
+    assert md["yoy"] == md["monthly"][-1]["yoy"]
+    assert len(md["yoy_series"]) == len(md["monthly"]) - 12
+    assert md["yoy_series"][-1]["v"] == md["yoy"] and md["yoy_display"].endswith("%")
+    # 13개월 미만이면 YoY 를 만들 수 없어 거부한다 (가짜 수치 금지)
+    with pytest.raises(ValueError):
+        um._build_margin_debt(rows[:12], "테스트", "u")
+
+
+def test_fetch_margin_debt_falls_back_to_csv_when_finra_blocked():
+    xlsx = _make_mini_xlsx([(r["month"], r["debit"]) for r in _margin_rows(15)])
+    csv_buf = "date,debit_balances\n" + "\n".join(f"{r['month']}-01,{r['debit']}" for r in _margin_rows(25))
+    calls = []
+
+    class Sess:
+        def get(self, url, timeout=None):
+            calls.append(url)
+            if "finra.org" in url:
+                return _FakeResp(content=b"<html>Just a moment...</html>", status=403)
+            return _FakeResp(content=csv_buf.encode("utf-8"), status=200)
+
+    md = um.fetch_margin_debt(session=Sess())
+    assert md["source_key"] == "public_csv"
+    assert "FINRA" in md["source"]
+    assert len(calls) == 2 and "finra.org" in calls[0] and "thetrading.tools" in calls[1]
+
+    class XlsxSess:
+        def get(self, url, timeout=None):
+            if "finra.org" in url:
+                return _FakeResp(content=xlsx, status=200)
+            raise AssertionError("xlsx 성공 시 CSV 를 부르면 안 된다")
+
+    md2 = um.fetch_margin_debt(session=XlsxSess())
+    assert md2["source_key"] == "finra_xlsx" and md2["as_of"].startswith("2025-")
+
+    class DownSess:
+        def get(self, url, timeout=None):
+            raise RuntimeError("network down")
+
+    with pytest.raises(ValueError):
+        um.fetch_margin_debt(session=DownSess())
+
+
+def test_update_margin_debt_stores_series_and_keeps_previous_on_failure(monkeypatch):
+    data = {}
+    status = {}
+    monkeypatch.setattr(um, "fetch_margin_debt",
+                        lambda session=None: um._build_margin_debt(_margin_rows(25), "FINRA test", "u"))
+    um.update_margin_debt(data, session=object(), status=status)
+    assert status["finra:margin_debt"].startswith("ok")
+    assert data["margin_debt"]["stale"] is False
+    assert len(data["series"]["margin_debt"]) == len(data["margin_debt"]["yoy_series"]) == 13
+
+    prev = copy.deepcopy(data["margin_debt"])
+    monkeypatch.setattr(um, "fetch_margin_debt", lambda session=None: (_ for _ in ()).throw(RuntimeError("blocked")))
+    um.update_margin_debt(data, session=object(), status=status)
+    assert status["finra:margin_debt"].startswith("fallback")
+    assert data["margin_debt"]["stale"] is True
+    assert data["margin_debt"]["as_of"] == prev["as_of"]
+    assert data["series"]["margin_debt"][-1]["v"] == prev["yoy_series"][-1]["v"]
+
+
+def test_build_fin_breakdown_from_cost_lines():
+    ts = _ts_dict()
+    ts["annualCostOfRevenue"] = [{"date": "2025-12-31", "value": 900.0, "currency": "USD"}]
+    ts["annualGrossProfit"] = [{"date": "2025-12-31", "value": 600.0, "currency": "USD"}]
+    ts["annualResearchAndDevelopment"] = [{"date": "2025-12-31", "value": 120.0, "currency": "USD"}]
+    ts["annualSellingGeneralAndAdministration"] = [{"date": "2025-12-31", "value": 180.0, "currency": "USD"}]
+    annual = um._merge_fin_periods(ts, "annual")
+    last = annual[-1]
+    assert last["costOfRevenue"] == 900.0 and last["grossProfit"] == 600.0
+    assert last["researchAndDevelopment"] == 120.0 and last["sellingGeneralAndAdministration"] == 180.0
+    assert last["grossMargin"] == pytest.approx(40.0)
+    bd = um._build_fin_breakdown(annual, [])
+    assert bd["basis"] == "annual" and bd["asOf"] == "2025-12-31"
+    assert bd["revenue"] == 1500.0 and bd["costOfRevenue"] == 900.0 and bd["grossProfit"] == 600.0
+    assert bd["operatingExpenses"] == 300.0 and bd["operatingExpensesBasis"] == "연구개발비 + 판관비"
+    assert bd["operatingIncome"] == 300.0
+    assert bd["costRatio"] == pytest.approx(60.0) and bd["grossMargin"] == pytest.approx(40.0)
+    assert bd["rndRatio"] == pytest.approx(8.0) and bd["sgaRatio"] == pytest.approx(12.0)
+    assert bd["opexRatio"] == pytest.approx(20.0) and bd["operatingMargin"] == pytest.approx(20.0)
+    assert bd["operatingExpensesImplied"] == 300.0
+
+
+def test_build_fin_breakdown_handles_missing_detail_lines():
+    # 매출원가·R&D 등 상세 항목이 없으면 None (금융주 등 — 프론트가 안내 문구 처리)
+    annual = um._merge_fin_periods(_ts_dict(), "annual")
+    assert um._build_fin_breakdown(annual, []) is None
+    # 판관비만 있는 경우: breakdown 은 만들되 grossProfit/operatingIncome 은 None 그대로 둔다
+    ts2 = _ts_dict()
+    ts2.pop("annualOperatingIncome")
+    ts2.pop("quarterlyOperatingIncome")
+    ts2["annualSellingGeneralAndAdministration"] = [{"date": "2025-12-31", "value": 200.0, "currency": "USD"}]
+    bd2 = um._build_fin_breakdown(um._merge_fin_periods(ts2, "annual"), [])
+    assert bd2 is not None and bd2["grossProfit"] is None and bd2["operatingIncome"] is None
+    assert bd2["sellingGeneralAndAdministration"] == 200.0 and bd2["operatingExpensesBasis"] == "판매관리비"
+    # 연간에 상세 항목이 없으면 최신 분기로 대체한다
+    ts3 = _ts_dict()
+    ts3["quarterlyCostOfRevenue"] = [{"date": "2025-12-31", "value": 250.0, "currency": "USD"}]
+    ts3["quarterlyGrossProfit"] = [{"date": "2025-12-31", "value": 150.0, "currency": "USD"}]
+    bd3 = um._build_fin_breakdown(um._merge_fin_periods(ts3, "annual"), um._merge_fin_periods(ts3, "quarterly"))
+    assert bd3["basis"] == "quarterly" and bd3["costOfRevenue"] == 250.0
+
+
+def test_fetch_financials_includes_breakdown(monkeypatch):
+    ts = _ts_dict()
+    ts["annualCostOfRevenue"] = [{"date": "2025-12-31", "value": 900.0, "currency": "USD"}]
+    ts["annualGrossProfit"] = [{"date": "2025-12-31", "value": 600.0, "currency": "USD"}]
+    ts["annualResearchAndDevelopment"] = [{"date": "2025-12-31", "value": 120.0, "currency": "USD"}]
+    ts["annualSellingGeneralAndAdministration"] = [{"date": "2025-12-31", "value": 180.0, "currency": "USD"}]
+    monkeypatch.setattr(um, "fetch_fundamentals_timeseries", lambda sym, session=None: ts)
+    monkeypatch.setattr(um, "fetch_quote_summary", lambda sym, session=None: _qs_dict())
+    f = um.fetch_financials("TEST", session=object())
+    assert f["breakdown"]["revenue"] == 1500.0
+    assert f["breakdown"]["costOfRevenue"] == 900.0
+    assert f["breakdown"]["operatingIncome"] == 300.0
+    assert f["annual"][-1]["costOfRevenue"] == 900.0 and f["annual"][-1]["grossMargin"] == pytest.approx(40.0)
+    # FIN_TS_TYPES 에 7차 상세 항목이 포함된다
+    for t in ("annualCostOfRevenue", "quarterlyCostOfRevenue", "annualGrossProfit", "quarterlyGrossProfit",
+              "annualResearchAndDevelopment", "quarterlyResearchAndDevelopment",
+              "annualSellingGeneralAndAdministration", "quarterlySellingGeneralAndAdministration"):
+        assert t in um.FIN_TS_TYPES
+
+
+def test_repository_data_has_seventh_upgrade_margin_debt_and_breakdown():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    # MOVE: Yahoo ^MOVE 3년 일간 시계열 + 지표 카드 (macro.move / series.move 에 해당하는 기존 구조)
+    assert "move" in [i["id"] for i in data["indicators"]]
+    assert len(data["series"]["move"]) >= 250
+    ind = [i for i in data["indicators"] if i["id"] == "move"][0]
+    assert ind["value"] > 0 and ind["display"] and set(ind["changes"]) == {"d1", "w1", "m1"}
+
+    # FINRA 신용잔고(빛투) — data["margin_debt"] + series["margin_debt"](YoY)
+    md = data["margin_debt"]
+    assert md["id"] == "margin_debt" and md["name"].startswith("빛투")
+    assert md["as_of"] == md["monthly"][-1]["d"] and md["as_of"].startswith("2026-")
+    assert len(md["monthly"]) >= 300 and len(md["yoy_series"]) >= 300
+    assert "FINRA" in md["source"] and md["source_url"].startswith("http")
+    assert md["value"] > 1_000_000 and md["display"].startswith("$") and md["display"].endswith("T")
+    assert isinstance(md["yoy"], (int, float)) and -100 < md["yoy"] < 200 and md["yoy_display"].endswith("%")
+    assert [p["v"] for p in data["series"]["margin_debt"]] == [p["v"] for p in md["yoy_series"]]
+    monthly = md["monthly"]
+    exp = round((monthly[-1]["debt"] / monthly[-13]["debt"] - 1) * 100, 2)
+    assert md["yoy"] == pytest.approx(exp, abs=0.01)
+    assert md["stale"] is False
+
+    # 손익 구조 상세(breakdown): 매출원가·매출총이익·연구개발비·판관비
+    stocks = data["leaders"]["mega"] + [k for k in data["leaders"]["kr"] if k.get("kind") == "stock"]
+    with_bd = [s for s in stocks if isinstance(s.get("financials"), dict) and s["financials"].get("breakdown")]
+    assert len(with_bd) >= 35
+    complete = [s for s in with_bd if s["financials"]["breakdown"].get("grossProfit") is not None
+                and s["financials"]["breakdown"].get("operatingIncome") is not None]
+    assert len(complete) >= 30
+    nvda = [s for s in stocks if s["symbol"] == "NVDA"][0]
+    bd = nvda["financials"]["breakdown"]
+    assert bd["basis"] == "annual" and bd["revenue"] == 215938000000
+    assert bd["costOfRevenue"] == 62475000000 and bd["grossProfit"] == 153463000000
+    assert bd["researchAndDevelopment"] == 18497000000 and bd["sellingGeneralAndAdministration"] == 4579000000
+    assert bd["operatingExpenses"] == bd["researchAndDevelopment"] + bd["sellingGeneralAndAdministration"]
+    assert bd["operatingIncome"] == 130387000000
+    assert bd["grossMargin"] == pytest.approx(bd["grossProfit"] / bd["revenue"] * 100, abs=0.02)
+    assert bd["costRatio"] == pytest.approx(bd["costOfRevenue"] / bd["revenue"] * 100, abs=0.02)
+    assert bd["rndRatio"] == pytest.approx(bd["researchAndDevelopment"] / bd["revenue"] * 100, abs=0.02)
+    assert bd["sgaRatio"] == pytest.approx(bd["sellingGeneralAndAdministration"] / bd["revenue"] * 100, abs=0.02)
+    last_annual = nvda["financials"]["annual"][-1]
+    assert last_annual["costOfRevenue"] == 62475000000 and last_annual["grossProfit"] == 153463000000
+    assert "grossMargin" in last_annual
+    # 금융주는 매출원가·매출총이익·영업이익이 null -> 프론트엔드가 안내 문구로 안전 처리
+    jpm = [s for s in stocks if s["symbol"] == "JPM"][0]
+    jbd = jpm["financials"]["breakdown"]
+    assert jbd["grossProfit"] is None and jbd["operatingIncome"] is None
+    assert DATA_PATH.stat().st_size <= int(3 * 1024 * 1024)
+
+
+def test_frontend_contains_seventh_upgrade_fox_and_profit_flow_hooks():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # A. 🦊 펄스 폭스 SVG 시스템 — 4가지 표정 · 5가지 시즌 · 월별 자동 매핑 · 시즌 미리보기
+    for token in ("foxSvg", "foxInner", "findFoxMarkers", "resolvedFoxSeason", "monthSeason", "FOX_SEASON_MONTHS",
+                  "FOX_MOOD_NAME", "FOX_SEASON_LABEL", "FOX_SEASON_NAME",
+                  "\"normal\"", "\"dizzy\"", "\"happy\"", "\"cool\"",
+                  "\"santa\"", "\"newyear\"", "\"spring\"", "\"summer\"", "\"autumn\"",
+                  "시즌 미리보기", "fox-season", "brand-fox", "fox-welcome"):
+        assert token in app, token
+    assert 'const FOX_SEASON_MONTHS = ["autumn", "newyear", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn", "autumn", "santa"]' in app
+    assert 'opacity="0.075"' in app  # 차트 워터마크 opacity 0.06~0.09 범위
+
+    # B. 차트 기준선 · 고점/저점 펄스 폭스 마커 · 최근 포인트 강조 · 워터마크
+    for token in ("refLines", "+20 주의", "+30 공포", "+80 주의", "+110 경계",
+                  "MOVE (채권 변동성)", "빛투 (Margin Debt YoY)", "margin_debt", "marginDebtCardHtml",
+                  "chart-fox-wm", "chart-fox-marker", "chart-refline", "chart-last-halo", "highlightLast"):
+        assert token in app, token
+
+    # C. 종목 상세 — \"💰 얼마 벌고 어디에 썼나?\" 손익 흐름 카드
+    for token in ("얼마 벌고 어디에 썼나?", "detailProfitFlowHtml", "pl-flow-card", "매출원가", "매출총이익",
+                  "연구개발비", "판관비", "영업비용", "매출총이익률", "영업이익률", "영업이익",
+                  "손익 흐름을 그릴 수 없어요", "pl-comp-bar", "pl-foot"):
+        assert token in app, token
+
+    assert "brand-fox" in html and "펄스 폭스" in html
+    for token in (".brand-mark.fox", ".fox-season-bar", ".fox-season-btn", ".fox-welcome", ".fox-mood-row",
+                  ".chart-fox-wm", ".chart-fox-marker", ".pl-card", ".pl-stage", ".pl-rev", ".pl-cost",
+                  ".pl-gross", ".pl-opex", ".pl-op", ".pl-comp-bar", ".pl-foot", ".pl-empty"):
+        assert token in css, token
+
+
+def test_readme_documents_seventh_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("7차 업그레이드", "펄스 폭스", "Pulse Fox", "빛투", "Margin Debt", "얼마 벌고 어디에 썼나",
+                  "시즌 미리보기", "매출원가", "연구개발비", "판관비", "워터마크"):
+        assert token in readme, token
