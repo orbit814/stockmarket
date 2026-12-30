@@ -247,6 +247,49 @@ KR_ETFS = [
 ]
 KR_ASSET_COUNT = len(KR_STOCKS) + len(KR_ETFS)
 
+# ---------------------------------------------------------------------------
+# 거시·원자재 보조 시세 (금·구리·비트코인) — 4차 업그레이드
+#   기존 핵심 지표 16개(indicators)와 별도로 data["macro"] 에 저장한다.
+# ---------------------------------------------------------------------------
+MACRO_EXTRA_CONFIG = [
+    {
+        "id": "gold", "name": "금 (Gold)", "symbol": "GC=F", "decimals": 1,
+        "prefix": "$", "suffix": "", "style": "abs",
+        "meaning": "안전자산 대표 — 달러·금리와 반대로 움직이는 경우가 많아요",
+        "source": "Yahoo Finance (GC=F, COMEX 금 선물)",
+    },
+    {
+        "id": "copper", "name": "구리 (Copper)", "symbol": "HG=F", "decimals": 2,
+        "prefix": "$", "suffix": "", "style": "abs",
+        "meaning": "경기 민감 원자재 — 제조업·인프라 수요의 바로미터",
+        "source": "Yahoo Finance (HG=F, COMEX 구리 선물)",
+    },
+    {
+        "id": "btc", "name": "비트코인 (BTC)", "symbol": "BTC-USD", "decimals": 0,
+        "prefix": "$", "suffix": "", "style": "abs",
+        "meaning": "위험 선호·유동성 온도계 — 주식과 함께 움직일 때가 많아요",
+        "source": "Yahoo Finance (BTC-USD)",
+    },
+]
+
+# 미국 11개 섹터 ETF 와 추적 종목 매핑(히트맵 드릴다운용)
+US_SECTOR_TILES = [
+    {"symbol": "XLK", "label": "기술", "sector": "기술", "related": ["SMH", "SOXX", "IGV", "SKYY", "NCLD"]},
+    {"symbol": "XLC", "label": "커뮤니케이션", "sector": "커뮤니케이션", "related": []},
+    {"symbol": "XLY", "label": "경기소비재", "sector": "경기소비재", "related": []},
+    {"symbol": "XLF", "label": "금융", "sector": "금융", "related": []},
+    {"symbol": "XLV", "label": "헬스케어", "sector": "헬스케어", "related": ["XBI"]},
+    {"symbol": "XLE", "label": "에너지", "sector": "에너지", "related": ["OIH", "USO"]},
+    {"symbol": "XLI", "label": "산업재", "sector": "산업재", "related": ["SHLD", "NASA", "GRID"]},
+    {"symbol": "XLP", "label": "필수소비재", "sector": "필수소비재", "related": []},
+    {"symbol": "XLB", "label": "소재", "sector": "소재", "related": ["XME", "SLV", "GLD"]},
+    {"symbol": "XLU", "label": "유틸리티", "sector": "유틸리티", "related": ["URA", "GRID"]},
+    {"symbol": "XLRE", "label": "부동산", "sector": "부동산", "related": []},
+]
+SEMI_SYMBOLS = ["NVDA", "AVGO", "TSM", "AMD", "MU"]
+BIG_TECH_SYMBOLS = ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "ORCL", "CRM", "NFLX", "PLTR"]
+SEMI_ETFS = ["SMH", "SOXX"]
+
 
 def kr_asset_templates() -> list[dict]:
     """국내 추적 종목의 정적 메타 템플릿(동적 값은 갱신 시 채운다)."""
@@ -1718,8 +1761,53 @@ def build_history(series: list[dict], weeks: int = HISTORY_WEEKS,
     return hist
 
 
+def _rsi_wilder(closes: list[float], period: int = 14) -> float | None:
+    """일간 종가로 Wilder RSI(14)를 계산한다. 값이 모자라면 None."""
+    if len(closes) < period + 1:
+        return None
+    gains: list[float] = []
+    losses: list[float] = []
+    for i in range(1, len(closes)):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(diff, 0.0))
+        losses.append(max(-diff, 0.0))
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for i in range(period, len(gains)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain > 0 else 50.0
+    rs = avg_gain / avg_loss
+    return round(100.0 - 100.0 / (1.0 + rs), 2)
+
+
+def _ma_deviation(closes: list[float], window: int) -> float | None:
+    """최신 종가의 이동평균 대비 이격도(%)."""
+    if len(closes) < window:
+        return None
+    ma = sum(closes[-window:]) / window
+    if not ma:
+        return None
+    return round((closes[-1] / ma - 1.0) * 100.0, 2)
+
+
+def _annualized_volatility(closes: list[float], window: int = 252) -> float | None:
+    """최근 1년(거래일 252개) 일간 수익률의 연환산 변동성(%)."""
+    seg = closes[-(window + 1):] if len(closes) > window else closes
+    rets = []
+    for i in range(1, len(seg)):
+        if seg[i - 1] > 0:
+            rets.append(seg[i] / seg[i - 1] - 1.0)
+    if len(rets) < 20:
+        return None
+    mean = sum(rets) / len(rets)
+    var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1)
+    return round(math.sqrt(var * 252.0) * 100.0, 1)
+
+
 def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
-    """Yahoo 차트 결과에서 가격·기간 수익률·YTD·고점 대비를 계산한다."""
+    """Yahoo 차트 결과에서 가격·기간 수익률·YTD·고점 대비·기술적 지표를 계산한다."""
     series = res["series"]
     closes = [float(p["v"]) for p in series]
     dates = [p["d"] for p in series]
@@ -1731,7 +1819,8 @@ def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
             return round((last / base - 1.0) * 100.0, 4) if base else None
         return None
 
-    ret = {"d1": ret_n(1), "w1": ret_n(5), "m1": ret_n(21), "m3": ret_n(63), "y1": ret_n(252)}
+    ret = {"d1": ret_n(1), "w1": ret_n(5), "m1": ret_n(21), "m3": ret_n(63),
+           "m6": ret_n(126), "y1": ret_n(252)}
     year = int(dates[-1][:4])
     prev_year_end = None
     for d, c in zip(dates, closes):
@@ -1748,8 +1837,10 @@ def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
     window = closes[-252:] if len(closes) >= 252 else closes
     wdates = dates[-len(window):]
     hi = max(window)
+    lo = min(window)
     peak_idx = window.index(hi)
     drawdown = round((last / hi - 1.0) * 100.0, 4) if hi else None
+    pos52 = round((last - lo) / (hi - lo) * 100.0, 1) if hi > lo else 100.0
     out = dict(prev or {})
     out.update({
         "asOf": res["as_of"],
@@ -1760,12 +1851,242 @@ def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
         "drawdown": drawdown,
         "peakDate": wdates[peak_idx],
         "stale": False,
+        # --- 4차 업그레이드: 스크리너·비교용 기술적 지표 ---
+        "rsi14": _rsi_wilder(closes, 14),
+        "maDev": {"ma20": _ma_deviation(closes, 20), "ma60": _ma_deviation(closes, 60),
+                  "ma120": _ma_deviation(closes, 120)},
+        "high52": round(hi, 4),
+        "low52": round(lo, 4),
+        "pos52": pos52,
+        "vol1y": _annualized_volatility(closes, 252),
     })
     if res.get("currency"):
         out["currency"] = res["currency"]
     elif not out.get("currency"):
         out["currency"] = "KRW" if str(symbol).endswith((".KS", ".KQ")) else "USD"
     return out
+
+
+def build_daily_closes(series_by_symbol: dict[str, list[dict]], market_of: dict[str, str],
+                       all_symbols: list[str] | None = None, prev: dict | None = None,
+                       days: int = 504) -> dict:
+    """종목별 일간 종가를 시장(US/KR)별 공통 거래일 축에 맞춰 정렬해 저장한다.
+
+    반환: {"dates": {"US": [...], "KR": [...]}, "closes": {symbol: [종가 또는 None, ...]}}
+    비교·포트폴리오 백테스트 차트에서 같은 날짜끼리 정확히 맞추기 위한 압축 저장 형식.
+    이번 갱신에 실패한 종목은 직전 daily 저장값에서 날짜를 맞춰 재배치한다.
+    """
+    out = {"dates": {"US": [], "KR": []}, "closes": {}}
+    all_symbols = list(all_symbols or series_by_symbol.keys())
+    prev_dates = (prev or {}).get("dates") or {}
+    prev_closes = (prev or {}).get("closes") or {}
+    for market in ("US", "KR"):
+        syms = [s for s in all_symbols if market_of.get(s, "US") == market]
+        fresh = [s for s in syms if s in series_by_symbol]
+        if not fresh and not syms:
+            continue
+        all_dates = sorted({p["d"] for s in fresh for p in series_by_symbol[s] if p.get("d")}
+                           | set(prev_dates.get(market) or []))
+        dates = all_dates[-days:]
+        if not dates:
+            continue
+        out["dates"][market] = dates
+        idx = {d: i for i, d in enumerate(dates)}
+        for s in syms:
+            if s in series_by_symbol:
+                arr: list[float | None] = [None] * len(dates)
+                for p in series_by_symbol[s]:
+                    j = idx.get(p.get("d"))
+                    if j is not None:
+                        arr[j] = round(float(p["v"]), 4)
+            else:
+                old = {d: c for d, c in zip(prev_dates.get(market) or [], prev_closes.get(s) or [])}
+                arr = [old.get(d) for d in dates] if old else [None] * len(dates)
+            out["closes"][s] = arr
+    return out
+
+
+def _pct_avg(values: list[float | None]) -> float | None:
+    vals = [float(v) for v in values if isinstance(v, (int, float)) and math.isfinite(v)]
+    if not vals:
+        return None
+    return round(sum(vals) / len(vals), 2)
+
+
+def build_heatmap(data: dict) -> dict:
+    """리더스 데이터에서 히트맵 타일(미국 11개 섹터 · 반도체/빅테크 · 한국 대표 업종)을 만든다."""
+    leaders = data.get("leaders") or {}
+    etfs = {e.get("symbol"): e for e in leaders.get("etfs") or [] if isinstance(e, dict)}
+    mega = {m.get("symbol"): m for m in leaders.get("mega") or [] if isinstance(m, dict)}
+    kr = {k.get("symbol"): k for k in leaders.get("kr") or [] if isinstance(k, dict)}
+    ret_keys = ("d1", "w1", "m1", "m3", "m6", "y1")
+
+    def _ret_of(item: dict | None) -> dict:
+        r = (item or {}).get("ret") or {}
+        return {k: r.get(k) for k in ret_keys}
+
+    def _avg_ret(items: list[dict]) -> dict:
+        return {k: _pct_avg([(it.get("ret") or {}).get(k) for it in items]) for k in ret_keys}
+
+    # 1) 미국 11개 섹터 ETF
+    us_tiles = []
+    for cfg in US_SECTOR_TILES:
+        etf = etfs.get(cfg["symbol"])
+        members = [m for m in leaders.get("mega") or [] if m.get("sector") == cfg["sector"]]
+        us_tiles.append({
+            "key": cfg["symbol"], "label": cfg["label"], "sub": cfg["symbol"],
+            "kind": "sector", "symbol": cfg["symbol"], "market": "US",
+            "ret": _ret_of(etf),
+            "members": [m["symbol"] for m in members],
+            "related": [s for s in cfg.get("related", []) if s in etfs],
+            "count": len(members),
+        })
+
+    # 2) 반도체·빅테크 (ETF 2개 + 대표주)
+    semis_members = [s for s in SEMI_SYMBOLS if s in mega]
+    st_tiles = []
+    for sym in SEMI_ETFS:
+        etf = etfs.get(sym)
+        if not etf:
+            continue
+        st_tiles.append({
+            "key": sym, "label": etf.get("theme") or sym, "sub": sym, "kind": "sector",
+            "symbol": sym, "market": "US", "ret": _ret_of(etf),
+            "members": semis_members, "related": [], "count": len(semis_members),
+        })
+    for sym in SEMI_SYMBOLS + BIG_TECH_SYMBOLS:
+        m = mega.get(sym)
+        if not m:
+            continue
+        st_tiles.append({
+            "key": sym, "label": m.get("name") or sym, "sub": sym, "kind": "stock",
+            "symbol": sym, "market": "US", "ret": _ret_of(m),
+            "members": [], "related": [], "count": 0,
+            "tag": "반도체" if sym in SEMI_SYMBOLS else "빅테크",
+        })
+
+    # 3) 한국 대표 업종(추적 국내주식 섹터 평균) + 국내 ETF
+    kr_items = leaders.get("kr") or []
+    kr_stocks = [k for k in kr_items if k.get("kind") != "etf"]
+    kr_etfs = [k for k in kr_items if k.get("kind") == "etf"]
+    sectors: list[str] = []
+    for k in kr_stocks:
+        sec = k.get("sector") or "기타"
+        if sec not in sectors:
+            sectors.append(sec)
+    kr_tiles = []
+    for sec in sectors:
+        members = [k for k in kr_stocks if (k.get("sector") or "기타") == sec]
+        kr_tiles.append({
+            "key": "kr-" + sec, "label": sec, "sub": f"{len(members)}종목", "kind": "sector",
+            "symbol": None, "market": "KR", "ret": _avg_ret(members),
+            "members": [k["symbol"] for k in members], "related": [], "count": len(members),
+        })
+    for k in kr_etfs:
+        kr_tiles.append({
+            "key": k["symbol"], "label": k.get("name") or k.get("theme") or k["symbol"],
+            "sub": k["symbol"].replace(".KS", ""), "kind": "etf", "symbol": k["symbol"],
+            "market": "KR", "ret": _ret_of(k), "members": [], "related": [], "count": 0,
+        })
+
+    return {
+        "asOf": leaders.get("asOf"),
+        "groups": [
+            {"key": "us_sectors", "title": "미국 11개 섹터",
+             "subtitle": "SPDR 섹터 ETF 기준 · 타일을 누르면 섹터 대표 종목으로 드릴다운", "tiles": us_tiles},
+            {"key": "semis_tech", "title": "반도체 · 빅테크",
+             "subtitle": "추적 중인 반도체 ETF·대표주와 빅테크 시총 상위주", "tiles": st_tiles},
+            {"key": "kr", "title": "한국 대표 업종",
+             "subtitle": "국내 대표주 업종 평균 등락률 + 국내 ETF (원화 기준)", "tiles": kr_tiles},
+        ],
+    }
+
+
+def fetch_pe_ratio(symbol: str, session: requests.Session | None = None) -> dict:
+    """Yahoo fundamentals-timeseries 의 분기 PER(quarterlyPeRatio) 최신값."""
+    s = session or default_session()
+    url = ("https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/"
+           + requests.utils.quote(symbol, safe=""))
+    now = now_utc()
+    r = s.get(url, params={
+        "symbol": symbol, "type": "quarterlyPeRatio",
+        "period1": int((now - timedelta(days=760)).timestamp()),
+        "period2": int((now + timedelta(days=30)).timestamp()),
+    }, timeout=TIMEOUT)
+    r.raise_for_status()
+    res = (((r.json().get("timeseries") or {}).get("result")) or [None])[0]
+    if not res:
+        raise ValueError(f"fundamentals empty for {symbol}")
+    vals = [v for v in (res.get("quarterlyPeRatio") or [])
+            if isinstance(v, dict) and (v.get("reportedValue") or {}).get("raw") is not None]
+    if not vals:
+        raise ValueError(f"no quarterlyPeRatio for {symbol}")
+    last = vals[-1]
+    return {"peRatio": round(float(last["reportedValue"]["raw"]), 2), "peAsOf": last.get("asOfDate")}
+
+
+def update_fundamentals(data: dict, session: requests.Session | None = None,
+                        status: dict | None = None, sleep: float = 0.0) -> dict:
+    """추적 종목(미국 대형주 + 국내 주식)의 분기 PER 을 갱신한다. 실패 시 직전 값 유지."""
+    session = session or default_session()
+    status = status if status is not None else {}
+    leaders = data.get("leaders") or {}
+    targets = list(leaders.get("mega") or []) + [k for k in leaders.get("kr") or [] if k.get("kind") == "stock"]
+    ok = fail = 0
+    for item in targets:
+        try:
+            pe = fetch_pe_ratio(item["symbol"], session=session)
+            item["peRatio"] = pe["peRatio"]
+            item["peAsOf"] = pe.get("peAsOf")
+            ok += 1
+        except Exception:
+            item.setdefault("peRatio", None)
+            fail += 1
+        if sleep:
+            time.sleep(sleep)
+    status["yahoo:fundamentals"] = f"ok ({ok} ok, {fail} fallback)"
+    return status
+
+
+def update_macro(data: dict, session: requests.Session | None = None,
+                 status: dict | None = None, sleep: float = 0.0) -> dict:
+    """금·구리·비트코인 시세와 3년 일간 시계열(data["series"][id])을 갱신한다."""
+    session = session or default_session()
+    status = status if status is not None else {}
+    prev = {m.get("id"): m for m in data.get("macro") or [] if isinstance(m, dict)}
+    series_all = data.setdefault("series", {})
+    out = []
+    for cfg in MACRO_EXTRA_CONFIG:
+        cur = dict(prev.get(cfg["id"]) or {})
+        cur.update({
+            "id": cfg["id"], "name": cfg["name"], "symbol": cfg["symbol"],
+            "decimals": cfg["decimals"], "prefix": cfg["prefix"], "suffix": cfg["suffix"],
+            "style": cfg["style"], "meaning": cfg["meaning"], "source": cfg["source"],
+        })
+        try:
+            res = fetch_yahoo_chart(cfg["symbol"], "3y", "1d", session=session)
+            series = _round_series(res["series"])
+            series_all[cfg["id"]] = series
+            cur["value"] = round(float(res["price"]), 6)
+            cur["as_of"] = res["as_of"]
+            cur["as_of_label"] = kst_label(res["as_of"])
+            cur["stale"] = False
+            cur["display"] = format_value(cfg, cur["value"])
+            cur["changes"] = compute_changes(cfg, series)
+            status[f"yahoo:{cfg['symbol']}"] = "ok"
+        except Exception as exc:
+            cur.setdefault("value", None)
+            cur.setdefault("display", "—")
+            cur.setdefault("as_of", None)
+            cur["as_of_label"] = kst_label(cur.get("as_of")) if cur.get("as_of") else "—"
+            cur["stale"] = True
+            cur["changes"] = compute_changes(cfg, series_all.get(cfg["id"], []))
+            status[f"yahoo:{cfg['symbol']}"] = f"fallback: {str(exc)[:120]}"
+        out.append(cur)
+        if sleep:
+            time.sleep(sleep)
+    data["macro"] = out
+    return status
 
 
 def _ytd_view(items: list[dict], name_fn, sector_fn, total: int, note_prefix: str,
@@ -1835,12 +2156,16 @@ def update_leaders(data: dict, session: requests.Session | None = None,
         item["market"] = "US"
         item.setdefault("currency", "USD")
     hist_all = data.setdefault("history", {})
+    series_by_symbol: dict[str, list[dict]] = {}
+    market_of: dict[str, str] = {}
     ok = fail = 0
     for items in (etfs, mega, kr):
         for i, item in enumerate(items):
             sym = item["symbol"]
+            market_of[sym] = item.get("market") or ("KR" if str(sym).endswith((".KS", ".KQ")) else "US")
             try:
                 res = fetch_yahoo_chart(sym, LEADER_FETCH_RANGE, "1d", session=session)
+                series_by_symbol[sym] = res.get("series") or []
                 merged = _compute_leader_metrics(sym, res, item)
                 hist = build_history(res.get("series") or [])
                 if hist:
@@ -1986,6 +2311,13 @@ def update_leaders(data: dict, session: requests.Session | None = None,
     )
     if view:
         ytd["kr_etf"] = view
+
+    # --- 4차 업그레이드: 비교·포트폴리오용 일간 종가 블록과 히트맵 타일 ----------
+    all_syms = [x["symbol"] for x in all_tracked]
+    data["daily"] = build_daily_closes(
+        series_by_symbol, market_of, all_symbols=all_syms, prev=data.get("daily"), days=504,
+    )
+    data["heatmap"] = build_heatmap(data)
     return status
 
 
@@ -2158,8 +2490,10 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
     today_kst = now.astimezone(KST).strftime("%Y-%m-%d")
     status: dict = {}
     update_indicators(data, session=session, status=status, sleep=sleep)
+    update_macro(data, session=session, status=status, sleep=sleep)
     if not skip_leaders:
         update_leaders(data, session=session, status=status, sleep=sleep)
+        update_fundamentals(data, session=session, status=status, sleep=sleep)
         # 시장 폭(breadth)이 새로 계산됐으므로 위험도·신호·경보를 다시 계산한다.
         data["risk"] = compute_risk(data, today=today_kst)
     if not skip_calendar:
