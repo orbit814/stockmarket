@@ -2437,7 +2437,7 @@ def test_readme_documents_eighth_upgrade():
 EXPECTED_SUBVIEWS = {
     "briefing": [("risk", "종합 위험도 & 경보"), ("radar", "시그널 레이더"), ("summary", "오늘의 시장 요약")],
     "sector": [("heatmap", "시장·섹터 히트맵"), ("movers", "오늘의 주도주"), ("screener", "종목 검색"),
-               ("scatter", "리스크-수익률 산점도"), ("compare", "종목 비교")],
+               ("compare", "종목 비교"), ("scatter", "리스크-수익률 산점도")],
     "macro": [("table", "📋 전체 지표 요약"), ("rates", "📈 금리 · 변동성(VIX/MOVE) · 빚투"), ("assets", "🛢️ 원자재 · 환율 · 종합위험 추이")],
     "research": [("reports", "🏭 산업·기업 리포트"), ("news", "🗞️ 전체 뉴스·아카이브"), ("gurus", "🏛️ 13F 대가 포트폴리오"), ("calendar", "📅 경제·실적 캘린더")],
     "portfolio": [("backtest", "백테스트 시뮬레이터"), ("watch", "내 관심종목 · 전략")],
@@ -2981,7 +2981,7 @@ def test_frontend_twelfth_upgrade_screener_renamed_to_stock_search():
     assert 'esc(subLabel("sector", sub))' in app and 'subBarHtml("sector")' in app
     assert "navItems()" in app and "subLabel" in app
     # 도움말 모달 · 관심종목 문구 · 토스트
-    for token in ("오늘의 주도주 · 종목 검색 · 리스크-수익률 산점도 · 종목 비교",
+    for token in ("오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도",
                   "종목 검색에서 ☆ 아이콘을 누르거나",
                   "종목 검색·히트맵·종목 상세의 ☆ 버튼으로 추가",
                   "<b>종목 검색</b>에서 확인합니다",
@@ -3049,3 +3049,23 @@ def test_readme_documents_twelfth_upgrade():
                   "위험도 등급 배지", "b45309", "fef3c7", "fde68a", "c2410c", "16a34a",
                   "riskZoneClass", "43점 · 주의", "노랑/호박"):
         assert token in readme, token
+
+
+def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
+    import re
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+
+    # A. 🔥 섹터·종목 하위 메뉴 순서: 히트맵 · 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도
+    sector_subs = [sub for tab, sub, _ in _parse_nav_items(html) if tab == "sector"]
+    assert sector_subs == ["heatmap", "movers", "screener", "compare", "scatter"], sector_subs
+    # 서브탭·📌 전체 메뉴는 index.html 메뉴 항목 순서(navItems)를 그대로 따른다
+    assert "function navItems()" in app and '$$("#top-nav [data-nav-tab][data-nav-sub]")' in app
+    assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
+
+    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261230-12b
+    assert 'href="assets/style.css?v=20261230-12b"' in html
+    assert 'src="assets/app.js?v=20261230-12b"' in html
+    assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
+    # 도움말·주석 문구도 새 순서와 같다
+    assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app

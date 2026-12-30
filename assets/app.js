@@ -1207,7 +1207,7 @@ function moversSubviewHtml() {
 }
 
 /* ==========================================================================
-   ② 섹터·종목 — 시장·섹터 히트맵 · 오늘의 주도주 · 종목 검색 · 리스크-수익률 산점도 · 종목 비교
+   ② 섹터·종목 — 시장·섹터 히트맵 · 오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도
    ========================================================================== */
 function renderSector() {
   const el = $("#tab-sector");
@@ -1227,8 +1227,8 @@ function renderSector() {
     subOpen("sector", "heatmap") + heatmapSubviewHtml() + "</div>" +
     subOpen("sector", "movers") + moversSubviewHtml() + "</div>" +
     subOpen("sector", "screener") + screenerSubviewHtml() + "</div>" +
-    subOpen("sector", "scatter") + scatterCardHtml() + "</div>" +
-    subOpen("sector", "compare") + compareSubviewHtml() + "</div>";
+    subOpen("sector", "compare") + compareSubviewHtml() + "</div>" +
+    subOpen("sector", "scatter") + scatterCardHtml() + "</div>";
   renderScreenerResults();
 }
 
@@ -3420,7 +3420,7 @@ function openHelpModal() {
   if (!root) return;
   const help = [
     { t: "🧭 5개 메뉴 — 오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치·일정 · 포트폴리오",
-      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 5개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보 · 시그널 레이더 · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 시장·섹터 히트맵(그룹 선택 칩) · 오늘의 주도주 · 종목 검색 · 리스크-수익률 산점도 · 종목 비교. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치·일정</b> — 리포트 · 뉴스 · 13F · 캘린더. ⑤ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
+      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 5개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보 · 시그널 레이더 · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 시장·섹터 히트맵(그룹 선택 칩) · 오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치·일정</b> — 리포트 · 뉴스 · 13F · 캘린더. ⑤ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
     { t: "🔄 데이터는 어떻게 최신으로 유지되나요?",
       b: "이 페이지는 빌드 없는 정적 사이트(GitHub Pages)라서 서버가 따로 없습니다. 대신 GitHub Actions 워크플로우가 <b>평일 장중 30분~1시간 간격</b>으로 <code>scripts/update_market.py</code> 를 실행해 공개 시세·지수·뉴스·환율 등을 모으고, 결과를 <code>data/market_data.json</code> 에 커밋·푸시합니다. 페이지는 그 JSON 한 파일을 읽어 화면을 그립니다." },
     { t: "⚡ 실시간 연동이 동작하는 원리",
