@@ -17,6 +17,12 @@ import update_market as um  # noqa: E402
 DATA_PATH = ROOT / "data" / "market_data.json"
 
 
+@pytest.fixture(autouse=True)
+def _clear_dart_key(monkeypatch):
+    """로컬 .env 로 키가 켜져 있어도 단위 테스트는 네트워크(DART) 없이 결정적으로 돌게 한다."""
+    monkeypatch.delenv("OPENDART_API_KEY", raising=False)
+
+
 # ---------------------------------------------------------------------------
 # 공통 픽스처
 # ---------------------------------------------------------------------------
@@ -1610,7 +1616,8 @@ def test_repository_data_has_sixth_upgrade_financials_reports_and_earnings():
                     "netMargin", "per", "pbr", "roe", "debtRatio", "dividendYield", "source"):
             assert key in f, (s["symbol"], key)
         assert len(f["annual"]) >= 1 and len(f["quarterly"]) >= 1
-        assert "Yahoo Finance" in f["source"]
+        # 국내 종목은 8차 업그레이드부터 금융감독원 OPEN DART 공식 공시를 출처로 쓴다
+        assert ("Yahoo Finance" in f["source"]) or ("OPEN DART" in f["source"])
         for row in f["annual"] + f["quarterly"]:
             assert set(row) >= {"date", "revenue", "operatingIncome", "netIncome"}
             if row.get("revenue") not in (None, 0) and row.get("operatingIncome") is not None:
@@ -1964,4 +1971,460 @@ def test_readme_documents_seventh_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("7차 업그레이드", "펄스 폭스", "Pulse Fox", "빛투", "Margin Debt", "얼마 벌고 어디에 썼나",
                   "시즌 미리보기", "매출원가", "연구개발비", "판관비", "워터마크"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 8차 업그레이드: OPEN DART 공식 전자공시 재무제표 연동
+# ---------------------------------------------------------------------------
+import importlib  # noqa: E402
+import io  # noqa: E402
+import zipfile  # noqa: E402
+
+dart = importlib.import_module("dart_client")
+
+
+def _dart_resp(payload):
+    return _FakeResp(payload=payload)
+
+
+class _ParamSession:
+    """params 를 보고 응답을 골라 주는 가짜 세션 (DART 모킹용)."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls = []
+        self.headers = {}
+
+    def get(self, url, params=None, timeout=None, headers=None):
+        p = dict(params or {})
+        self.calls.append((url, p))
+        return self.handler(url, p, timeout)
+
+
+class _DartOfflineSession(_ParamSession):
+    def __init__(self):
+        super().__init__(self._fail)
+
+    def _fail(self, url, p, timeout):
+        raise AssertionError("network should not be called")
+
+    def get(self, url, params=None, timeout=None, headers=None):
+        self.calls.append((url, dict(params or {})))
+        raise RuntimeError("network down")
+
+
+def _corp_zip_bytes():
+    xml = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?><result>"
+           "<list><corp_code>00126380</corp_code><corp_name>삼성전자</corp_name><stock_code>005930</stock_code><modify_date>20260101</modify_date></list>"
+           "<list><corp_code>00164779</corp_code><corp_name>SK하이닉스</corp_name><stock_code>000660</stock_code><modify_date>20260101</modify_date></list>"
+           "<list><corp_code>99999999</corp_code><corp_name>비상장사</corp_name><stock_code> </stock_code><modify_date>20260101</modify_date></list>"
+           "</result>")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("CORPCODE.xml", xml)
+    return buf.getvalue()
+
+
+def test_dart_parse_corp_code_xml_maps_listed_codes_only():
+    codes = dart.parse_corp_code_xml(_corp_zip_bytes())
+    assert codes == {"005930": "00126380", "000660": "00164779"}
+
+
+def test_dart_fetch_corp_codes_cache_and_stale_fallback(tmp_path):
+    cache = tmp_path / "dart_corp_codes.json"
+    sess = _ParamSession(lambda url, p, t: _FakeResp(content=_corp_zip_bytes()))
+    now = datetime(2026, 12, 30, tzinfo=timezone.utc)
+    codes = dart.fetch_corp_codes(session=sess, key="dummy-key", cache_path=cache, now=now)
+    assert codes["005930"] == "00126380"
+    assert cache.exists() and "00126380" in cache.read_text(encoding="utf-8")
+    # 7일 이내 캐시는 네트워크 없이 재사용
+    offline = _DartOfflineSession()
+    codes2 = dart.fetch_corp_codes(session=offline, key="dummy-key", cache_path=cache,
+                                   now=now + timedelta(days=1))
+    assert codes2 == codes and offline.calls == []
+    # 갱신 시점이 지났고 네트워크가 깨져도 직전 캐시로 폴백
+    codes3 = dart.fetch_corp_codes(session=offline, key="dummy-key", cache_path=cache,
+                                   now=now + timedelta(days=30))
+    assert codes3 == codes and len(offline.calls) == 1
+
+
+def test_dart_get_json_status_handling():
+    def handler(url, p, t):
+        if "fnlttSinglAcntAll" in url and p.get("fs_div") == "CFS":
+            return _dart_resp({"status": "013", "message": "조회된 데이타가 없습니다."})
+        if "fnlttSinglAcntAll" in url:
+            return _dart_resp({"status": "000", "list": [{"sj_div": "BS"}]})
+        return _dart_resp({"status": "020", "message": "요청 제한을 초과하였습니다."})
+
+    sess = _ParamSession(handler)
+    with pytest.raises(dart.DartNoData):
+        dart.fetch_statement(sess, "k", "00126380", 2026, "11011", "CFS")
+    rows, fs_div = dart.fetch_statement_with_fallback(sess, "k", "00126380", 2026, "11011")
+    assert rows and fs_div == "OFS"  # 연결이 없으면 별도로 폴백
+    with pytest.raises(dart.DartError):
+        dart.fetch_shares_outstanding(sess, "k", "00126380", 2025) or dart._get_json(sess, "k", "other.json", {})
+
+
+def test_dart_extract_accounts_aliases_and_bs():
+    # SK하이닉스형: 손익계산서 구분이 CIS, 계정명에 '(손실)' 접미사
+    rows_sk = [
+        {"sj_div": "CIS", "account_id": "ifrs-full_Revenue", "account_nm": "매출액", "thstrm_amount": "97,146,675"},
+        {"sj_div": "CIS", "account_id": "ifrs-full_CostOfSales", "account_nm": "매출원가", "thstrm_amount": "38,455,885"},
+        {"sj_div": "CIS", "account_id": "ifrs-full_GrossProfit", "account_nm": "매출총이익(손실)", "thstrm_amount": "58,690,790"},
+        {"sj_div": "CIS", "account_id": "dart_TotalSellingGeneralAdministrativeExpenses", "account_nm": "판매비와관리비", "thstrm_amount": "11,484,471"},
+        {"sj_div": "CIS", "account_id": "dart_OperatingIncomeLoss", "account_nm": "영업이익(손실)", "thstrm_amount": "47,206,319"},
+        {"sj_div": "CIS", "account_id": "ifrs-full_ProfitLossAttributableToOwnersOfParent", "account_nm": "지배기업 소유주지분", "thstrm_amount": "42,919,287"},
+        {"sj_div": "CIS", "account_id": "ifrs-full_ComprehensiveIncomeAttributableToOwnersOfParent", "account_nm": "지배기업 소유주지분", "thstrm_amount": "999"},
+        {"sj_div": "BS", "account_id": "ifrs-full_Assets", "account_nm": "자산총계", "thstrm_amount": "176,107,659"},
+        {"sj_div": "BS", "account_id": "ifrs-full_Liabilities", "account_nm": "부채총계", "thstrm_amount": "55,440,908"},
+        {"sj_div": "BS", "account_id": "ifrs-full_Equity", "account_nm": "자본총계", "thstrm_amount": "120,666,751"},
+    ]
+    acc = dart.extract_income(rows_sk)
+    assert acc["revenue"] == 97146675 and acc["costOfRevenue"] == 38455885
+    assert acc["grossProfit"] == 58690790 and acc["operatingIncome"] == 47206319
+    assert acc["netIncome"] == 42919287  # 포괄손익이 아닌 지배주주 순이익
+    assert acc["sellingGeneralAndAdministration"] == 11484471
+    assert acc["researchAndDevelopment"] is None
+    bs = dart.extract_bs(rows_sk)
+    assert bs["totalAssets"] == 176107659 and bs["totalLiabilities"] == 55440908 and bs["totalEquity"] == 120666751
+
+    # KB금융형: 일반관리비·CIS 영업이익, 매출액 없음
+    rows_kb = [
+        {"sj_div": "CIS", "account_id": "ifrs-full_ProfitLossFromOperatingActivities", "account_nm": "영업이익", "thstrm_amount": "8,517,711"},
+        {"sj_div": "CIS", "account_id": "ifrs-full_SellingGeneralAndAdministrativeExpense", "account_nm": "일반관리비", "thstrm_amount": "7,064,573"},
+        {"sj_div": "CIS", "account_id": "ifrs-full_ProfitLossAttributableToOwnersOfParent", "account_nm": "지배기업주주지분순이익", "thstrm_amount": "5,833,162"},
+    ]
+    acc2 = dart.extract_income(rows_kb)
+    assert acc2["revenue"] is None and acc2["operatingIncome"] == 8517711
+    assert acc2["sellingGeneralAndAdministration"] == 7064573 and acc2["netIncome"] == 5833162
+    # 연구개발비 계정이 있으면 추출
+    rows_rnd = [{"sj_div": "IS", "account_id": "ifrs-full_ResearchAndDevelopmentExpense",
+                 "account_nm": "연구개발비", "thstrm_amount": "295,424"}]
+    assert dart.extract_income(rows_rnd)["researchAndDevelopment"] == 295424
+
+
+def _fake_dart_statements():
+    """합성 DART 보고서: 연간 4개년(2022~2025) + 분기(2025 Q1~Q3, 2026 Q1~Q3)."""
+    reports = {}
+
+    def income_rows(rep, add=None):
+        def a(field, val, ytd=None):
+            aid, nm = {
+                "revenue": ("ifrs-full_Revenue", "매출액"),
+                "cost": ("ifrs-full_CostOfSales", "매출원가"),
+                "gross": ("ifrs-full_GrossProfit", "매출총이익"),
+                "sga": ("dart_TotalSellingGeneralAdministrativeExpenses", "판매비와관리비"),
+                "op": ("dart_OperatingIncomeLoss", "영업이익"),
+                "net": ("ifrs-full_ProfitLossAttributableToOwnersOfParent", "지배기업 소유주지분"),
+            }[field]
+            sj = "BS" if field == "net_bs" else "IS"
+            r = {"sj_div": sj, "account_id": aid, "account_nm": nm,
+                 "thstrm_amount": str(val) if val is not None else "-"}
+            if ytd is not None:
+                r["thstrm_add_amount"] = str(ytd)
+            return r
+        rows = [
+            a("revenue", rep["revenue"], add.get("revenue") if add else None),
+            a("cost", rep["cost"], add.get("cost") if add else None),
+            a("gross", rep["gross"], add.get("gross") if add else None),
+            a("sga", rep["sga"], add.get("sga") if add else None),
+            a("op", rep["op"], add.get("op") if add else None),
+            a("net", rep["net"], add.get("net") if add else None),
+        ]
+        return rows
+
+    def bs_rows(assets, liab, equity):
+        return [
+            {"sj_div": "BS", "account_id": "ifrs-full_Assets", "account_nm": "자산총계", "thstrm_amount": str(assets)},
+            {"sj_div": "BS", "account_id": "ifrs-full_Liabilities", "account_nm": "부채총계", "thstrm_amount": str(liab)},
+            {"sj_div": "BS", "account_id": "ifrs-full_Equity", "account_nm": "자본총계", "thstrm_amount": str(equity)},
+        ]
+
+    ann = {"revenue": 1200, "cost": 700, "gross": 500, "sga": 300, "op": 200, "net": 160}
+    for y in (2022, 2023, 2024, 2025):
+        reports[(y, "11011")] = income_rows(ann) + bs_rows(5000, 2000, 3000)
+    q = {"revenue": 300, "cost": 175, "gross": 125, "sga": 75, "op": 50, "net": 40}
+    q9m = {k: v * 3 for k, v in q.items()}
+    for y in (2025, 2026):
+        reports[(y, "11013")] = income_rows(q)
+        reports[(y, "11012")] = income_rows(q)
+        reports[(y, "11014")] = income_rows(q, add=q9m) + bs_rows(6000, 2500, 3500)
+    return reports
+
+
+def test_dart_fetch_dart_financials_builds_annual_quarterly_q4_and_ratios(monkeypatch):
+    reports = _fake_dart_statements()
+
+    def fake_stmt(session, key, corp_code, year, reprt):
+        if (year, reprt) in reports:
+            return reports[(year, reprt)], "CFS"
+        raise dart.DartNoData("no data")
+
+    def fake_shares(session, key, corp_code, year):
+        return {"issued": 110, "treasury": 10, "distributed": 100, "asOf": "2025-12-31", "se": "보통주"}
+
+    monkeypatch.setattr(dart, "fetch_statement_with_fallback", fake_stmt)
+    monkeypatch.setattr(dart, "fetch_shares_outstanding", fake_shares)
+    now = datetime(2026, 12, 30, 6, 0, tzinfo=timezone.utc)
+    prev = {"per": 8.5, "perAsOf": "2026-09-30", "dividendYield": 1.2,
+            "earningsDate": "2027-01-27", "earningsEstimate": True,
+            "epsAverage": 1.0, "revenueAverage": 100.0}
+    fin = dart.fetch_dart_financials(
+        "005930.KS", price=50.0, session=object(), key="test-key", prev=prev, now=now,
+        corp_codes={"005930": "00126380"},
+    )
+    assert [r["date"] for r in fin["annual"]] == ["2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"]
+    # 2025 Q1~Q3 + 연간−9개월 누적으로 도출한 2025 Q4 + 2026 Q1~Q3 → 최근 5분기
+    assert [r["date"] for r in fin["quarterly"]] == [
+        "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
+    q4 = [r for r in fin["quarterly"] if r["date"] == "2025-12-31"][0]
+    assert q4["revenue"] == 300 and q4["operatingIncome"] == 50 and q4["costOfRevenue"] == 175
+    assert q4["grossProfit"] == 125 and q4["sellingGeneralAndAdministration"] == 75
+    assert q4["netIncome"] == 40 and q4["operatingMargin"] == pytest.approx(16.67)
+    assert fin["asOf"] == "2026-09-30" and fin["fiscalYearEnd"] == "2025-12-31"
+    assert fin["revenue"] == 1200 and fin["operatingIncome"] == 200 and fin["netIncome"] == 160
+    # TTM 영업이익률·순이익률
+    assert fin["operatingMargin"] == pytest.approx(16.67)
+    assert fin["netMargin"] == pytest.approx(13.33)
+    # ROE = TTM 순이익(160) ÷ 최신 자본총계(3500) / 부채비율 = 부채(2500) ÷ 자본(3500)
+    assert fin["roe"] == pytest.approx(4.57)
+    assert fin["debtRatio"] == pytest.approx(71.43) and fin["debtToAssets"] == pytest.approx(41.67)
+    assert fin["totalAssets"] == 6000 and fin["totalEquity"] == 3500
+    # PBR = 시가총액(50 × 100주 = 5000) ÷ 자본총계 3500
+    assert fin["sharesOutstanding"] == 100 and fin["marketCapKrw"] == 5000
+    assert fin["pbr"] == pytest.approx(1.43) and "DART 자본총계" in fin["pbrBasis"]
+    # DART 가 주지 않는 값은 직전 값 유지
+    assert fin["per"] == 8.5 and fin["perAsOf"] == "2026-09-30"
+    assert fin["dividendYield"] == 1.2 and fin["earningsDate"] == "2027-01-27"
+    assert fin["source"] == "금융감독원 OPEN DART (연결재무제표)"
+    assert fin["dataSource"] == "DART" and fin["fsDiv"] == "CFS"
+    assert "사업보고서 2025.12" in fin["disclosureLabel"] and "3분기보고서 2026.09" in fin["disclosureLabel"]
+
+
+def test_dart_fetch_dart_financials_ofs_fallback_and_missing_corp_code(monkeypatch):
+    reports = _fake_dart_statements()
+
+    def fake_stmt(session, key, corp_code, year, reprt):
+        if (year, reprt) in reports:
+            return reports[(year, reprt)], "OFS"
+        raise dart.DartNoData("no data")
+
+    monkeypatch.setattr(dart, "fetch_statement_with_fallback", fake_stmt)
+    monkeypatch.setattr(dart, "fetch_shares_outstanding", lambda *a, **k: None)
+    fin = dart.fetch_dart_financials("000660.KS", price=None, session=object(), key="k",
+                                     now=datetime(2026, 12, 30, tzinfo=timezone.utc),
+                                     corp_codes={"000660": "00164779"})
+    assert fin["fsDiv"] == "OFS" and fin["source"] == "금융감독원 OPEN DART (별도재무제표)"
+    assert fin["pbr"] is None and fin["sharesOutstanding"] is None
+    with pytest.raises(dart.DartError):
+        dart.fetch_dart_financials("999999.KS", session=object(), key="k",
+                                   now=datetime(2026, 12, 30, tzinfo=timezone.utc),
+                                   corp_codes={"000660": "00164779"})
+    # 키가 없으면 DART 호출을 시도하지 않는다
+    with pytest.raises(dart.DartError):
+        dart.fetch_dart_financials("005930.KS", session=object(), key=None, corp_codes={"005930": "00126380"})
+
+
+def test_dart_fetch_dart_financials_network_failure_raises(monkeypatch):
+    def boom(*a, **k):
+        raise dart.DartError("network down")
+
+    monkeypatch.setattr(dart, "fetch_statement_with_fallback", boom)
+    monkeypatch.setattr(dart, "fetch_shares_outstanding", lambda *a, **k: None)
+    with pytest.raises(dart.DartError):
+        dart.fetch_dart_financials("005930.KS", session=object(), key="k",
+                                   now=datetime(2026, 12, 30, tzinfo=timezone.utc),
+                                   corp_codes={"005930": "00126380"})
+
+
+def test_fetch_financials_dart_adds_breakdown_and_periods(monkeypatch):
+    sample = {
+        "asOf": "2026-09-30", "fiscalYearEnd": "2025-12-31", "currency": "KRW",
+        "annual": [{"date": "2025-12-31", "revenue": 1200, "operatingIncome": 200, "netIncome": 150,
+                    "costOfRevenue": 700, "grossProfit": 500,
+                    "sellingGeneralAndAdministration": 300, "operatingMargin": 16.67, "netMargin": 12.5,
+                    "grossMargin": 41.67}],
+        "quarterly": [{"date": "2026-09-30", "revenue": 300, "operatingIncome": 50, "netIncome": 40,
+                       "costOfRevenue": 175, "grossProfit": 125,
+                       "sellingGeneralAndAdministration": 75, "operatingMargin": 16.67}],
+        "revenue": 1200, "operatingIncome": 200, "netIncome": 150,
+        "operatingMargin": 16.67, "netMargin": 13.33, "pbr": 1.43, "roe": 4.57, "debtRatio": 71.43,
+        "source": "금융감독원 OPEN DART (연결재무제표)", "dataSource": "DART", "fsDiv": "CFS",
+    }
+    monkeypatch.setattr(dart, "fetch_dart_financials", lambda *a, **k: copy.deepcopy(sample))
+    item = {"symbol": "005930.KS", "name": "삼성전자", "price": 100.0, "kind": "stock",
+            "market": "KR", "currency": "KRW"}
+    fin = um.fetch_financials_dart(item, session=object(), api_key="k")
+    bd = fin["breakdown"]
+    assert bd["source"] == "금융감독원 OPEN DART (연결재무제표)"
+    assert bd["revenue"] == 1200 and bd["grossProfit"] == 500 and bd["operatingIncome"] == 200
+    assert bd["sellingGeneralAndAdministration"] == 300 and bd["researchAndDevelopment"] is None
+    assert bd["sgaRatio"] == pytest.approx(25.0) and bd["grossMargin"] == pytest.approx(41.67)
+    bp = fin["breakdownPeriods"]
+    assert bp["source"].startswith("금융감독원 OPEN DART")
+    assert [r["date"] for r in bp["annual"]] == ["2025-12-31"]
+    assert [r["date"] for r in bp["quarterly"]] == ["2026-09-30"]
+    assert bp["quarterly"][0]["costOfRevenue"] == 175 and bp["quarterly"][0]["grossProfit"] == 125
+    assert bp["quarterly"][0]["netIncome"] == 40
+
+
+def test_update_fundamentals_uses_dart_for_kr_and_falls_back_to_yahoo(monkeypatch):
+    monkeypatch.setenv("OPENDART_API_KEY", "dummy-test-key")
+    data = {"leaders": {
+        "mega": [{"symbol": "GOOD", "name": "굿", "market": "US"}],
+        "kr": [
+            {"symbol": "005930.KS", "name": "삼성전자", "kind": "stock", "market": "KR", "currency": "KRW"},
+            {"symbol": "000660.KS", "name": "SK하이닉스", "kind": "stock", "market": "KR", "currency": "KRW"},
+            {"symbol": "069500.KS", "name": "KODEX 200", "kind": "etf", "market": "KR"},
+        ],
+    }}
+    dart_calls, yahoo_calls = [], []
+
+    def fake_dart(item, session=None, api_key=None, now=None, pause=0.0):
+        dart_calls.append(item["symbol"])
+        if item["symbol"] == "000660.KS":
+            raise RuntimeError("dart down")
+        return {"asOf": "2026-09-30", "fiscalYearEnd": "2025-12-31", "currency": "KRW",
+                "annual": [{"date": "2025-12-31", "revenue": 1200, "operatingIncome": 200, "netIncome": 150}],
+                "quarterly": [], "revenue": 1200, "operatingIncome": 200, "netIncome": 150,
+                "operatingMargin": 16.0, "netMargin": 12.0, "per": 9.5, "perAsOf": "2026-09-30",
+                "pbr": 1.4, "roe": 4.5, "debtRatio": 70.0, "debtToAssets": 40.0, "dividendYield": 1.2,
+                "earningsDate": "2027-01-27", "source": "금융감독원 OPEN DART (연결재무제표)",
+                "dataSource": "DART", "breakdown": {}, "breakdownPeriods": {"annual": [], "quarterly": []}}
+
+    def fake_yahoo(sym, session=None):
+        yahoo_calls.append(sym)
+        return {"asOf": "2025-12-31", "fiscalYearEnd": "2025-12-31", "currency": "USD",
+                "annual": [{"date": "2025-12-31", "revenue": 1, "operatingIncome": 1, "netIncome": 1}],
+                "quarterly": [], "revenue": 1, "operatingIncome": 1, "netIncome": 1,
+                "operatingMargin": 10.0, "netMargin": 8.0, "per": 20.0, "pbr": 3.0, "roe": 30.0,
+                "debtRatio": 50.0, "dividendYield": 1.0, "earningsDate": "2026-02-01",
+                "source": "Yahoo Finance fundamentals-timeseries · quoteSummary"}
+
+    monkeypatch.setattr(um, "fetch_financials_dart", fake_dart)
+    monkeypatch.setattr(um, "fetch_financials", fake_yahoo)
+    status = {}
+    um.update_fundamentals(data, session=object(), status=status)
+    assert dart_calls == ["005930.KS", "000660.KS"]
+    assert yahoo_calls == ["GOOD", "000660.KS"]  # DART 실패 종목은 Yahoo 로 폴백
+    assert data["leaders"]["kr"][0]["financials"]["source"].startswith("금융감독원 OPEN DART")
+    assert data["leaders"]["kr"][0]["peRatio"] == 9.5
+    assert data["leaders"]["kr"][1]["financials"]["source"].startswith("Yahoo Finance")
+    assert "financials" not in data["leaders"]["kr"][2]  # ETF 제외
+    assert status["dart:financials"] == "ok (1 ok, 1 fallback)"
+    assert status["yahoo:fundamentals"] == "ok (2 ok, 0 fallback)"
+    assert {e["symbol"] for e in data["earnings"]} == {"005930.KS", "000660.KS", "GOOD"}
+
+    # 키가 없으면 DART 를 부르지 않고 전부 기존 Yahoo 파이프라인으로
+    monkeypatch.delenv("OPENDART_API_KEY", raising=False)
+    dart_calls.clear(); yahoo_calls.clear()
+    data2 = copy.deepcopy(data)
+    status2 = {}
+    um.update_fundamentals(data2, session=object(), status=status2)
+    assert dart_calls == []
+    assert yahoo_calls == ["GOOD", "005930.KS", "000660.KS"]
+    assert "dart:financials" not in status2
+    assert status2["yahoo:fundamentals"] == "ok (3 ok, 0 fallback)"
+
+
+def test_load_dotenv_reads_file_without_overriding_existing(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("# comment\nOPENDART_API_KEY=from-file\nOTHER_KEY='quoted'\n", encoding="utf-8")
+    monkeypatch.delenv("OPENDART_API_KEY", raising=False)
+    monkeypatch.setenv("OTHER_KEY", "already-set")
+    um._load_dotenv(env_file)
+    import os
+    assert os.environ["OPENDART_API_KEY"] == "from-file"
+    assert os.environ["OTHER_KEY"] == "already-set"
+
+
+def test_dart_shares_outstanding_parses_common_stock():
+    def handler(url, p, t):
+        return _dart_resp({"status": "000", "list": [
+            {"se": "보통주", "istc_totqy": "5,919,637,922", "tesstk_co": "91,828,987",
+             "distb_stock_co": "5,827,808,935", "stlm_dt": "2025-12-31"},
+            {"se": "우선주", "istc_totqy": "815,974,664", "tesstk_co": "13,603,461",
+             "distb_stock_co": "802,371,203", "stlm_dt": "2025-12-31"},
+        ]})
+
+    sess = _ParamSession(handler)
+    info = dart.fetch_shares_outstanding(sess, "k", "00126380", 2025)
+    assert info["issued"] == 5919637922 and info["treasury"] == 91828987
+    assert info["distributed"] == 5827808935 and info["asOf"] == "2025-12-31"
+
+    def no_data(url, p, t):
+        return _dart_resp({"status": "013", "message": "조회된 데이타가 없습니다."})
+
+    assert dart.fetch_shares_outstanding(_ParamSession(no_data), "k", "00126380", 2026) is None
+
+
+def test_repository_data_has_eighth_upgrade_dart_financials():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    kr_stocks = [k for k in data["leaders"]["kr"] if k.get("kind") == "stock"]
+    assert len(kr_stocks) == 10
+    for s in kr_stocks:
+        f = s.get("financials") or {}
+        assert f.get("dataSource") == "DART", s["symbol"]
+        assert "금융감독원 OPEN DART" in f.get("source", ""), s["symbol"]
+        assert f.get("fsDiv") in ("CFS", "OFS")
+        assert "사업보고서" in f.get("disclosureLabel", "")
+        assert len(f.get("annual") or []) >= 3 and len(f.get("quarterly") or []) >= 4
+        # 연간·분기 각 기간 행에 손익 구조 상세가 함께 저장된다(손익 흐름 연간/분기 전환용)
+        bp = f.get("breakdownPeriods") or {}
+        assert len(bp.get("annual") or []) == len(f.get("annual") or [])
+        assert len(bp.get("quarterly") or []) == len(f.get("quarterly") or [])
+        for page in ("annual", "quarterly"):
+            for r in bp.get(page) or []:
+                for key in ("date", "revenue", "operatingIncome", "netIncome"):
+                    assert key in r
+        assert f.get("pbr") is None or f["pbr"] > 0
+        if f.get("pbrBasis"):
+            assert "DART 자본총계" in f["pbrBasis"]
+        assert f.get("roe") is None or f["roe"] != 0
+        assert f.get("debtRatio") is None or f["debtRatio"] > 0
+    sam = [s for s in kr_stocks if s["symbol"] == "005930.KS"][0]["financials"]
+    assert sam["asOf"] == "2026-09-30" and sam["fiscalYearEnd"] == "2025-12-31"
+    assert [r["date"] for r in sam["annual"]][-4:] == ["2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"]
+    assert sam["quarterly"][-1]["date"] == "2026-09-30"
+    assert sam["revenue"] == 333605938000000 and sam["operatingIncome"] == 43601051000000
+    # 분기 상세에도 매출원가·매출총이익·판관비가 저장돼 분기 손익 흐름도를 그릴 수 있다
+    q3 = sam["quarterly"][-1]
+    assert q3["costOfRevenue"] == 59989357000000 and q3["grossProfit"] == 135263852000000
+    assert q3["sellingGeneralAndAdministration"] == 27823370000000
+    assert "2025-12-31" in [r["date"] for r in sam["quarterly"]]  # Q4 = 연간−9개월 누적 도출
+    assert sam["breakdown"]["source"].startswith("금융감독원 OPEN DART")
+    # 미국 종목에도 기간별 breakdownPeriods 가 저장돼 연간/분기 전환이 동작한다
+    nvda = [s for s in data["leaders"]["mega"] if s["symbol"] == "NVDA"][0]["financials"]
+    assert len((nvda.get("breakdownPeriods") or {}).get("annual") or []) >= 3
+    assert len((nvda.get("breakdownPeriods") or {}).get("quarterly") or []) >= 3
+    assert DATA_PATH.stat().st_size <= int(3 * 1024 * 1024)
+
+
+def test_frontend_contains_eighth_upgrade_dart_and_fin_controls():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # A. 손익 흐름 연간/분기 전환 + 기간 선택 칩
+    for token in ("flowPeriodsOf", "flowBreakdownFromRow", "flowPeriodLabel", "flowChipLabel",
+                  "data-action=\"flow-basis\"", "data-action=\"flow-period\"", "'quarterly'",
+                  "pl-controls", "pl-period-chips", "pl-source", "breakdownPeriods"):
+        assert token in app, token
+    # B. 재무 추이 차트 지표 선택 칩
+    for token in ("finMetricChipsHtml", "data-action=\"fin-metric\"", "영업이익률(%)", "순이익률(%)",
+                  "매출·영업이익", "finMetricLegend", "finMetricTitle", "updateDetailFin",
+                  "data-fin-chart=\"", "stat-clickable"):
+        assert token in app, token
+    # C. DART 공식 공시 출처 표시
+    for token in ("금융감독원 OPEN DART", "OPEN DART 공식 공시", "badge-dart", "연결재무제표", "별도재무제표"):
+        assert token in app, token
+    for token in (".pl-controls", ".pl-period-chips", ".pl-source", ".fin-metric-bar",
+                  ".stat-clickable", ".badge-dart"):
+        assert token in css, token
+
+
+def test_readme_documents_eighth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("8차 업그레이드", "OPEN DART", "OPENDART_API_KEY", "금융감독원",
+                  "연간/분기", "기간 선택", "영업이익률(%)", "순이익률(%)",
+                  "corpCode", "fnlttSinglAcntAll", "dart_corp_codes.json"):
         assert token in readme, token

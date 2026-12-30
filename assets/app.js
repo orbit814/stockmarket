@@ -65,7 +65,7 @@ const state = {
   screener: { market: "all", kind: "all", rsi: "all", nearHigh: false, sortKey: "d1", sortDir: "desc", view: "table", query: "" },
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
-  detail: { symbol: null, range: "2y", showMA: true },
+  detail: { symbol: null, range: "2y", showMA: true, flowBasis: "annual", flowDate: null, finMetric: "revop" },
   portfolio: { period: "1y", query: "" },
   radar: { tab: "nearHigh", expanded: false },
   scatterMarket: "all",
@@ -2086,12 +2086,28 @@ function finCompact(v, currency) {
   return sign + "$" + fmtNum(v, 0);
 }
 
-function finBarsSvg(periods, currency, label) {
-  const rows = (periods || []).filter(p => isNum(p.revenue) || isNum(p.operatingIncome));
+function finBarsSvg(periods, currency, label, metric) {
+  const mode = (metric === "net" || metric === "opm" || metric === "npm") ? metric : "revop";
+  const rows = (periods || []).filter(p => {
+    if (mode === "revop") return isNum(p.revenue) || isNum(p.operatingIncome);
+    if (mode === "net") return isNum(p.netIncome);
+    if (mode === "opm") return isNum(p.operatingMargin);
+    return isNum(p.netMargin);
+  });
   if (!rows.length) return "";
+  const barSpec = mode === "revop" ? [
+    { key: "revenue", color: "#4f46e5", off: -0.55, name: "매출", fmt: v => finCompact(v, currency) },
+    { key: "operatingIncome", color: "#059669", off: 0.55, name: "영업이익", fmt: v => finCompact(v, currency) },
+  ] : mode === "net" ? [
+    { key: "netIncome", color: "#0891b2", off: 0, name: "순이익", fmt: v => finCompact(v, currency) },
+  ] : mode === "opm" ? [
+    { key: "operatingMargin", color: "#7c3aed", off: 0, name: "영업이익률", fmt: v => v.toFixed(1) + "%" },
+  ] : [
+    { key: "netMargin", color: "#db2777", off: 0, name: "순이익률", fmt: v => v.toFixed(1) + "%" },
+  ];
   const W = 360, H = 148, padL = 6, padR = 6, padT = 10, padB = 22;
   const vals = [];
-  rows.forEach(p => { if (isNum(p.revenue)) vals.push(p.revenue); if (isNum(p.operatingIncome)) vals.push(p.operatingIncome); });
+  rows.forEach(p => barSpec.forEach(bar => { if (isNum(p[bar.key])) vals.push(p[bar.key]); }));
   const maxV = Math.max.apply(null, vals.concat([1]));
   const minV = Math.min.apply(null, vals.concat([0]));
   const span = (maxV - minV) || 1;
@@ -2099,18 +2115,16 @@ function finBarsSvg(periods, currency, label) {
   const y = v => padT + ((maxV - v) / span) * plotH;
   const zeroY = y(0);
   const gw = (W - padL - padR) / rows.length;
-  const bw = Math.max(4, gw * 0.3);
-  let s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(label) + ' 매출·영업이익 추이 막대 차트">';
+  const bw = Math.max(4, gw * (mode === "revop" ? 0.3 : 0.46));
+  let s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(label + " " + barSpec.map(b => b.name).join("·")) + ' 추이 막대 차트" data-fin-chart="' + mode + '">';
   s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + zeroY.toFixed(1) + '" y2="' + zeroY.toFixed(1) + '" stroke="#cbd5e1" stroke-width="1"/>';
   rows.forEach((p, i) => {
     const cx = padL + gw * i + gw / 2;
-    [
-      { v: p.revenue, color: "#4f46e5", off: -bw * 0.55 },
-      { v: p.operatingIncome, color: "#059669", off: bw * 0.55 },
-    ].forEach(bar => {
-      if (!isNum(bar.v)) return;
-      const top = Math.min(y(bar.v), zeroY), h = Math.max(1.5, Math.abs(y(bar.v) - zeroY));
-      s += '<rect x="' + (cx + bar.off - bw / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + bar.color + '"><title>' + esc((p.date || "") + " · " + (bar.color === "#4f46e5" ? "매출 " : "영업이익 ") + finCompact(bar.v, currency)) + '</title></rect>';
+    barSpec.forEach(bar => {
+      const v = p[bar.key];
+      if (!isNum(v)) return;
+      const top = Math.min(y(v), zeroY), h = Math.max(1.5, Math.abs(y(v) - zeroY));
+      s += '<rect x="' + (cx + bar.off * bw - bw / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + bar.color + '"><title>' + esc((p.date || "") + " · " + bar.name + " " + bar.fmt(v)) + '</title></rect>';
     });
     const lbl = String(p.date || "").slice(2, 7).replace("-", ".");
     s += '<text x="' + cx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="9.5" fill="#94a3b8">' + esc(lbl) + "</text>";
@@ -2121,22 +2135,110 @@ function finBarsSvg(periods, currency, label) {
 
 function plPctOf(v, rev) { return isNum(v) && isNum(rev) && rev ? (v / rev * 100) : null; }
 
+function flowPeriodsOf(it) {
+  // 8차: breakdownPeriods(기간별 상세) 우선, 없으면 annual/quarterly 행에서 직접 구성
+  const f = it.financials || {};
+  const bp = f.breakdownPeriods || {};
+  const norm = (rows, basis) => (rows || []).filter(r => r && r.date).map(r => Object.assign({ basis: basis }, r));
+  const annual = (bp.annual && bp.annual.length) ? bp.annual : norm(f.annual, "annual");
+  const quarterly = (bp.quarterly && bp.quarterly.length) ? bp.quarterly : norm(f.quarterly, "quarterly");
+  return { annual: annual, quarterly: quarterly };
+}
+
+function flowQuarterNo(date) {
+  // 달력 분기(3·6·9·12월 말)가 아닌 회계분기(NVDA 1·4·7·10월 말 등)는 null
+  const m = String(date || "").slice(5, 7);
+  return m === "03" ? 1 : m === "06" ? 2 : m === "09" ? 3 : m === "12" ? 4 : null;
+}
+function flowPeriodLabel(basis, date) {
+  const d = String(date || "");
+  if (!d) return "";
+  if (basis === "annual") return d.slice(0, 4) + "년";
+  const q = flowQuarterNo(d);
+  if (q) return d.slice(0, 4) + "년 " + q + "분기";
+  return d.slice(0, 4) + "년 " + Number(d.slice(5, 7)) + "월말 분기";
+}
+function flowChipLabel(basis, date) {
+  const d = String(date || "");
+  if (!d) return "";
+  if (basis === "annual") return d.slice(2, 4) + "년";
+  const q = flowQuarterNo(d);
+  if (q) return d.slice(2, 4) + "." + q + "Q";
+  return d.slice(2, 4) + "." + d.slice(5, 7);
+}
+
+function flowBreakdownFromRow(row, basis, f) {
+  // 선택한 연간/분기 행에서 손익 흐름 카드가 쓰는 breakdown 블록을 만든다(파이썬 _build_fin_breakdown 과 같은 계산).
+  if (!row) return null;
+  const num = v => isNum(v) ? v : null;
+  const rev = num(row.revenue), gp = num(row.grossProfit), op = num(row.operatingIncome);
+  const cor = num(row.costOfRevenue), rnd = num(row.researchAndDevelopment), sga = num(row.sellingGeneralAndAdministration);
+  const parts = [rnd, sga].filter(v => isNum(v));
+  const implied = (gp != null && op != null) ? (gp - op) : null;
+  const opex = parts.length ? parts.reduce((a, b) => a + b, 0) : implied;
+  const ratio = v => (isNum(v) && rev ? Math.round(v / rev * 10000) / 100 : null);
+  return {
+    basis: basis, asOf: row.date,
+    revenue: rev, costOfRevenue: cor, grossProfit: gp,
+    researchAndDevelopment: rnd, sellingGeneralAndAdministration: sga,
+    operatingExpenses: opex, operatingExpensesImplied: implied,
+    operatingExpensesBasis: parts.length === 2 ? "연구개발비 + 판관비" : (rnd != null ? "연구개발비" : (sga != null ? "판매관리비" : null)),
+    operatingIncome: op, netIncome: num(row.netIncome),
+    grossMargin: ratio(gp), operatingMargin: ratio(op), costRatio: ratio(cor),
+    rndRatio: ratio(rnd), sgaRatio: ratio(sga), opexRatio: ratio(opex),
+    source: (f && f.source) || "Yahoo Finance fundamentals-timeseries",
+  };
+}
+
 function detailProfitFlowHtml(it) {
   // 7차 업그레이드: "💰 얼마 벌고 어디에 썼나?" — 총매출 → 매출원가/매출총이익 → 영업비용(R&D+판관비) → 영업이익
+  // 8차: [연간]/[분기] 전환 + 기간 선택 칩 + DART 공식 공시 출처 표시
   const f = it.financials || {};
-  const b = f.breakdown || null;
   const cur = f.currency || it.currency;
   const title = '<div class="detail-section-title">💰 얼마 벌고 어디에 썼나?</div>';
+  const periods = flowPeriodsOf(it);
+  const hasAnnual = periods.annual.length > 0, hasQuarterly = periods.quarterly.length > 0;
+  let basis = state.detail.flowBasis === "quarterly" ? "quarterly" : "annual";
+  if (basis === "quarterly" && !hasQuarterly) basis = "annual";
+  if (basis === "annual" && !hasAnnual && hasQuarterly) basis = "quarterly";
+  const list = basis === "quarterly" ? periods.quarterly : periods.annual;
+  let row = null;
+  if (list.length) {
+    const want = state.detail.flowDate;
+    row = list.filter(r => r.date === want)[0] || list[list.length - 1];
+  }
+  const b = row ? flowBreakdownFromRow(row, basis, f) : (f.breakdown || null);
+  const srcText = (f.dataSource === "DART")
+    ? ("금융감독원 OPEN DART" + (f.fsDiv ? " (" + (f.fsDiv === "OFS" ? "별도재무제표" : "연결재무제표") + ")" : ""))
+    : ((b && b.source) || f.source || "Yahoo Finance");
+  const srcLine = '출처: ' + esc(srcText) + (f.disclosureLabel ? ' · ' + esc(f.disclosureLabel) : '');
+  const basisBtns = ['annual', 'quarterly'].map(k => {
+    const dis = k === 'annual' ? !hasAnnual : !hasQuarterly;
+    const lbl = k === 'annual' ? '연간' : '분기';
+    return '<button type="button" class="' + (basis === k ? 'active' : '') + '" role="tab" aria-selected="' + (basis === k ? 'true' : 'false') + '" data-action="flow-basis" data-val="' + k + '"' + (dis ? ' disabled' : '') + '>' + lbl + '</button>';
+  }).join("");
+  const periodBtns = list.map(r => {
+    const on = row && r.date === row.date;
+    return '<button type="button" class="chip' + (on ? ' active' : '') + '" data-action="flow-period" data-val="' + esc(r.date) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(flowChipLabel(basis, r.date)) + '</button>';
+  }).join("");
+  const controls = '<div class="pl-controls" data-flow-basis="' + esc(basis) + '">' +
+    '<div class="seg seg-sm pl-basis-seg" role="tablist" aria-label="손익 흐름 기간 단위">' + basisBtns + '</div>' +
+    '<div class="pl-period-chips" role="tablist" aria-label="손익 흐름 기간 선택">' + periodBtns + '</div></div>';
+  const periodTitle = flowPeriodLabel(basis, b.asOf) + (basis === "annual" ? " 회계연도" : "");
   const rev = b && isNum(b.revenue) ? b.revenue : null;
   const usable = !!(b && rev && isNum(b.grossProfit) && isNum(b.operatingIncome));
   if (!usable) {
     let extra = "";
     if (b && isNum(b.sellingGeneralAndAdministration)) {
       extra = '<p class="note">공시된 판매관리비: <b class="num">' + finCompact(b.sellingGeneralAndAdministration, cur) + "</b>" + (b.asOf ? " · " + esc(String(b.asOf).slice(0, 7)) + " 기준" : "") + "</p>";
+    } else if (b && isNum(b.operatingIncome)) {
+      extra = '<p class="note">공시된 영업이익: <b class="num">' + finCompact(b.operatingIncome, cur) + "</b>" + (b.asOf ? " · " + esc(String(b.asOf).slice(0, 7)) + " 기준" : "") + "</p>";
     }
-    return title + '<div class="pl-card pl-empty" id="pl-flow-card"><div class="pl-empty-fox">' + foxSvg("normal", undefined, 54) + '</div>' +
+    return title + '<div class="pl-card pl-empty" id="pl-flow-card">' + controls +
+      '<div class="pl-empty-row"><div class="pl-empty-fox">' + foxSvg("normal", undefined, 54) + '</div>' +
       '<div class="pl-empty-text"><b>손익 흐름을 그릴 수 없어요</b>' +
-      '<p>이 종목은 매출원가·매출총이익·영업이익 구조가 공시되지 않아 손익 흐름 카드를 표시하지 않습니다. (금융주 등은 해당 항목이 없습니다)</p>' + extra + "</div></div>";
+      '<p>이 기간은 매출원가·매출총이익·영업이익 구조가 공시되지 않아 손익 흐름 카드를 표시하지 않습니다. (금융주 등은 해당 항목이 없습니다)</p>' + extra + "</div></div>" +
+      '<p class="pl-source">' + srcLine + '</p></div>';
   }
   const rawCost = isNum(b.costOfRevenue) ? b.costOfRevenue : (rev - b.grossProfit);
   // Yahoo 가 매출원가 없이 매출총이익을 매출과 같게(100%) 공시하는 종목 — 0원 원가로 단정하지 않고 "미공시"로 표시
@@ -2167,14 +2269,14 @@ function detailProfitFlowHtml(it) {
   const barHtml = segs.length ? '<div class="pl-comp-bar" role="img" aria-label="매출 100% 구성">' +
     segs.map(x => '<i style="width:' + (Math.max(0, x.v) / segTotal * 100).toFixed(1) + '%;background:' + x.c + '" title="' + x.k + " " + x.v.toFixed(1) + '%"></i>').join("") + "</div>" +
     '<div class="pl-legend">' + segs.map(x => '<span><i style="background:' + x.c + '"></i>' + x.k + ' <b class="num">' + x.v.toFixed(1) + '%</b></span>').join("") + "</div>" : "";
-  const basisTxt = (b.basis === "quarterly" ? "최근 분기" : "최근 회계연도") + (b.asOf ? " · " + String(b.asOf).slice(0, 7) : "");
+  const basisTxt = flowPeriodLabel(basis, b.asOf) + " · 매출 = 100%";
   const foxMood = opPct != null && opPct < 0 ? "dizzy" : opPct != null && opPct >= 20 ? "cool" : opPct != null && opPct >= 5 ? "happy" : "normal";
   const tip = "매출 " + finCompact(rev, cur) + " — " + (cost == null ? "매출원가가 공시되지 않아(매출총이익=매출)" : "원가 " + pctTxt(cost) + "를 빼고 매출총이익률 " + (isNum(grossPct) ? grossPct.toFixed(1) + "%" : "—")) +
     ", 영업비용 " + pctTxt(opex) + "(연구개발 " + (rnd != null ? pctTxt(rnd) : "—") + " · 판관비 " + (sga != null ? pctTxt(sga) : "—") + (showOther ? " · 기타 " + pctTxt(otherOpex) : "") + ")를 쓰고도 " +
     (opPct != null && opPct >= 0 ? "영업이익률 " + opPct.toFixed(1) + "%를 남겼어요." : "영업손실 " + (opPct != null ? Math.abs(opPct).toFixed(1) + "%" : "—") + "을 냈어요.");
   return title +
-    '<div class="pl-card" id="pl-flow-card">' +
-      '<div class="pl-head"><div class="pl-title">매출 → 원가·총이익 → 비용 → 이익 흐름</div><span class="badge badge-slate">' + esc(basisTxt) + " · 매출 = 100%</span></div>" +
+    '<div class="pl-card" id="pl-flow-card">' + controls +
+      '<div class="pl-head"><div class="pl-title">' + esc(periodTitle) + ' 매출 → 원가·총이익 → 비용 → 이익 흐름</div><span class="badge badge-slate">' + esc(basisTxt) + "</span></div>" +
       '<div class="pl-stage pl-rev"><div class="pl-label">① 총매출</div><div class="pl-amount num">' + finCompact(rev, cur) + '</div><div class="pl-ratio num">100%</div></div>' +
       '<div class="pl-arrow" aria-hidden="true">▼</div>' +
       '<div class="pl-duo">' +
@@ -2193,7 +2295,56 @@ function detailProfitFlowHtml(it) {
       '<div class="pl-stage pl-op"><div class="pl-label">⑤ 영업이익</div><div class="pl-amount num">' + finCompact(op, cur) + '</div><div class="pl-ratio num">영업이익률 ' + (isNum(opPct) ? opPct.toFixed(1) + "%" : "—") + "</div></div>" +
       barHtml +
       '<div class="pl-foot"><div class="pl-foot-fox">' + foxSvg(foxMood, undefined, 54) + '</div><div class="pl-foot-text">' + esc(tip) + "</div></div>" +
+      '<p class="pl-source">' + srcLine + '</p>' +
     "</div>";
+}
+
+function finMetricChipsHtml(metric) {
+  const opts = [["revop", "매출·영업이익"], ["net", "순이익"], ["opm", "영업이익률(%)"], ["npm", "순이익률(%)"]];
+  return '<div class="fin-metric-bar"><span class="fin-metric-label">📈 추이 차트 지표</span><div class="seg seg-sm" role="tablist" aria-label="재무 추이 차트 지표">' +
+    opts.map(o => '<button type="button" class="' + (metric === o[0] ? "active" : "") + '" data-action="fin-metric" data-val="' + o[0] + '" aria-pressed="' + (metric === o[0] ? "true" : "false") + '">' + o[1] + '</button>').join("") +
+    '</div></div>';
+}
+function finMetricTitle(metric) {
+  return { revop: "매출·영업이익", net: "순이익", opm: "영업이익률", npm: "순이익률" }[metric] || "매출·영업이익";
+}
+function finMetricLegend(metric) {
+  if (metric === "net") return '<span class="fin-legend"><span><i style="background:#0891b2"></i>순이익</span></span>';
+  if (metric === "opm") return '<span class="fin-legend"><span><i style="background:#7c3aed"></i>영업이익률(%)</span></span>';
+  if (metric === "npm") return '<span class="fin-legend"><span><i style="background:#db2777"></i>순이익률(%)</span></span>';
+  return '<span class="fin-legend"><span><i style="background:#4f46e5"></i>매출</span><span><i style="background:#059669"></i>영업이익</span></span>';
+}
+
+function detailFinBodyHtml(it) {
+  const f = it.financials || {};
+  const cur = f.currency || it.currency;
+  const metric = (state.detail.finMetric === "net" || state.detail.finMetric === "opm" || state.detail.finMetric === "npm") ? state.detail.finMetric : "revop";
+  const cards = [
+    ["매출액", finCompact(f.revenue, cur), f.fiscalYearEnd ? "최근 회계연도 " + f.fiscalYearEnd.slice(0, 4) + "년" : "", "revop"],
+    ["영업이익", finCompact(f.operatingIncome, cur), "", "revop"],
+    ["순이익", finCompact(f.netIncome, cur), "", "net"],
+    ["영업이익률", isNum(f.operatingMargin) ? f.operatingMargin.toFixed(1) + "%" : "—", "TTM 기준", "opm"],
+    ["순이익률", isNum(f.netMargin) ? f.netMargin.toFixed(1) + "%" : "—", "TTM 기준", "npm"],
+    ["PER", isNum(f.per) ? f.per.toFixed(1) + "배" : "—", f.perAsOf ? f.perAsOf + " 기준" : ""],
+    ["PBR", isNum(f.pbr) ? f.pbr.toFixed(2) + "배" : "—", f.pbrBasis || "주가순자산비율"],
+    ["ROE", isNum(f.roe) ? f.roe.toFixed(1) + "%" : "—", f.roeBasis || "자기자본이익률"],
+    ["부채비율", isNum(f.debtRatio) ? f.debtRatio.toFixed(1) + "%" : "—", isNum(f.debtToAssets) ? "부채/자산 " + f.debtToAssets.toFixed(1) + "%" : "부채/자본"],
+    ["배당수익률", isNum(f.dividendYield) ? f.dividendYield.toFixed(2) + "%" : "—", ""],
+  ].map(c => {
+    const clickable = !!c[3];
+    const attrs = clickable ? ' data-action="fin-metric" data-val="' + c[3] + '" role="button" tabindex="0" aria-pressed="' + (metric === c[3] ? "true" : "false") + '"' : "";
+    return '<div class="detail-stat' + (clickable ? ' stat-clickable' + (metric === c[3] ? ' active' : '') : '') + '"' + attrs + '><div class="ds-label">' + c[0] + '</div><div class="ds-value num">' + esc(c[1]) + '</div>' + (c[2] ? '<div class="ds-sub">' + esc(c[2]) + '</div>' : '') + '</div>';
+  }).join("");
+  const legend = finMetricLegend(metric);
+  const mTitle = finMetricTitle(metric);
+  // 차트 기본 제목: 연간 매출·영업이익 / 최근 분기 매출·영업이익 (지표 칩을 누르면 제목·범례·막대가 바뀐다)
+  const annChart = '<div class="fin-chart-card"><div class="fin-chart-title">연간 ' + mTitle + legend + '</div>' + (finBarsSvg(f.annual, cur, "연간", metric) || '<div class="fin-empty">연간 ' + mTitle + ' 데이터가 없습니다.</div>') + '</div>';
+  const qChart = '<div class="fin-chart-card"><div class="fin-chart-title">최근 분기 ' + mTitle + legend + '</div>' + (finBarsSvg(f.quarterly, cur, "분기", metric) || '<div class="fin-empty">분기 ' + mTitle + ' 데이터가 없습니다.</div>') + '</div>';
+  return detailProfitFlowHtml(it) +
+    '<div class="detail-stats fin-stats">' + cards + '</div>' +
+    finMetricChipsHtml(metric) +
+    '<div class="fin-charts">' + annChart + qChart + '</div>' +
+    '<p class="note mt-8">출처: ' + esc(f.source || "Yahoo Finance") + (f.asOf ? ' · 최근 분기 ' + esc(f.asOf) : '') + (f.disclosureLabel ? ' · ' + esc(f.disclosureLabel) : '') + (f.fetchedAt ? ' · 수집 ' + esc(kst(f.fetchedAt)) : '') + ' · 수집하지 못한 항목은 — 로 표시하며 추정값으로 채우지 않습니다.</p>';
 }
 
 function detailFinancialsHtml(it) {
@@ -2206,27 +2357,17 @@ function detailFinancialsHtml(it) {
   if (!hasAny) {
     return sectionTitle + '<div class="chart-empty">이 종목은 무료 공개 데이터에서 재무 지표를 수집하지 못했습니다. 추정값으로 채우지 않습니다.</div>';
   }
-  const cur = f.currency || it.currency;
-  const cards = [
-    ["매출액", finCompact(f.revenue, cur), f.fiscalYearEnd ? "최근 회계연도 " + f.fiscalYearEnd.slice(0, 4) + "년" : ""],
-    ["영업이익", finCompact(f.operatingIncome, cur), ""],
-    ["순이익", finCompact(f.netIncome, cur), ""],
-    ["영업이익률", isNum(f.operatingMargin) ? f.operatingMargin.toFixed(1) + "%" : "—", "TTM 기준"],
-    ["순이익률", isNum(f.netMargin) ? f.netMargin.toFixed(1) + "%" : "—", "TTM 기준"],
-    ["PER", isNum(f.per) ? f.per.toFixed(1) + "배" : "—", f.perAsOf ? f.perAsOf + " 기준" : ""],
-    ["PBR", isNum(f.pbr) ? f.pbr.toFixed(2) + "배" : "—", f.pbrBasis || "주가순자산비율"],
-    ["ROE", isNum(f.roe) ? f.roe.toFixed(1) + "%" : "—", "자기자본이익률"],
-    ["부채비율", isNum(f.debtRatio) ? f.debtRatio.toFixed(1) + "%" : "—", isNum(f.debtToAssets) ? "부채/자산 " + f.debtToAssets.toFixed(1) + "%" : "부채/자본"],
-    ["배당수익률", isNum(f.dividendYield) ? f.dividendYield.toFixed(2) + "%" : "—", ""],
-  ].map(c => '<div class="detail-stat"><div class="ds-label">' + c[0] + '</div><div class="ds-value num">' + esc(c[1]) + '</div>' + (c[2] ? '<div class="ds-sub">' + esc(c[2]) + '</div>' : '') + '</div>').join("");
-  const legend = '<span class="fin-legend"><span><i style="background:#4f46e5"></i>매출</span><span><i style="background:#059669"></i>영업이익</span></span>';
-  const annChart = '<div class="fin-chart-card"><div class="fin-chart-title">연간 매출·영업이익' + legend + '</div>' + (finBarsSvg(f.annual, cur, "연간") || '<div class="fin-empty">연간 손익 데이터가 없습니다.</div>') + '</div>';
-  const qChart = '<div class="fin-chart-card"><div class="fin-chart-title">최근 분기 매출·영업이익' + legend + '</div>' + (finBarsSvg(f.quarterly, cur, "분기") || '<div class="fin-empty">분기 손익 데이터가 없습니다.</div>') + '</div>';
-  return sectionTitle +
-    detailProfitFlowHtml(it) +
-    '<div class="detail-stats fin-stats">' + cards + '</div>' +
-    '<div class="fin-charts">' + annChart + qChart + '</div>' +
-    '<p class="note mt-8">출처: ' + esc(f.source || "Yahoo Finance") + (f.asOf ? ' · 최근 분기 ' + esc(f.asOf) : '') + (f.fetchedAt ? ' · 수집 ' + esc(kst(f.fetchedAt)) : '') + ' · 수집하지 못한 항목은 — 로 표시하며 추정값으로 채우지 않습니다.</p>';
+  const dartBadge = f.dataSource === "DART" ? ' <span class="badge badge-dart">OPEN DART 공식 공시</span>' : "";
+  const dartTitle = f.dataSource === "DART"
+    ? '<div class="detail-section-title">📊 재무분석' + dartBadge + '</div>'
+    : sectionTitle;
+  return dartTitle + '<div id="detail-fin-body">' + detailFinBodyHtml(it) + '</div>';
+}
+
+function updateDetailFin() {
+  const box = $("#detail-fin-body");
+  const it = state.detail.symbol ? BY_SYMBOL[state.detail.symbol] : null;
+  if (box && it) box.innerHTML = detailFinBodyHtml(it);
 }
 
 function updateDetailChart() {
@@ -2281,6 +2422,9 @@ function openDetail(sym) {
   state.detail.symbol = sym;
   state.detail.range = "2y";
   state.detail.showMA = true;
+  state.detail.flowBasis = "annual";
+  state.detail.flowDate = null;
+  state.detail.finMetric = "revop";
   renderDetailModal();
 }
 function closeDetail() {
@@ -3080,6 +3224,19 @@ document.addEventListener("click", function (ev) {
     state.detail.range = el.getAttribute("data-val") || "2y";
     updateDetailChart(); return;
   }
+  if (action === "flow-basis") {
+    state.detail.flowBasis = el.getAttribute("data-val") === "quarterly" ? "quarterly" : "annual";
+    state.detail.flowDate = null;
+    updateDetailFin(); return;
+  }
+  if (action === "flow-period") {
+    state.detail.flowDate = el.getAttribute("data-val") || null;
+    updateDetailFin(); return;
+  }
+  if (action === "fin-metric") {
+    state.detail.finMetric = el.getAttribute("data-val") || "revop";
+    updateDetailFin(); return;
+  }
   if (action === "detail-ma-toggle") {
     state.detail.showMA = state.detail.showMA === false;
     updateDetailChart(); return;
@@ -3294,6 +3451,9 @@ document.addEventListener("keydown", function (ev) {
   if (ev.key === "Enter" && ev.target instanceof Element && ev.target.classList.contains("stock-card")) {
     const sym = ev.target.getAttribute("data-sym");
     if (sym) openDetail(sym);
+  }
+  if (ev.key === "Enter" && ev.target instanceof Element && ev.target.classList.contains("stat-clickable")) {
+    ev.target.click();
   }
 });
 

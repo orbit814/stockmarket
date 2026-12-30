@@ -24,6 +24,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -33,6 +34,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+
+import dart_client as dart
 
 try:  # lxml 이 있으면 깨진 XML 도 복구해서 읽는다 (GitHub Actions 에서 설치됨)
     from lxml import etree as LET  # type: ignore
@@ -2289,7 +2292,8 @@ def _merge_fin_periods(ts: dict, prefix: str) -> list[dict]:
     return out
 
 
-def _build_fin_breakdown(annual: list[dict], quarterly: list[dict]) -> dict | None:
+def _build_fin_breakdown(annual: list[dict], quarterly: list[dict],
+                         source: str = "Yahoo Finance fundamentals-timeseries") -> dict | None:
     """손익 흐름 카드용 상세 블록(최신 연간 우선, 없으면 최신 분기).
 
     총매출 → 매출원가 / 매출총이익 → 영업비용(연구개발비 + 판관비) → 영업이익.
@@ -2341,7 +2345,7 @@ def _build_fin_breakdown(annual: list[dict], quarterly: list[dict]) -> dict | No
                 "rndRatio": ratio(rnd),
                 "sgaRatio": ratio(sga),
                 "opexRatio": ratio(opex),
-                "source": "Yahoo Finance fundamentals-timeseries",
+                "source": source,
             }
         return None
 
@@ -2448,6 +2452,7 @@ def fetch_financials(symbol: str, session: requests.Session | None = None) -> di
     summary_src = latest_annual or latest_q or {}
     breakdown = _build_fin_breakdown(annual, quarterly)
     fin = {
+        "breakdownPeriods": _fin_period_rows(annual, quarterly, "Yahoo Finance fundamentals-timeseries"),
         "asOf": (latest_q or latest_annual or {}).get("date"),
         "fiscalYearEnd": (latest_annual or {}).get("date"),
         "currency": currency,
@@ -2483,30 +2488,94 @@ def fetch_financials(symbol: str, session: requests.Session | None = None) -> di
     return fin
 
 
+def _fin_period_rows(annual: list[dict], quarterly: list[dict], source: str) -> dict:
+    """손익 흐름 카드의 [연간]/[분기] 전환용 기간별 상세 목록.
+
+    annual·quarterly 각 기간 행에 이미 매출원가·매출총이익·연구개발비·판관비가 들어 있으므로
+    프론트엔드가 기간 선택 칩으로 바로 손익 흐름도를 그릴 수 있게 기간 라벨과 함께 정리한다.
+    """
+    def pack(rows: list[dict], basis: str) -> list[dict]:
+        out = []
+        for r in rows or []:
+            row_date = r.get("date")
+            if not row_date:
+                continue
+            out.append({
+                "basis": basis, "date": row_date,
+                "revenue": r.get("revenue"), "costOfRevenue": r.get("costOfRevenue"),
+                "grossProfit": r.get("grossProfit"),
+                "researchAndDevelopment": r.get("researchAndDevelopment"),
+                "sellingGeneralAndAdministration": r.get("sellingGeneralAndAdministration"),
+                "operatingIncome": r.get("operatingIncome"), "netIncome": r.get("netIncome"),
+                "grossMargin": r.get("grossMargin"), "operatingMargin": r.get("operatingMargin"),
+                "netMargin": r.get("netMargin"),
+            })
+        return out
+    return {"source": source, "annual": pack(annual, "annual"), "quarterly": pack(quarterly, "quarterly")}
+
+
+def fetch_financials_dart(item: dict, session: requests.Session | None = None,
+                          api_key: str | None = None, now: datetime | None = None,
+                          pause: float = 0.0) -> dict:
+    """국내 종목 하나의 재무분석 블록을 OPEN DART 공식 공시에서 만든다(8차 업그레이드).
+
+    DART 가 제공하지 않는 PER·배당수익률·다음 실적 발표일은 직전 저장값(prev financials)을 유지한다.
+    """
+    prev = item.get("financials") if isinstance(item.get("financials"), dict) else {}
+    fin = dart.fetch_dart_financials(
+        item["symbol"], price=item.get("price"), session=session, key=api_key,
+        prev=prev, now=now, pause=pause,
+    )
+    fin["breakdown"] = _build_fin_breakdown(fin.get("annual") or [], fin.get("quarterly") or [],
+                                            source=fin.get("source"))
+    fin["breakdownPeriods"] = _fin_period_rows(fin.get("annual") or [], fin.get("quarterly") or [],
+                                               fin.get("source"))
+    return fin
+
+
 def update_fundamentals(data: dict, session: requests.Session | None = None,
                         status: dict | None = None, sleep: float = 0.0) -> dict:
-    """추적 종목(미국 대형주 + 국내 주식)의 재무분석 블록과 PER·실적 일정을 갱신한다. 실패 시 직전 값 유지."""
+    """추적 종목(미국 대형주 + 국내 주식)의 재무분석 블록과 PER·실적 일정을 갱신한다. 실패 시 직전 값 유지.
+
+    OPENDART_API_KEY 가 있으면 국내 주식은 금융감독원 OPEN DART 공식 공시 재무제표를 우선 사용하고,
+    키가 없거나 DART 수집이 실패한 종목은 기존 Yahoo 파이프라인으로 폴백한다.
+    """
     session = session or default_session()
     status = status if status is not None else {}
     leaders = data.get("leaders") or {}
     targets = list(leaders.get("mega") or []) + [k for k in leaders.get("kr") or [] if k.get("kind") == "stock"]
+    dart_key = dart.api_key()
     ok = fail = 0
+    dart_ok = dart_fail = 0
     for item in targets:
-        try:
-            fin = fetch_financials(item["symbol"], session=session)
+        sym = str(item.get("symbol") or "")
+        is_kr = item.get("market") == "KR" or sym.endswith((".KS", ".KQ"))
+        fin = None
+        if dart_key and is_kr:
+            try:
+                fin = fetch_financials_dart(item, session=session, api_key=dart_key, pause=sleep)
+                dart_ok += 1
+            except Exception:
+                dart_fail += 1
+        if fin is None:
+            try:
+                fin = fetch_financials(sym, session=session)
+                ok += 1
+            except Exception:
+                item.setdefault("peRatio", None)
+                fail += 1
+        if fin is not None:
             item["financials"] = fin
             if fin.get("per") is not None:
                 item["peRatio"] = fin["per"]
                 item["peAsOf"] = fin.get("perAsOf")
             else:
                 item.setdefault("peRatio", None)
-            ok += 1
-        except Exception:
-            item.setdefault("peRatio", None)
-            fail += 1
         if sleep:
             time.sleep(sleep)
     status["yahoo:fundamentals"] = f"ok ({ok} ok, {fail} fallback)"
+    if dart_key:
+        status["dart:financials"] = f"ok ({dart_ok} ok, {dart_fail} fallback)"
     # 실적 발표 일정 (재무 블록의 earningsDate 에서 모음)
     earn = []
     for k in targets:
@@ -3236,7 +3305,29 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
             "stage": (data.get("risk") or {}).get("stage")}
 
 
+def _load_dotenv(path: Path | None = None) -> None:
+    """로컬 `.env`(있으면)의 KEY=VALUE 를 환경변수로 올린다. 이미 있는 환경변수는 덮지 않는다.
+
+    API 키는 코드에 적지 않고 .env(gitignore) 또는 GitHub Actions secret 으로만 주입한다.
+    """
+    p = path or (ROOT / ".env")
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and k not in os.environ:
+            os.environ[k] = v
+
+
 def main(argv: list[str] | None = None) -> int:
+    _load_dotenv()
     parser = argparse.ArgumentParser(description="시장지표 대시보드 데이터 갱신")
     parser.add_argument("--data", default=str(DEFAULT_DATA_PATH), help="market_data.json 경로")
     parser.add_argument("--skip-leaders", action="store_true", help="주도주 ETF/빅테크 갱신 건너뛰기")
