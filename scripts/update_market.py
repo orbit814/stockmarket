@@ -321,6 +321,39 @@ GURU_NAMES = [
     "워런 버핏", "버핏", "빌 애크먼", "스탠리 드러켄밀러", "레이 달리오", "하워드 막스",
     "마이클 버리", "칼 아이칸", "데이비드 테퍼", "댄 로브", "캐시 우드", "조지 소로스", "피터 린치",
 ]
+
+# 6차 업그레이드: 산업·기업 리포트 피드 (Google News RSS 산업·섹터별 검색)
+REPORT_FEEDS = [
+    {"sector": "반도체", "query": "반도체 산업 전망 리포트"},
+    {"sector": "AI", "query": "AI 인공지능 산업 전망"},
+    {"sector": "2차전지", "query": "2차전지 배터리 산업 전망"},
+    {"sector": "바이오", "query": "바이오 제약 산업 전망"},
+    {"sector": "자동차", "query": "자동차 전기차 산업 전망"},
+    {"sector": "금융", "query": "은행 증권 금융 산업 전망"},
+    {"sector": "거시", "query": "증권 리서치 거시경제 전망"},
+]
+REPORT_SECTORS = [f["sector"] for f in REPORT_FEEDS]
+# 리서치 바로가기 링크 (증권사·산업 리포트 원문 모음)
+RESEARCH_LINKS = [
+    {"name": "한경 컨센서스", "url": "https://consensus.hankyung.com/",
+     "desc": "국내 증권사 기업 리포트·실적 컨센서스"},
+    {"name": "네이버 금융 리서치", "url": "https://finance.naver.com/research/",
+     "desc": "증권사 산업·기업 리포트 모음"},
+]
+
+# 6차 업그레이드: 종목별 재무분석 (Yahoo fundamentals-timeseries + quoteSummary)
+FIN_TS_URL = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/"
+QUOTE_SUMMARY_URL = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/"
+QUOTE_SUMMARY_MODULES = "defaultKeyStatistics,summaryDetail,financialData,calendarEvents,price"
+FIN_TS_TYPES = [
+    "annualOperatingRevenue", "quarterlyOperatingRevenue",
+    "annualOperatingIncome", "quarterlyOperatingIncome",
+    "annualNetIncome", "quarterlyNetIncome",
+    "annualPeRatio", "quarterlyPeRatio",
+    "annualTotalDebt", "quarterlyTotalDebt",
+    "annualTotalAssets", "quarterlyTotalAssets",
+    "annualStockholdersEquity", "quarterlyStockholdersEquity",
+]
 CATEGORY_KEYWORDS = [
     ("연준·금리", ["연준", "fomc", "금리", "파월", "국채", "연방준비"]),
     ("트럼프·정책", ["트럼프", "관세", "백악관", "행정명령"]),
@@ -778,11 +811,11 @@ def fetch_cnn_fear_greed(session: requests.Session | None = None) -> dict:
 
 def fetch_google_news(query: str, default_category: str,
                       session: requests.Session | None = None,
-                      timeout: int = TIMEOUT) -> list[dict]:
+                      timeout: int = TIMEOUT, window: str = "2d") -> list[dict]:
     """Google News RSS 검색 결과를 뉴스 아이템 목록으로 변환한다."""
     s = session or default_session()
     url = "https://news.google.com/rss/search"
-    params = {"q": f"{query} when:2d", "hl": "ko", "gl": "KR", "ceid": "KR:ko"}
+    params = {"q": f"{query} when:{window}", "hl": "ko", "gl": "KR", "ceid": "KR:ko"}
     r = s.get(url, params=params, timeout=timeout)
     r.raise_for_status()
     text = r.content.decode("utf-8", errors="ignore")
@@ -928,6 +961,68 @@ def merge_news(existing: list[dict], fresh: list[dict], now: datetime | None = N
             break
     for i, it in enumerate(merged):
         it["displayTier"] = i
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# 6차 업그레이드: 산업·기업 리포트 (Google News RSS 섹터별 검색)
+# ---------------------------------------------------------------------------
+def build_live_reports(feeds: list[dict] | None = None,
+                       session: requests.Session | None = None,
+                       per_feed: int = 8, window: str = "7d") -> list[dict]:
+    """섹터별 검색어로 Google News RSS 를 모아 리포트 카드 목록을 만든다."""
+    feeds = feeds or REPORT_FEEDS
+    raw: list[dict] = []
+    errors: list[str] = []
+    for cfg in feeds:
+        try:
+            got = fetch_google_news(cfg["query"], cfg["sector"], session=session, window=window)
+            for it in got[:per_feed]:
+                it = dict(it)
+                it["sector"] = cfg["sector"]
+                raw.append(it)
+        except Exception as exc:  # 한 섹터 실패는 전체 실패로 보지 않는다
+            errors.append(f"{cfg['sector']}: {exc}")
+    raw.sort(key=lambda x: x.get("publishedAt") or "", reverse=True)
+    seen: set[str] = set()
+    out: list[dict] = []
+    for it in raw:
+        key = _norm_title(it.get("title", ""))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "id": "rep-" + hashlib.sha1((it["title"] + "|" + it["url"]).encode("utf-8")).hexdigest()[:10],
+            "sector": it["sector"],
+            "title": it["title"],
+            "source": it.get("source") or "Google News",
+            "sourceLabel": f"{it.get('source') or 'Google News'} · Google News",
+            "url": it["url"],
+            "publishedAt": it["publishedAt"],
+        })
+    if not out:
+        raise ValueError("; ".join(errors) or "no reports")
+    return out[:60]
+
+
+def merge_reports(existing: list[dict], fresh: list[dict], now: datetime | None = None,
+                  max_items: int = 60, keep_days: int = 21) -> list[dict]:
+    """새 리포트를 앞에 두고 최근 keep_days 일 이내의 기존 리포트를 중복 없이 이어 붙인다."""
+    now = now or now_utc()
+    cutoff = now - timedelta(days=keep_days)
+    merged: list[dict] = []
+    seen: set[str] = set()
+    for it in list(fresh or []) + list(existing or []):
+        key = _norm_title(it.get("title", ""))
+        if not key or key in seen:
+            continue
+        pub = parse_iso(it.get("publishedAt"))
+        if not pub or pub < cutoff:
+            continue
+        seen.add(key)
+        merged.append(dict(it))
+        if len(merged) >= max_items:
+            break
     return merged
 
 
@@ -2025,9 +2120,277 @@ def fetch_pe_ratio(symbol: str, session: requests.Session | None = None) -> dict
     return {"peRatio": round(float(last["reportedValue"]["raw"]), 2), "peAsOf": last.get("asOfDate")}
 
 
+def _raw_num(v) -> float | None:
+    """Yahoo 응답의 {"raw": 숫자} 또는 숫자를 float 로 꺼낸다."""
+    if isinstance(v, dict):
+        v = v.get("raw")
+    if isinstance(v, (int, float)) and math.isfinite(v):
+        return float(v)
+    return None
+
+
+def _fin_round(v: float | None) -> float | int | None:
+    """재무 금액 반올림 — 큰 금액은 정수로 줄여 JSON 크기를 아낀다."""
+    if v is None:
+        return None
+    return int(round(v)) if abs(v) >= 1000 else round(v, 4)
+
+
+def fetch_fundamentals_timeseries(symbol: str, session: requests.Session | None = None) -> dict:
+    """Yahoo fundamentals-timeseries 에서 연간·분기 손익/재무상태 계열을 모은다."""
+    s = session or default_session()
+    now = now_utc()
+    r = s.get(FIN_TS_URL + requests.utils.quote(symbol, safe=""), params={
+        "symbol": symbol, "type": ",".join(FIN_TS_TYPES),
+        "period1": int((now - timedelta(days=6 * 365)).timestamp()),
+        "period2": int((now + timedelta(days=30)).timestamp()),
+    }, timeout=TIMEOUT)
+    r.raise_for_status()
+    blocks = ((r.json().get("timeseries") or {}).get("result")) or []
+    out: dict[str, list[dict]] = {}
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        for key, arr in block.items():
+            if key in ("meta", "timestamp") or not isinstance(arr, list):
+                continue
+            rows = []
+            for v in arr:
+                if not isinstance(v, dict):
+                    continue
+                val = _raw_num(v.get("reportedValue"))
+                d = v.get("asOfDate")
+                if val is not None and d:
+                    rows.append({"date": str(d), "value": val, "currency": v.get("currencyCode")})
+            if rows:
+                rows.sort(key=lambda x: x["date"])
+                out[key] = rows
+    return out
+
+
+def _get_quote_crumb(session) -> str:
+    """Yahoo quoteSummary 인증용 crumb — 세션에 캐시해 종목마다 재요청하지 않는다."""
+    crumb = getattr(session, "_yh_crumb", None)
+    if crumb:
+        return crumb
+    try:
+        session.get("https://fc.yahoo.com", timeout=FRED_TIMEOUT)
+    except Exception:
+        pass  # 404 여도 쿠키만 받으면 된다
+    r = session.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=TIMEOUT)
+    r.raise_for_status()
+    crumb = (getattr(r, "text", "") or "").strip()
+    if not crumb or len(crumb) > 40 or "<" in crumb:
+        raise ValueError("crumb unavailable")
+    try:
+        session._yh_crumb = crumb
+    except Exception:
+        pass
+    return crumb
+
+
+def fetch_quote_summary(symbol: str, session: requests.Session | None = None) -> dict:
+    """Yahoo quoteSummary 에서 PER·PBR·ROE·부채비율·배당수익률·실적 발표일을 꺼낸다."""
+    s = session or default_session()
+    crumb = _get_quote_crumb(s)
+    r = s.get(QUOTE_SUMMARY_URL + requests.utils.quote(symbol, safe=""), params={
+        "modules": QUOTE_SUMMARY_MODULES, "crumb": crumb,
+    }, timeout=TIMEOUT)
+    r.raise_for_status()
+    result = ((r.json().get("quoteSummary") or {}).get("result")) or []
+    if not result:
+        raise ValueError(f"quoteSummary empty for {symbol}")
+    res = result[0] or {}
+    dks = res.get("defaultKeyStatistics") or {}
+    sd = res.get("summaryDetail") or {}
+    fd = res.get("financialData") or {}
+    pr = res.get("price") or {}
+    earning = (res.get("calendarEvents") or {}).get("earnings") or {}
+    e_dates = [e.get("fmt") for e in (earning.get("earningsDate") or [])
+               if isinstance(e, dict) and e.get("fmt")]
+    return {
+        "currency": pr.get("currency") or sd.get("currency") or fd.get("financialCurrency"),
+        "marketCap": _raw_num(sd.get("marketCap")),
+        "trailingPE": _raw_num(sd.get("trailingPE")),
+        "priceToBook": _raw_num(dks.get("priceToBook")),
+        "returnOnEquity": _raw_num(fd.get("returnOnEquity")),
+        "debtToEquity": _raw_num(fd.get("debtToEquity")),
+        "operatingMargins": _raw_num(fd.get("operatingMargins")),
+        "profitMargins": _raw_num(fd.get("profitMargins")),
+        "dividendYield": _raw_num(sd.get("dividendYield")),
+        "earningsDate": e_dates[0] if e_dates else None,
+        "earningsEstimate": bool(earning.get("isEarningsDateEstimate")) if e_dates else None,
+        "epsAverage": _raw_num(earning.get("earningsAverage")),
+        "revenueAverage": _raw_num(earning.get("revenueAverage")),
+    }
+
+
+def _merge_fin_periods(ts: dict, prefix: str) -> list[dict]:
+    """timeseries 의 연간/분기 손익 계열을 날짜 기준으로 합치고 이익률을 계산한다."""
+    dates: set[str] = set()
+    for key in ("OperatingRevenue", "OperatingIncome", "NetIncome"):
+        for r in ts.get(prefix + key, []):
+            dates.add(r["date"])
+
+    def val(key: str, date: str):
+        for r in ts.get(prefix + key, []):
+            if r["date"] == date:
+                return r["value"]
+        return None
+
+    out: list[dict] = []
+    for d in sorted(dates):
+        rev = val("OperatingRevenue", d)
+        op = val("OperatingIncome", d)
+        ni = val("NetIncome", d)
+        if rev is None and op is None and ni is None:
+            continue
+        row: dict = {"date": d, "revenue": _fin_round(rev),
+                     "operatingIncome": _fin_round(op), "netIncome": _fin_round(ni)}
+        if rev not in (None, 0) and op is not None:
+            row["operatingMargin"] = round(op / rev * 100.0, 2)
+        if rev not in (None, 0) and ni is not None:
+            row["netMargin"] = round(ni / rev * 100.0, 2)
+        out.append(row)
+    return out
+
+
+def fetch_financials(symbol: str, session: requests.Session | None = None) -> dict:
+    """한 종목의 재무분석 블록(연간/분기 손익 + PER·PBR·ROE·부채비율·배당수익률)을 만든다.
+
+    수집하지 못한 항목은 None 으로 두고 추정치·가짜 수치를 만들지 않는다.
+    아무 값도 얻지 못하면 ValueError 를 내서 호출부가 직전 값을 유지하게 한다.
+    """
+    s = session or default_session()
+    errors: list[str] = []
+    ts: dict = {}
+    try:
+        ts = fetch_fundamentals_timeseries(symbol, session=s)
+    except Exception as exc:
+        errors.append(f"timeseries: {exc}")
+    qs: dict = {}
+    try:
+        qs = fetch_quote_summary(symbol, session=s)
+    except Exception as exc:
+        errors.append(f"quoteSummary: {exc}")
+
+    annual = _merge_fin_periods(ts, "annual")[-4:]
+    quarterly = _merge_fin_periods(ts, "quarterly")[-5:]
+    latest_annual = annual[-1] if annual else None
+    latest_q = quarterly[-1] if quarterly else None
+
+    currency = qs.get("currency")
+    if not currency:
+        for key in ("annualOperatingRevenue", "annualNetIncome", "annualTotalAssets"):
+            for r in ts.get(key, []):
+                if r.get("currency"):
+                    currency = r["currency"]
+                    break
+            if currency:
+                break
+    currency = currency or ("KRW" if str(symbol).endswith((".KS", ".KQ")) else "USD")
+
+    # PER — 분기 PER(기존 peRatio) 우선, 없으면 quoteSummary trailingPE → fetch_pe_ratio
+    per = per_asof = None
+    qpe = ts.get("quarterlyPeRatio") or ts.get("annualPeRatio") or []
+    if qpe:
+        per = round(qpe[-1]["value"], 2)
+        per_asof = qpe[-1]["date"]
+    if per is None and qs.get("trailingPE") is not None:
+        per = round(qs["trailingPE"], 2)
+    if per is None:
+        try:
+            pe = fetch_pe_ratio(symbol, session=s)
+            per, per_asof = pe["peRatio"], pe.get("peAsOf")
+        except Exception as exc:
+            errors.append(f"peRatio: {exc}")
+
+    def _latest(key: str):
+        rows = ts.get(key) or []
+        return rows[-1] if rows else None
+
+    eq = _latest("annualStockholdersEquity")
+    debt = _latest("annualTotalDebt")
+    assets = _latest("annualTotalAssets")
+
+    roe = None
+    if qs.get("returnOnEquity") is not None:
+        roe = round(qs["returnOnEquity"] * 100.0, 2)
+    elif latest_annual and latest_annual.get("netIncome") is not None and eq and eq["value"] > 0:
+        roe = round(latest_annual["netIncome"] / eq["value"] * 100.0, 2)
+
+    debt_to_assets = None
+    if debt and assets and assets["value"] > 0:
+        debt_to_assets = round(debt["value"] / assets["value"] * 100.0, 2)
+    debt_ratio = None
+    if qs.get("debtToEquity") is not None:
+        debt_ratio = round(qs["debtToEquity"], 2)
+    elif debt_to_assets is not None:
+        debt_ratio = debt_to_assets
+
+    pbr = qs.get("priceToBook")
+    if pbr is not None and pbr < 0.05:  # Yahoo 가 값을 비울 때 0·동종 오류값을 넣는 경우가 있어 결측으로 본다
+        pbr = None
+    pbr_basis = None
+    if pbr is None and qs.get("marketCap") and eq and eq["value"] > 0:
+        pbr = qs["marketCap"] / eq["value"]
+        pbr_basis = "시가총액 ÷ 최근 자본총계"
+    pbr = round(pbr, 2) if pbr is not None else None
+
+    div_yield = None
+    if qs.get("dividendYield") is not None:
+        div_yield = round(qs["dividendYield"] * 100.0, 2)
+
+    op_margin = None
+    if qs.get("operatingMargins") is not None:
+        op_margin = round(qs["operatingMargins"] * 100.0, 2)
+    elif latest_annual:
+        op_margin = latest_annual.get("operatingMargin")
+    net_margin = None
+    if qs.get("profitMargins") is not None:
+        net_margin = round(qs["profitMargins"] * 100.0, 2)
+    elif latest_annual:
+        net_margin = latest_annual.get("netMargin")
+
+    summary_src = latest_annual or latest_q or {}
+    fin = {
+        "asOf": (latest_q or latest_annual or {}).get("date"),
+        "fiscalYearEnd": (latest_annual or {}).get("date"),
+        "currency": currency,
+        "annual": annual,
+        "quarterly": quarterly,
+        "revenue": summary_src.get("revenue"),
+        "operatingIncome": summary_src.get("operatingIncome"),
+        "netIncome": summary_src.get("netIncome"),
+        "operatingMargin": op_margin,
+        "netMargin": net_margin,
+        "per": per,
+        "perAsOf": per_asof,
+        "pbr": pbr,
+        "roe": roe,
+        "debtRatio": debt_ratio,
+        "debtToAssets": debt_to_assets,
+        "dividendYield": div_yield,
+        "earningsDate": qs.get("earningsDate"),
+        "earningsEstimate": qs.get("earningsEstimate"),
+        "epsAverage": _fin_round(qs.get("epsAverage")),
+        "revenueAverage": _fin_round(qs.get("revenueAverage")),
+        "source": "Yahoo Finance fundamentals-timeseries · quoteSummary",
+        "fetchedAt": iso_utc(now_utc()),
+    }
+    if pbr is not None and pbr_basis:
+        fin["pbrBasis"] = pbr_basis
+    has_data = bool(annual or quarterly or any(
+        fin.get(k) is not None for k in ("per", "pbr", "roe", "debtRatio", "dividendYield", "revenue")
+    ))
+    if not has_data:
+        raise ValueError("financials empty: " + "; ".join(errors)[:200])
+    return fin
+
+
 def update_fundamentals(data: dict, session: requests.Session | None = None,
                         status: dict | None = None, sleep: float = 0.0) -> dict:
-    """추적 종목(미국 대형주 + 국내 주식)의 분기 PER 을 갱신한다. 실패 시 직전 값 유지."""
+    """추적 종목(미국 대형주 + 국내 주식)의 재무분석 블록과 PER·실적 일정을 갱신한다. 실패 시 직전 값 유지."""
     session = session or default_session()
     status = status if status is not None else {}
     leaders = data.get("leaders") or {}
@@ -2035,9 +2398,13 @@ def update_fundamentals(data: dict, session: requests.Session | None = None,
     ok = fail = 0
     for item in targets:
         try:
-            pe = fetch_pe_ratio(item["symbol"], session=session)
-            item["peRatio"] = pe["peRatio"]
-            item["peAsOf"] = pe.get("peAsOf")
+            fin = fetch_financials(item["symbol"], session=session)
+            item["financials"] = fin
+            if fin.get("per") is not None:
+                item["peRatio"] = fin["per"]
+                item["peAsOf"] = fin.get("perAsOf")
+            else:
+                item.setdefault("peRatio", None)
             ok += 1
         except Exception:
             item.setdefault("peRatio", None)
@@ -2045,6 +2412,23 @@ def update_fundamentals(data: dict, session: requests.Session | None = None,
         if sleep:
             time.sleep(sleep)
     status["yahoo:fundamentals"] = f"ok ({ok} ok, {fail} fallback)"
+    # 실적 발표 일정 (재무 블록의 earningsDate 에서 모음)
+    earn = []
+    for k in targets:
+        fin = k.get("financials") or {}
+        if fin.get("earningsDate"):
+            earn.append({
+                "symbol": k.get("symbol"), "name": k.get("name") or k.get("symbol"),
+                "market": k.get("market") or ("KR" if str(k.get("symbol")).endswith(".KS") else "US"),
+                "date": fin["earningsDate"], "estimate": fin.get("earningsEstimate"),
+                "epsAverage": fin.get("epsAverage"), "revenueAverage": fin.get("revenueAverage"),
+            })
+    earn.sort(key=lambda e: (str(e.get("date")), str(e.get("symbol"))))
+    data["earnings"] = earn
+    data["earnings_meta"] = {
+        "updatedAt": iso_utc(now_utc()),
+        "source": "Yahoo Finance quoteSummary calendarEvents (다음 실적 발표일 · 추정 포함)",
+    }
     return status
 
 
@@ -2344,6 +2728,36 @@ def update_news(data: dict, session: requests.Session | None = None,
     return status
 
 
+def update_research(data: dict, session: requests.Session | None = None,
+                    status: dict | None = None, now: datetime | None = None) -> dict:
+    """6차 업그레이드: 산업·기업 리포트 피드(섹터별 Google News RSS)를 갱신한다.
+
+    실패하면 기존 reports 를 그대로 두고 status·meta 에 fallback 만 남긴다.
+    """
+    status = status if status is not None else {}
+    now = now or now_utc()
+    meta = data.setdefault("reports_meta", {})
+    meta.setdefault("sectors", REPORT_SECTORS)
+    meta.setdefault("links", RESEARCH_LINKS)
+    try:
+        fresh = build_live_reports(session=session)
+        merged = merge_reports(data.get("reports", []), fresh, now=now)
+        data["reports"] = merged
+        meta["fetchedAt"] = iso_utc(now)
+        meta["fetchedAtLabel"] = kst_label(iso_utc(now))
+        meta["status"] = "ok"
+        meta["source"] = "Google News RSS (산업·섹터별 검색)"
+        meta["sectors"] = REPORT_SECTORS
+        meta["links"] = RESEARCH_LINKS
+        meta["count"] = len(merged)
+        status["research:reports"] = f"ok ({len(fresh)} fetched, {len(merged)} shown)"
+    except Exception as exc:
+        meta["status"] = f"fallback: {str(exc)[:120]}"
+        meta["fetchedAt"] = iso_utc(now)
+        status["research:reports"] = f"fallback: {str(exc)[:120]}"
+    return status
+
+
 def update_calendar(data: dict, session: requests.Session | None = None,
                     status: dict | None = None, now: datetime | None = None) -> dict:
     """경제 캘린더 자동 보강.
@@ -2480,6 +2894,7 @@ def update_calendar(data: dict, session: requests.Session | None = None,
 def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Session | None = None,
                now: datetime | None = None, skip_leaders: bool = False,
                skip_news: bool = False, skip_calendar: bool = False,
+               skip_research: bool = False,
                sleep: float = 0.0, dry_run: bool = False) -> dict:
     """전체 갱신을 실행하고 JSON 파일에 저장한다. 요약 dict 를 반환."""
     data_path = Path(data_path)
@@ -2500,6 +2915,8 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
         update_calendar(data, session=session, status=status, now=now)
     if not skip_news:
         update_news(data, session=session, status=status, now=now)
+    if not skip_research:
+        update_research(data, session=session, status=status, now=now)
     data["updated_at"] = iso_utc(now)
     data["updated_at_kst"] = kst_label(iso_utc(now))
     data["update_status"] = {"updated_at": iso_utc(now), "sources": status}
@@ -2519,12 +2936,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-leaders", action="store_true", help="주도주 ETF/빅테크 갱신 건너뛰기")
     parser.add_argument("--skip-news", action="store_true", help="뉴스 갱신 건너뛰기")
     parser.add_argument("--skip-calendar", action="store_true", help="경제 캘린더 보강 건너뛰기")
+    parser.add_argument("--skip-research", action="store_true", help="산업 리포트 피드 갱신 건너뛰기")
     parser.add_argument("--sleep", type=float, default=0.15, help="Yahoo 요청 간 대기(초)")
     parser.add_argument("--dry-run", action="store_true", help="파일을 쓰지 않고 결과만 출력")
     args = parser.parse_args(argv)
     t0 = time.time()
     summary = run_update(args.data, skip_leaders=args.skip_leaders, skip_news=args.skip_news,
-                         skip_calendar=args.skip_calendar,
+                         skip_calendar=args.skip_calendar, skip_research=args.skip_research,
                          sleep=args.sleep, dry_run=args.dry_run)
     print(json.dumps({"summary": summary, "elapsed_sec": round(time.time() - t0, 1)},
                      ensure_ascii=False, indent=2))

@@ -959,9 +959,9 @@ def test_frontend_contains_fourth_upgrade_tabs_and_hooks():
         assert label in html, label
     assert "detail-modal-root" in html or "modal-root" in html
     assert "alert-banner" in html and "bottom-nav" in html
-    # CSS: 오르빗(ORBIT) 토큰 + 모바일 하단 탭바가 세로로 풀리지 않도록 grid/fixed 명시
+    # CSS: 오르빗(ORBIT) 토큰 + 모바일 하단 탭바가 세로로 풀리지 않도록 grid/fixed 명시 (6차에서 7탭으로 확장)
     for token in ("--brand: #4f46e5", ".heatmap-tile", ".detail-dialog", ".alert-banner", ".bottom-nav",
-                  "position: fixed", "grid-template-columns: repeat(6", "bottom: 0"):
+                  "position: fixed", "grid-template-columns: repeat(7, minmax(0, 1fr))", "bottom: 0"):
         assert token in css, token
     assert "#tab-home" not in app or "LEGACY_TABS" in app
 
@@ -1385,4 +1385,307 @@ def test_workflow_template_cron_denser_during_market_hours():
 def test_readme_documents_fifth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("5차 업그레이드", "시그널 레이더", "산점도", "준실시간", "LIVE", "30분"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 6차 업그레이드: 종목별 재무분석 · 산업 리포트 · 리서치·일정 탭 복원
+# ---------------------------------------------------------------------------
+def _ts_dict():
+    return {
+        "annualOperatingRevenue": [
+            {"date": "2023-12-31", "value": 1000.0, "currency": "USD"},
+            {"date": "2024-12-31", "value": 1200.0, "currency": "USD"},
+            {"date": "2025-12-31", "value": 1500.0, "currency": "USD"},
+        ],
+        "annualOperatingIncome": [
+            {"date": "2024-12-31", "value": 240.0, "currency": "USD"},
+            {"date": "2025-12-31", "value": 300.0, "currency": "USD"},
+        ],
+        "annualNetIncome": [
+            {"date": "2024-12-31", "value": 200.0, "currency": "USD"},
+            {"date": "2025-12-31", "value": 270.0, "currency": "USD"},
+        ],
+        "quarterlyOperatingRevenue": [
+            {"date": "2025-09-30", "value": 350.0, "currency": "USD"},
+            {"date": "2025-12-31", "value": 400.0, "currency": "USD"},
+        ],
+        "quarterlyOperatingIncome": [
+            {"date": "2025-09-30", "value": 70.0, "currency": "USD"},
+            {"date": "2025-12-31", "value": 80.0, "currency": "USD"},
+        ],
+        "quarterlyNetIncome": [
+            {"date": "2025-09-30", "value": 60.0, "currency": "USD"},
+            {"date": "2025-12-31", "value": 75.0, "currency": "USD"},
+        ],
+        "quarterlyPeRatio": [{"date": "2025-12-31", "value": 18.5, "currency": None}],
+        "annualStockholdersEquity": [{"date": "2025-12-31", "value": 900.0, "currency": "USD"}],
+        "annualTotalDebt": [{"date": "2025-12-31", "value": 450.0, "currency": "USD"}],
+        "annualTotalAssets": [{"date": "2025-12-31", "value": 1500.0, "currency": "USD"}],
+    }
+
+
+def _qs_dict():
+    return {
+        "currency": "USD", "marketCap": 2700.0, "trailingPE": 20.0, "priceToBook": 3.0,
+        "returnOnEquity": 0.30, "debtToEquity": 50.0, "operatingMargins": 0.20, "profitMargins": 0.18,
+        "dividendYield": 0.012, "earningsDate": "2026-02-01", "earningsEstimate": True,
+        "epsAverage": 1.2, "revenueAverage": 420.0,
+    }
+
+
+def test_fetch_fundamentals_timeseries_parses_blocks():
+    payload = {"timeseries": {"result": [
+        {"meta": {"symbol": ["TEST"]}, "timestamp": [1],
+         "annualOperatingRevenue": [
+             {"asOfDate": "2025-12-31", "reportedValue": {"raw": 1500.0}, "currencyCode": "USD"},
+             {"asOfDate": "2024-12-31", "reportedValue": {"raw": 1200.0}, "currencyCode": "USD"}]},
+        {"meta": {}, "quarterlyPeRatio": [
+            {"asOfDate": "2025-12-31", "reportedValue": {"raw": 18.5}}]},
+        {"meta": {}, "annualNetIncome": [{"asOfDate": "2025-12-31", "reportedValue": {}}]},
+    ]}}
+    sess = _FakeSession(_FakeResp(payload=payload))
+    ts = um.fetch_fundamentals_timeseries("TEST", session=sess)
+    assert [r["date"] for r in ts["annualOperatingRevenue"]] == ["2024-12-31", "2025-12-31"]
+    assert ts["quarterlyPeRatio"][0]["value"] == 18.5
+    assert "annualNetIncome" not in ts  # 값이 비어 있는 항목은 넣지 않는다
+
+
+def test_fetch_financials_builds_statements_and_ratios(monkeypatch):
+    monkeypatch.setattr(um, "fetch_fundamentals_timeseries", lambda sym, session=None: _ts_dict())
+    monkeypatch.setattr(um, "fetch_quote_summary", lambda sym, session=None: _qs_dict())
+    f = um.fetch_financials("TEST", session=object())
+    assert f["currency"] == "USD"
+    assert f["asOf"] == "2025-12-31" and f["fiscalYearEnd"] == "2025-12-31"
+    assert [r["date"] for r in f["annual"]] == ["2023-12-31", "2024-12-31", "2025-12-31"]
+    assert [r["date"] for r in f["quarterly"]] == ["2025-09-30", "2025-12-31"]
+    assert f["revenue"] == 1500 and f["operatingIncome"] == 300 and f["netIncome"] == 270
+    # 기간별 이익률은 매출/영업이익/순이익에서 직접 계산
+    assert f["annual"][-1]["operatingMargin"] == pytest.approx(20.0)
+    assert f["annual"][-1]["netMargin"] == pytest.approx(18.0)
+    assert f["quarterly"][-1]["operatingMargin"] == pytest.approx(20.0)
+    assert f["annual"][0]["operatingIncome"] is None
+    assert f["operatingMargin"] == pytest.approx(20.0) and f["netMargin"] == pytest.approx(18.0)
+    assert f["per"] == 18.5 and f["perAsOf"] == "2025-12-31"
+    assert f["pbr"] == 3.0 and "pbrBasis" not in f
+    assert f["roe"] == pytest.approx(30.0)
+    assert f["debtRatio"] == pytest.approx(50.0) and f["debtToAssets"] == pytest.approx(30.0)
+    assert f["dividendYield"] == pytest.approx(1.2)
+    assert f["earningsDate"] == "2026-02-01" and f["earningsEstimate"] is True
+    assert "Yahoo Finance" in f["source"]
+
+
+def test_fetch_financials_falls_back_without_quote_summary_and_keeps_nulls(monkeypatch):
+    monkeypatch.setattr(um, "fetch_fundamentals_timeseries", lambda sym, session=None: _ts_dict())
+
+    def qs_down(sym, session=None):
+        raise RuntimeError("quoteSummary down")
+
+    monkeypatch.setattr(um, "fetch_quote_summary", qs_down)
+    f = um.fetch_financials("TEST", session=object())
+    # quoteSummary 없이도 공시 수치에서 계산 가능한 비율만 계산한다
+    assert f["roe"] == pytest.approx(30.0)
+    assert f["debtRatio"] == pytest.approx(30.0)  # 부채/자산 450/1500
+    assert f["operatingMargin"] == pytest.approx(20.0)
+    assert f["per"] == 18.5
+    # 시가총액(배당·실적일)이 없으면 추정하지 않고 null 로 둔다
+    assert f["pbr"] is None
+    assert f["dividendYield"] is None
+    assert f["earningsDate"] is None
+
+
+def test_fetch_financials_derives_pbr_when_reported_value_missing(monkeypatch):
+    monkeypatch.setattr(um, "fetch_fundamentals_timeseries", lambda sym, session=None: _ts_dict())
+    qs = dict(_qs_dict())
+    qs["priceToBook"] = None  # 일부 종목(KR 등)은 quoteSummary 에 PBR 이 없다
+    monkeypatch.setattr(um, "fetch_quote_summary", lambda sym, session=None: qs)
+    f = um.fetch_financials("TEST", session=object())
+    assert f["pbr"] == pytest.approx(3.0)  # 시가총액 2700 ÷ 자본총계 900
+    assert f["pbrBasis"] == "시가총액 ÷ 최근 자본총계"
+    # 0 에 가까운 비정상 값은 결측으로 보고 계산값으로 대체한다
+    qs2 = dict(qs)
+    qs2["priceToBook"] = 0.0011
+    monkeypatch.setattr(um, "fetch_quote_summary", lambda sym, session=None: qs2)
+    f2 = um.fetch_financials("TEST", session=object())
+    assert f2["pbr"] == pytest.approx(3.0) and f2.get("pbrBasis")
+
+
+def test_fetch_financials_empty_sources_raises(monkeypatch):
+    monkeypatch.setattr(um, "fetch_fundamentals_timeseries", lambda sym, session=None: {})
+    monkeypatch.setattr(um, "fetch_quote_summary", lambda sym, session=None: {})
+
+    def no_pe(sym, session=None):
+        raise ValueError("no pe")
+
+    monkeypatch.setattr(um, "fetch_pe_ratio", no_pe)
+    with pytest.raises(ValueError):
+        um.fetch_financials("NONE", session=object())
+
+
+def test_update_fundamentals_stores_financials_earnings_and_fallback(monkeypatch):
+    data = {"leaders": {
+        "mega": [{"symbol": "GOOD", "name": "굿", "market": "US"},
+                 {"symbol": "BAD", "name": "배드", "market": "US",
+                  "financials": {"revenue": 111, "source": "prev"}}],
+        "kr": [{"symbol": "005930.KS", "name": "삼성전자", "kind": "stock", "market": "KR"},
+               {"symbol": "069500.KS", "name": "KODEX 200", "kind": "etf", "market": "KR"}],
+    }}
+
+    def fake_fin(sym, session=None):
+        if sym == "BAD":
+            raise RuntimeError("down")
+        out = dict(_qs_dict())
+        out.update({"asOf": "2025-12-31", "fiscalYearEnd": "2025-12-31", "annual": _ts_dict(),
+                    "quarterly": [], "revenue": 1500, "operatingIncome": 300, "netIncome": 270,
+                    "operatingMargin": 20.0, "netMargin": 18.0, "per": 18.5, "perAsOf": "2025-12-31",
+                    "pbr": 3.0, "roe": 30.0, "debtRatio": 50.0, "debtToAssets": 30.0,
+                    "dividendYield": 1.2, "epsAverage": 1.2, "revenueAverage": 420.0, "source": "test"})
+        if sym.endswith(".KS"):
+            out["currency"] = "KRW"
+        return out
+
+    monkeypatch.setattr(um, "fetch_financials", fake_fin)
+    status = {}
+    um.update_fundamentals(data, session=object(), status=status)
+    assert status["yahoo:fundamentals"] == "ok (2 ok, 1 fallback)"
+    assert data["leaders"]["mega"][0]["financials"]["revenue"] == 1500
+    assert data["leaders"]["mega"][0]["peRatio"] == 18.5
+    assert data["leaders"]["mega"][1]["financials"]["revenue"] == 111  # 실패 종목은 직전 재무 유지
+    assert data["leaders"]["kr"][0]["financials"]["earningsDate"] == "2026-02-01"
+    assert "financials" not in data["leaders"]["kr"][1]  # ETF 제외
+    earn = data["earnings"]
+    assert {e["symbol"] for e in earn} == {"GOOD", "005930.KS"}
+    assert all(e["date"] == "2026-02-01" for e in earn)
+    assert "earnings_meta" in data
+
+
+def test_build_live_reports_and_update_research(monkeypatch):
+    def fake_news(query, default_category, session=None, timeout=20, window="2d"):
+        assert window == "7d"
+        return [
+            {"title": f"{default_category} 산업 전망 리포트 A", "url": f"https://n.example/{default_category}/a",
+             "source": "테스트리서치", "publishedAt": "2026-12-29T01:00:00Z", "default_category": default_category},
+            {"title": "중복 산업 전망 리포트", "url": "https://n.example/dup", "source": "테스트리서치",
+             "publishedAt": "2026-12-28T01:00:00Z", "default_category": default_category},
+        ]
+
+    monkeypatch.setattr(um, "fetch_google_news", fake_news)
+    reports = um.build_live_reports(session=object())
+    sectors = {r["sector"] for r in reports}
+    assert sectors == set(um.REPORT_SECTORS)
+    assert len([r for r in reports if r["title"] == "중복 산업 전망 리포트"]) == 1  # 제목 중복 제거
+    assert all(r["id"].startswith("rep-") for r in reports)
+
+    data = {"reports": [], "reports_meta": {}}
+    status = {}
+    now = datetime(2026, 12, 30, 4, 0, tzinfo=timezone.utc)
+    um.update_research(data, session=object(), status=status, now=now)
+    assert status["research:reports"].startswith("ok")
+    assert data["reports_meta"]["status"] == "ok"
+    assert data["reports_meta"]["sectors"] == um.REPORT_SECTORS
+    assert len(data["reports_meta"]["links"]) == 2
+    assert data["reports_meta"]["links"][0]["url"] == "https://consensus.hankyung.com/"
+    assert data["reports_meta"]["links"][1]["url"] == "https://finance.naver.com/research/"
+    kept = len(data["reports"])
+
+    def boom(**kwargs):
+        raise RuntimeError("rss down")
+
+    monkeypatch.setattr(um, "build_live_reports", boom)
+    um.update_research(data, session=object(), status=status, now=now)
+    assert len(data["reports"]) == kept  # 실패 시 기존 리포트 유지
+    assert data["reports_meta"]["status"].startswith("fallback:")
+    assert status["research:reports"].startswith("fallback:")
+
+
+def test_repository_data_has_sixth_upgrade_financials_reports_and_earnings():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    stocks = data["leaders"]["mega"] + [k for k in data["leaders"]["kr"] if k.get("kind") == "stock"]
+    assert len(stocks) == 42
+    with_fin = [s for s in stocks if isinstance(s.get("financials"), dict)]
+    assert len(with_fin) >= 35
+    for s in with_fin:
+        f = s["financials"]
+        for key in ("annual", "quarterly", "revenue", "operatingIncome", "netIncome", "operatingMargin",
+                    "netMargin", "per", "pbr", "roe", "debtRatio", "dividendYield", "source"):
+            assert key in f, (s["symbol"], key)
+        assert len(f["annual"]) >= 1 and len(f["quarterly"]) >= 1
+        assert "Yahoo Finance" in f["source"]
+        for row in f["annual"] + f["quarterly"]:
+            assert set(row) >= {"date", "revenue", "operatingIncome", "netIncome"}
+            if row.get("revenue") not in (None, 0) and row.get("operatingIncome") is not None:
+                assert row["operatingMargin"] == pytest.approx(row["operatingIncome"] / row["revenue"] * 100, abs=0.02)
+        # 수집 못한 값은 null — 0·비현실적 기본값으로 채우지 않는다
+        assert f["pbr"] is None or f["pbr"] > 0
+        assert f["per"] is None or f["per"] > 0
+        assert f["roe"] is None or f["roe"] != 0
+    assert sum(1 for s in with_fin if s["financials"].get("revenue")) >= 35
+    assert sum(1 for s in with_fin if s["financials"].get("operatingIncome") is not None) >= 30
+    assert sum(1 for s in with_fin if s["financials"].get("per") is not None) >= 35
+    assert sum(1 for s in with_fin if s["financials"].get("pbr") is not None) >= 35
+    assert sum(1 for s in with_fin if s["financials"].get("dividendYield") is not None) >= 30
+    for e in data["leaders"]["etfs"]:
+        assert "financials" not in e  # ETF 는 개별 재무제표 대상이 아니다
+
+    reps = data.get("reports") or []
+    assert len(reps) >= 14
+    assert {r["sector"] for r in reps} <= set(um.REPORT_SECTORS)
+    assert len({r["sector"] for r in reps}) >= 5
+    for r in reps[:10]:
+        assert r["id"].startswith("rep-") and r["title"] and r["url"] and r["publishedAt"]
+    rm = data.get("reports_meta") or {}
+    assert rm.get("status") == "ok"
+    urls = [l["url"] for l in rm.get("links", [])]
+    assert any("hankyung" in u for u in urls) and any("finance.naver.com/research" in u for u in urls)
+
+    earn = data.get("earnings") or []
+    assert len(earn) >= 20
+    syms = {s["symbol"] for s in stocks}
+    for e in earn[:10]:
+        assert e["symbol"] in syms and len(e["date"]) == 10
+    assert DATA_PATH.stat().st_size <= int(3 * 1024 * 1024)
+
+
+def test_frontend_contains_sixth_upgrade_hooks():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # 7번째 탭: 상단·모바일 하단 탭 + 섹션 + 해시 호환
+    assert html.count('data-tab="research"') >= 2
+    for token in ("tab-research", "📑 리서치·일정"):
+        assert token in html, token
+    assert 'research: "research"' in app and 'calendar: "research"' in app
+    assert '"briefing", "heatmap", "screener", "compare", "macro", "research", "portfolio"' in app
+
+    # A. 종목별 재무분석 (모달 섹션 + 비교표 행 + MA 토글)
+    for token in ("detailFinancialsHtml", "finBarsSvg", "finCompact", "📊 재무분석", "영업이익률", "순이익률",
+                  "ROE", "PBR", "부채비율", "배당수익률", "최근 분기 매출·영업이익", "연간 매출·영업이익",
+                  "detail-ma-toggle", "updateDetailChart", "50·200일선", "financials", "추정값으로 채우지 않습니다"):
+        assert token in app, token
+
+    # B. 리서치·일정 탭 — 산업 리포트 필터 · 전체 뉴스/아카이브 · 13F · 캘린더 · 실적 일정
+    for token in ("renderResearch", "report-sector", "산업 · 기업 리포트", "전체 뉴스", "투자 대가",
+                  "news-cat", "news-mode", "archive-move", "renderNewsList", "renderArchiveControls",
+                  "대가들은 뭘 들고 있나", "13F 포트폴리오", "gurusCardHtml", "renderCalendarGrid",
+                  "renderCalendarList", "renderEarningsList", "실적 발표 일정", "cal-day", "cal-move",
+                  "cal-country", "cal-major", "research-jump", "한경 컨센서스", "네이버 금융 리서치"):
+        assert token in app, token
+
+    # C. 4차 리뉴얼에서 빠졌던 기능 복원 — 경보 표·켜진 신호·관계 차트·전체 지표 표
+    for token in ("매도·비중축소 경보", "다시 담기 검토 조건", "riskConditionTable", "지금 켜진 신호",
+                  "alertCardHtml", "signalsCardHtml", "relationCardHtml", "종합위험도와 증시 관계",
+                  "indicatorTableHtml", "전체 지표 요약 표", "indStatusBadge", "brief-alert",
+                  "brief-signals", "brief-relation", "indicator-table"):
+        assert token in app, token
+
+    for token in (".report-grid", ".report-card", ".guru-card", ".cal-grid", ".cal-day", ".cal-chip",
+                  ".fin-charts", ".fin-bars", ".signal-item", ".risk-table", ".rel-legend", ".ind-table"):
+        assert token in css, token
+    assert "grid-template-columns: repeat(7, minmax(0, 1fr))" in css
+
+
+def test_readme_documents_sixth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("6차 업그레이드", "재무분석", "리서치", "산업·기업 리포트", "13F", "실적 캘린더", "매도·비중축소 경보"):
         assert token in readme, token

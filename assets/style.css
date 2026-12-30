@@ -83,12 +83,16 @@ button, input, select { font-family: inherit; }
 .header-right { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .asof-badge { display: none; }
 @media (min-width: 640px) { .asof-badge { display: inline-flex; } }
+@media (min-width: 1160px) and (max-width: 1360px) {
+  .top-link { padding: 0 6px; font-size: 12px; gap: 3px; }
+  .asof-badge { display: none; }
+}
 @media (min-width: 1160px) { .topnav { display: flex; } }
 @media (max-width: 400px) { .brand-sub { display: none; } }
 
 /* ------------------------------ 하단 탭 (모바일) ------------------------------ */
 .bottom-nav {
-  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   flex-direction: row; flex-wrap: nowrap; align-items: stretch;
   position: fixed; left: 0; right: 0; bottom: 0; width: 100%; max-width: 100vw; z-index: 1000;
   background: #fff; border-top: 1px solid var(--line);
@@ -688,3 +692,141 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
 .help-section p { margin: 0; font-size: 12.5px; color: #475569; line-height: 1.7; }
 .help-section code { background: #f1f5f9; border-radius: 5px; padding: 1px 5px; font-size: 11.5px; color: #4338ca; }
 .help-section b { color: var(--ink); }
+
+/* ==========================================================================
+   6차: 매도·비중축소 경보 · 관계 차트 · 재무분석 · 리서치·일정 탭
+   ========================================================================== */
+/* 매도·비중축소 경보 & 지금 켜진 신호 */
+.signal-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.signal-item { display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border: 1px solid var(--line-soft); border-radius: 11px; background: #fff; min-width: 0; }
+.sev-badge {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-width: 38px;
+  padding: 2px 7px; border-radius: 999px; color: #fff; font-size: 10.5px; font-weight: 800; line-height: 1.5;
+}
+.sig-main { min-width: 0; }
+.sig-title { font-size: 13px; font-weight: 800; color: var(--ink); line-height: 1.4; }
+.sig-desc { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.risk-line { margin: 0 0 6px; font-size: 12.5px; color: #334155; line-height: 1.55; }
+.risk-stages { display: grid; grid-template-columns: 1fr; gap: 12px; margin: 8px 0 10px; }
+@media (min-width: 980px) { .risk-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.risk-stage { min-width: 0; }
+.risk-stage.recovery { grid-column: 1 / -1; }
+.risk-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.risk-stage-head h3 { margin: 0; font-size: 13px; font-weight: 800; color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.risk-stage-head .note { font-size: 11px; }
+.risk-table th, .risk-table td { padding: 6px 8px; font-size: 11.5px; }
+.risk-table td:first-child { white-space: nowrap; }
+.risk-table td .badge { font-size: 10px; }
+.rel-legend { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-bottom: 8px; font-size: 11.5px; font-weight: 700; color: #334155; }
+.rel-legend .lg { display: inline-flex; align-items: center; gap: 5px; }
+.rel-legend .sw { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+.rel-legend .sw.dashed { background: repeating-linear-gradient(90deg, #92400e 0 4px, transparent 4px 7px); }
+
+/* 전체 지표 요약 표 */
+.ind-table th, .ind-table td { padding: 7px 9px; font-size: 12px; }
+.ind-table td.ind-name-cell { white-space: normal; min-width: 130px; }
+.ind-table .ind-sub { display: block; font-size: 10.5px; color: var(--muted-2); font-weight: 500; margin-top: 1px; }
+
+/* 종목 상세 모달 — 재무분석 */
+.fin-stats .ds-value { font-size: 14.5px; }
+.fin-stats .ds-value.neg { color: var(--down); }
+.fin-charts { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
+@media (min-width: 640px) { .fin-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fin-chart-card { border: 1px solid var(--line-soft); border-radius: 12px; background: #f8fafc; padding: 9px 10px; min-width: 0; }
+.fin-chart-title { font-size: 11.5px; font-weight: 800; color: #475569; margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.fin-chart-title .fin-legend { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 10.5px; color: var(--muted); }
+.fin-chart-title .fin-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 3px; vertical-align: -1px; }
+.fin-bars { width: 100%; }
+.fin-bars svg { width: 100%; height: auto; display: block; }
+.fin-empty { padding: 16px 10px; text-align: center; color: var(--muted); font-size: 11.5px; }
+.fin-basis { font-size: 10.5px; color: var(--muted-2); }
+
+/* 리서치 · 일정 탭 */
+.report-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 700px) { .report-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1160px) { .report-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.report-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 13px;
+  background: #fff; text-decoration: none; transition: border-color .15s, box-shadow .15s, transform .15s; min-width: 0;
+}
+.report-card:hover { border-color: var(--brand-line); box-shadow: var(--shadow-md); transform: translateY(-1px); }
+.report-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.report-title { font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.45; letter-spacing: -.01em; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.report-meta { font-size: 11px; color: var(--muted-2); margin-top: auto; }
+
+.news-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.news-toolbar .search-wrap { min-width: 180px; }
+.news-toolbar .chip-row { flex: 0 1 auto; }
+#news-cats { margin-bottom: 10px; }
+.news-card .n-summary { font-size: 11.5px; color: var(--muted); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sub-head { margin: 14px 0 8px; font-size: 13px; font-weight: 800; color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sub-head .note { font-weight: 600; }
+.result-text { font-size: 12px; font-weight: 700; color: var(--muted); margin: 6px 0 8px; }
+.result-text:empty { display: none; }
+.archive-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; }
+.archive-row { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-bottom: 1px solid var(--line-soft); text-decoration: none; min-width: 0; }
+.archive-row:last-child { border-bottom: 0; }
+.archive-row:hover { background: #f8fafc; }
+.archive-row .ar-date { flex: 0 0 78px; font-size: 11px; font-weight: 800; color: var(--brand); }
+.archive-row .ar-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.archive-row .ar-title { font-size: 12.5px; font-weight: 700; color: var(--ink); line-height: 1.4; }
+.archive-row .ar-meta { font-size: 10.5px; color: var(--muted-2); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-row .ar-arrow { flex: 0 0 auto; font-size: 12px; color: var(--muted-2); }
+
+/* 13F 대가 카드 */
+.guru-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+@media (min-width: 760px) { .guru-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1240px) { .guru-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.guru-card { border: 1px solid var(--line); border-radius: 13px; background: #fff; padding: 12px; min-width: 0; }
+.guru-name { margin: 0 0 2px; font-size: 14px; font-weight: 800; color: var(--ink); }
+.guru-table th, .guru-table td { padding: 6px 8px; font-size: 11.5px; }
+.guru-table td:first-child { white-space: normal; }
+
+/* 경제·실적 캘린더 */
+.cal-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.cal-nav { width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--line); background: #fff; color: #475569; font-size: 16px; font-weight: 800; cursor: pointer; line-height: 1; }
+.cal-nav:hover { border-color: var(--brand-line); color: var(--brand); }
+.cal-month-select { flex: 1 1 160px; max-width: 240px; }
+.cal-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-bottom: 4px; font-size: 10.5px; font-weight: 800; color: var(--muted-2); text-align: center; }
+.cal-week .sun { color: #dc2626; }
+.cal-week .sat { color: #2563eb; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-blank { min-height: 52px; }
+.cal-day {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 52px; min-width: 0; padding: 4px 3px;
+  border: 1px solid var(--line-soft); border-radius: 8px; background: #fff; cursor: pointer; font: inherit; color: inherit; overflow: hidden; text-align: left;
+}
+.cal-day:hover { border-color: var(--brand-line); }
+.cal-day.today { border-color: var(--brand); background: var(--brand-soft); }
+.cal-day.selected { box-shadow: inset 0 0 0 2px var(--brand); }
+.cal-dnum { font-size: 11px; font-weight: 800; color: #334155; line-height: 1.2; }
+.cal-chip {
+  display: inline-block; max-width: 100%; padding: 1px 4px; border-radius: 4px; font-size: 9px; font-weight: 800; line-height: 1.35;
+  background: #e0f2fe; color: #0369a1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cal-chip.major { background: #1d4ed8; color: #fff; }
+.cal-chip.kr { background: #ffedd5; color: #c2410c; }
+.cal-chip.kr.major { background: #c2410c; color: #fff; }
+.cal-more { font-size: 9px; font-weight: 700; color: var(--muted); }
+.cal-day-panel { background: #f8fafc; border-radius: 12px; padding: 6px 0 4px; margin-top: 8px; }
+.cal-day-head { margin: 4px 14px !important; font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.cal-day-panel .cal-list { padding: 0 14px; }
+.cal-next { margin: 10px 0 4px; padding: 9px 11px; border-radius: 11px; background: #f8fafc; border: 1px solid var(--line-soft); font-size: 12px; line-height: 1.6; color: #334155; }
+.cal-next:empty { display: none; }
+ul.cal-list, ol.cal-list { list-style: none; margin: 0; padding: 0; }
+.cal-row .cal-title { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.cal-row .cal-note { white-space: normal; }
+.cal-src { font-size: 10.5px; font-weight: 700; color: var(--brand); text-decoration: none; }
+.cal-actual { margin: 2px 0 0; font-size: 11.5px; color: #334155; }
+.cal-move { margin-top: 4px; }
+.cal-move-items { margin: 0; font-size: 11px; color: #475569; line-height: 1.6; }
+.cal-move-title { font-size: 10.5px; font-weight: 800; color: var(--muted); margin-right: 4px; }
+.cal-guide { margin: 10px 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 11px; background: #f8fafc; font-size: 11.5px; color: #475569; }
+.cal-guide summary { cursor: pointer; font-weight: 700; }
+.cal-guide p { margin: 6px 0 0; line-height: 1.65; }
+.link-btn { border: 0; background: transparent; padding: 0; font: inherit; cursor: pointer; text-align: left; color: inherit; }
+.link-btn:hover { color: var(--brand); }
+
+/* hidden 속성이 flex/grid 컴포넌트 스타일보다 우선하도록(아카이브 월 선택·검색 지우기 버튼 등) */
+[hidden] { display: none !important; }
+#research-calendar .cal-row .cal-date { flex: 0 0 86px; white-space: nowrap; font-size: 11px; }

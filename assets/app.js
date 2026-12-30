@@ -2,10 +2,11 @@
 "use strict";
 
 /* ==========================================================================
-   마켓 펄스 (MARKET PULSE) — 5차 업그레이드 프론트엔드
-   오르빗(ORBIT) 스타일 · 6개 탭: 브리핑 / 히트맵 / 스크리너 / 비교 / 거시 / 포트폴리오
+   마켓 펄스 (MARKET PULSE) — 6차 업그레이드 프론트엔드
+   오르빗(ORBIT) 스타일 · 7개 탭: 브리핑 / 히트맵 / 스크리너 / 비교 / 거시 / 리서치·일정 / 포트폴리오
    데이터: data/market_data.json (정적 JSON · GitHub Pages 호스팅)
    5차: 시그널 레이더 · 리스크-수익률 산점도 · 준실시간(자동 폴링·경과 시간·LIVE 보조 배지)
+   6차: 종목별 재무분석 · 산업 리포트/전체 뉴스/13F/경제·실적 캘린더 탭 · 경보/신호/관계 차트/지표 표 복원
    ========================================================================== */
 
 const WATCH_KEY = "market-dashboard:watch:v1";
@@ -16,7 +17,7 @@ const RET_KEYS = ["d1", "w1", "m1", "m3", "m6", "y1"];
 const PERIOD_LABEL = { d1: "1일", w1: "1주", m1: "1개월", m3: "3개월", m6: "6개월", y1: "1년" };
 const HEAT_SCALE = { d1: 3, w1: 7, m1: 12, m3: 22, m6: 35, y1: 60 };
 const DAY_COUNT = { m1: 21, m3: 63, m6: 126, "1y": 252, "2y": 504 };
-const TAB_KEYS = ["briefing", "heatmap", "screener", "compare", "macro", "portfolio"];
+const TAB_KEYS = ["briefing", "heatmap", "screener", "compare", "macro", "research", "portfolio"];
 // 준실시간 보강: 정적 GitHub Pages 에서 가능한 최선의 UX
 const DATA_URL = "./data/market_data.json";
 const LIVE_FX_URL = "https://open.er-api.com/v6/latest/USD";
@@ -28,8 +29,26 @@ const AGO_TICK_MS = 15000;        // '몇 분 전 갱신' 카운터 갱신
 const RADAR_VISIBLE_LIMIT = 8;
 const LEGACY_TABS = {
   home: "briefing", indicators: "macro", leaders: "heatmap", stock: "screener",
-  research: "briefing", calendar: "briefing", watch: "portfolio",
+  research: "research", calendar: "research", watch: "portfolio",
 };
+const RESEARCH_SECTORS = ["전체", "반도체", "AI", "2차전지", "바이오", "자동차", "금융", "거시"];
+const NEWS_CATS = ["전체", "투자 대가", "연준·금리", "트럼프·정책", "빅테크·AI", "해외 중앙은행", "물가·고용", "에너지·원자재", "규제·보안", "실적", "테슬라·전기차", "지정학·시장", "생활·소비"];
+const NEWS_ALIASES = {
+  "빌 애크먼": "bill ackman pershing square", "워런 버핏": "warren buffett berkshire", "스탠리 드러켄밀러": "stanley druckenmiller",
+  "레이 달리오": "ray dalio bridgewater", "하워드 막스": "howard marks oaktree", "마이클 버리": "michael burry scion",
+  "칼 아이칸": "carl icahn", "데이비드 테퍼": "david tepper appaloosa", "댄 로브": "dan loeb third point",
+  "캐시 우드": "cathie wood ark", "조지 소로스": "george soros", "피터 린치": "peter lynch",
+};
+const RESEARCH_LINKS_FALLBACK = [
+  { name: "한경 컨센서스", url: "https://consensus.hankyung.com/" },
+  { name: "네이버 금융 리서치", url: "https://finance.naver.com/research/" },
+];
+const CAL_ALIASES = {
+  "금통위": ["기준금리", "금융통화위원회"], "cpi": ["소비자물가"], "소비자물가": ["cpi", "소비자물가동향"],
+  "물가": ["소비자물가", "생산자물가", "pce", "cpi"], "fomc": ["금리결정", "의사록"], "연준": ["fomc"],
+  "pce": ["개인소비지출"], "gdp": ["국내총생산"], "고용": ["고용보고서", "실업률", "구인"], "구인": ["jolts"],
+};
+let archiveMonths = [];
 
 let DATA = null;
 let UNIVERSE = [];
@@ -46,10 +65,15 @@ const state = {
   screener: { market: "all", kind: "all", rsi: "all", nearHigh: false, sortKey: "d1", sortDir: "desc", view: "table", query: "" },
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
-  detail: { symbol: null, range: "2y" },
+  detail: { symbol: null, range: "2y", showMA: true },
   portfolio: { period: "1y", query: "" },
   radar: { tab: "nearHigh", expanded: false },
   scatterMarket: "all",
+  research: {
+    reportSector: "전체",
+    newsMode: "latest", newsCat: "전체", newsQuery: "", archiveMonth: "",
+    calMonth: "", calSelected: "", calCountry: "전체", calMajor: false, calQuery: "",
+  },
 };
 
 // 준실시간 보조 피드 상태 (실패 시 null 로 두고 market_data.json 값 폴백)
@@ -317,6 +341,9 @@ function showTab(key, opts) {
     if (DATA) {
       if (key === "portfolio") renderPortfolio();
       else if (key === "compare") renderCompare();
+      else if (key === "research") renderResearch();
+      else if (key === "briefing") renderBriefing();
+      else if (key === "macro") renderMacro();
     }
     window.scrollTo({ top: 0, behavior: "auto" });
     try { history.replaceState(null, "", "#tab-" + key); } catch (e) {}
@@ -493,6 +520,107 @@ function renderRadar() {
   if (box) box.innerHTML = radarInnerHtml();
 }
 
+/* ------------------------------ 6차 복원: 경보 · 신호 · 관계 차트 ------------------------------ */
+function riskConditionTable(conds) {
+  return '<div class="table-wrap"><table class="tbl risk-table"><thead><tr><th>상태</th><th>조건</th><th>현재</th><th>거리</th></tr></thead><tbody>' +
+    (conds || []).map(c => '<tr><td>' + (c.met ? '<span class="badge badge-bad">✓ 충족</span>' : '<span class="badge badge-slate">미충족</span>') + '</td>' +
+      '<td style="white-space:normal;font-weight:600;min-width:120px">' + esc(c.condition || "") + '</td>' +
+      '<td class="num"><b>' + esc(c.current || "—") + '</b></td>' +
+      '<td style="white-space:normal">' + esc(c.distance || "") + '</td></tr>').join("") +
+    '</tbody></table></div>';
+}
+
+function alertCardHtml(r) {
+  if (!r || (r.stage == null && !(r.stages || []).length)) return "";
+  const b = r.breadth || {};
+  let bBreak = "";
+  if (b.breakdown) {
+    const bs = b.breakdown.stocks || {}, be = b.breakdown.etfs || {};
+    if (bs.total != null && be.total != null) bBreak = " · 주식 " + bs.above + "/" + bs.total + " · ETF " + be.above + "/" + be.total;
+  }
+  const bMeta = b.pct != null ? '<p class="note">시장 폭 ' + Number(b.pct).toFixed(1) + '%' +
+    (b.above != null && b.total != null ? ' (' + b.above + '/' + b.total + '개, 기준 ' + esc(b.date || "—") + ')' : '') + bBreak +
+    ' · 계산 기준: ' + esc(b.source || "") + '</p>' : "";
+  const stageTone = r.stage && (r.stage.indexOf("위험") >= 0 || r.stage.indexOf("축소") >= 0) ? "badge-bad" : (r.stage === "주의" ? "badge-warn" : "badge-good");
+  const stages = (r.stages || []).map(st =>
+    '<div class="risk-stage"><div class="risk-stage-head"><h3>' + esc(st.title || "") +
+    ' <span class="badge ' + (st.met ? "badge-bad" : "badge-slate") + ' num">' + esc(String(st.met_count != null ? st.met_count : "—")) + ' / ' + esc(String(st.total != null ? st.total : "—")) + ' 충족</span></h3>' +
+    '<span class="note">' + esc(st.rule || "") + '</span></div>' + riskConditionTable(st.conditions) + '</div>').join("");
+  const rec = r.recovery ? '<div class="risk-stage recovery"><div class="risk-stage-head"><h3>🔄 ' + esc(r.recovery.title || "다시 담기 검토 조건") +
+    ' <span class="badge ' + (r.recovery.total && r.recovery.met_count >= r.recovery.total ? "badge-good" : "badge-slate") + ' num">' +
+    esc(String(r.recovery.met_count != null ? r.recovery.met_count : 0)) + ' / ' + esc(String(r.recovery.total != null ? r.recovery.total : (r.recovery.conditions || []).length)) + ' 충족</span></h3></div>' +
+    riskConditionTable(r.recovery.conditions) + '</div>' : "";
+  return '<section class="card card-pad" aria-label="매도·비중축소 경보" id="brief-alert">' +
+    '<div class="card-head"><div><h2 class="card-title">🚨 매도·비중축소 경보 — 현재 단계: ' + esc(r.stage || "—") +
+    (r.stage_since ? ' <span class="note">(' + esc(r.stage_since) + '부터)</span>' : '') + '</h2>' +
+    '<p class="card-sub">' + esc(r.status_line || "") + '</p></div>' +
+    '<span class="badge ' + stageTone + '">' + esc(r.stage || "—") + '</span></div>' +
+    (r.next_line ? '<p class="risk-line">' + esc(r.next_line) + '</p>' : "") +
+    (r.trend_line ? '<p class="risk-line num">' + esc(r.trend_line) + '</p>' : "") +
+    '<div class="risk-stages">' + stages + rec + '</div>' + bMeta +
+    (r.cap_note ? '<p class="note">' + esc(r.cap_note) + '</p>' : "") +
+    '<p class="note">위험 관리 단계 표시이며 매수·매도 권유가 아닙니다.</p></section>';
+}
+
+function signalsCardHtml(r) {
+  if (!r) return "";
+  const sigs = r.signals || [];
+  const rows = sigs.map(s => '<li class="signal-item"><span class="sev-badge" style="background:' + esc(s.color || "#92400e") + '">' + esc(s.severity || "주의") + '</span>' +
+    '<div class="sig-main"><div class="sig-title">' + esc(s.title || s.short || "") + '</div>' +
+    '<div class="sig-desc">' + esc(s.desc || "") + (s.since ? ' · <span class="num">' + esc(s.since) + '부터</span>' : '') + '</div></div></li>').join("");
+  return '<section class="card card-pad" aria-label="지금 켜진 신호" id="brief-signals">' +
+    '<div class="card-head"><div><h2 class="card-title">🔔 지금 켜진 신호 <span class="badge ' + (sigs.length ? "badge-warn" : "badge-good") + ' num">' + sigs.length + '개</span></h2>' +
+    '<p class="card-sub">지표 값에서 규칙 기반으로 자동 감지한 위험 신호입니다. 같은 신호가 유지되는 동안 “부터” 날짜를 보존합니다.</p></div></div>' +
+    (sigs.length ? '<ul class="signal-list">' + rows + '</ul>' : '<div class="empty-state"><b>지금 켜진 위험 신호가 없습니다</b>지표가 안정 구간에 있습니다.</div>') +
+    ((r.chips || []).length ? '<div class="chip-row mt-8">' + r.chips.map(c => '<span class="chip num"><b>' + esc(c.text) + '</b>' +
+      (c.basis ? ' <span class="note">' + esc(c.basis) + '</span>' : '') + ' <span class="note">' + esc(c.date || "") + '</span></span>').join("") + '</div>' : '') +
+    '</section>';
+}
+
+function relationCardHtml(r) {
+  const rel = (r && r.relation) || {};
+  const spx = seriesById("spx"), ndx = seriesById("ndx");
+  const riskPts = (rel.risk || []).slice(-251);
+  if (riskPts.length < 2 && spx.length < 2 && ndx.length < 2) return "";
+  function normTo100(arr) {
+    const a = arr.slice(-251);
+    if (a.length < 2 || !a[0].v) return [];
+    const base = a[0].v;
+    return a.map(p => ({ d: p.d, v: Math.round((p.v / base) * 10000) / 100 }));
+  }
+  const lastOf = arr => (arr && arr.length ? arr[arr.length - 1].v : null);
+  const lines = [], legend = [];
+  const crisis = rel.crisis || [];
+  if (crisis.length >= 2) {
+    lines.push({ name: "과거 위기 비교 점수", color: "#92400e", values: crisis, width: 1.8, dashed: true });
+    legend.push('<span class="lg"><span class="sw dashed"></span>과거 위기 비교 점수 (2000년~) <b class="num">' + esc((rel.legend || {}).crisis || "") + '</b></span>');
+  }
+  if (riskPts.length >= 2) {
+    lines.push({ name: "현재 종합위험도", color: "#b91c1c", values: riskPts, width: 2.2 });
+    legend.push('<span class="lg"><span class="sw" style="background:#b91c1c"></span>현재 종합위험도 <b class="num">' + esc(String(r.score != null ? r.score : "—")) + '점 (' + esc(r.zone || "—") + ')</b></span>');
+  }
+  if (spx.length >= 2) {
+    const s = normTo100(spx);
+    if (s.length >= 2) {
+      lines.push({ name: "S&P 500", color: "#2563eb", values: s, width: 2 });
+      legend.push('<span class="lg"><span class="sw" style="background:#2563eb"></span>S&amp;P 500 <b class="num">' + esc(IND("spx") ? IND("spx").display : "") + ' (' + fmtPct(lastOf(s) - 100, 1) + ')</b></span>');
+    }
+  }
+  if (ndx.length >= 2) {
+    const s = normTo100(ndx);
+    if (s.length >= 2) {
+      lines.push({ name: "나스닥100", color: "#0b6e63", values: s, width: 2 });
+      legend.push('<span class="lg"><span class="sw" style="background:#0b6e63"></span>나스닥100 <b class="num">' + esc(IND("ndx") ? IND("ndx").display : "") + ' (' + fmtPct(lastOf(s) - 100, 1) + ')</b></span>');
+    }
+  }
+  return '<section class="card card-pad" aria-label="종합위험도와 증시 관계" id="brief-relation">' +
+    '<div class="card-head"><div><h2 class="card-title">📉 종합위험도와 증시 관계 (최근 1년, 시작=100)</h2>' +
+    '<p class="card-sub">위험 점수가 오를 때 주가가 어떻게 움직였는지 같은 기간에 겹쳐 봅니다. 과거 위기 비교 점수(주황 점선)와 현재 종합위험도(빨간 실선)는 재료가 달라 한 선으로 이어 붙이지 않았어요.</p></div></div>' +
+    '<div class="rel-legend">' + legend.join("") + '</div>' +
+    '<div class="chart-box">' + lineChartSvg(lines, { height: 280, label: "종합위험도와 S&P 500, 나스닥100 관계 그래프 (최근 1년, 시작=100)", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d) }) + '</div>' +
+    '<p class="note mt-8">' + esc(rel.note || "") + ' · 위기 비교 점수는 스냅샷에서 복원한 참고 지수이며 S&P 500·나스닥100은 시계열 시작값을 100으로 정규화했습니다.</p></section>';
+}
+
 function renderBriefing() {
   const el = $("#tab-briefing");
   if (!DATA) return;
@@ -599,15 +727,21 @@ function renderBriefing() {
     '<section aria-label="핵심 지표"><h2 class="section-title">핵심 지표 한눈에</h2><p class="section-sub">미국·한국 대표 지수, 환율, 금리, 변동성 — 값 옆 변화는 전일 대비입니다.</p>' +
     '<div class="grid-kpi" style="margin-top:10px">' + kpis + "</div></section>" +
 
+    alertCardHtml(r) +
+    signalsCardHtml(r) +
+    relationCardHtml(r) +
+
     radarCardHtml() +
 
     '<section class="card card-pad" aria-label="주도주">' + moversHead + moversHtml + "</section>" +
 
     '<section aria-label="시장 폭">' + breadthHtml + "</section>" +
 
-    '<section class="card card-pad" aria-label="주요 뉴스"><div class="card-head"><div><h2 class="card-title">🗞️ 주요 뉴스</h2><p class="card-sub">' + esc((DATA.news_meta || {}).source || "Google News RSS") + " · " + esc((DATA.news_meta || {}).fetchedAtLabel || "") + '</p></div></div><div class="news-grid">' + (news || '<div class="empty-state">표시할 뉴스가 없습니다.</div>') + "</div></section>" +
+    '<section class="card card-pad" aria-label="주요 뉴스"><div class="card-head"><div><h2 class="card-title">🗞️ 주요 뉴스</h2><p class="card-sub">' + esc((DATA.news_meta || {}).source || "Google News RSS") + " · " + esc((DATA.news_meta || {}).fetchedAtLabel || "") + '</p></div>' +
+    '<a class="btn btn-sm btn-soft" href="#tab-research" data-tab="research" data-action="research-jump" data-val="research-news">전체 뉴스 보기 →</a></div><div class="news-grid">' + (news || '<div class="empty-state">표시할 뉴스가 없습니다.</div>') + "</div></section>" +
 
-    '<section class="card card-pad" aria-label="다가오는 경제 일정"><div class="card-head"><div><h2 class="card-title">🗓️ 다가오는 경제 일정</h2><p class="card-sub">한국 시간(KST) 기준 · 공식 발표 일정 위주</p></div></div><div class="cal-list">' + calHtml + "</div></section>" +
+    '<section class="card card-pad" aria-label="다가오는 경제 일정"><div class="card-head"><div><h2 class="card-title">🗓️ 다가오는 경제 일정</h2><p class="card-sub">한국 시간(KST) 기준 · 공식 발표 일정 위주 · 전체 ' + (DATA.calendar || []).length + '건</p></div>' +
+    '<a class="btn btn-sm btn-soft" href="#tab-research" data-tab="research" data-action="research-jump" data-val="research-calendar">전체 캘린더 보기 →</a></div><div class="cal-list">' + calHtml + "</div></section>" +
     "</div>";
 }
 
@@ -1134,6 +1268,10 @@ function compareTableHtml() {
     { label: "올해(YTD)", get: it => fmtPct(it.ytd), raw: it => it.ytd, best: "max", cls: v => pctCls(v) },
     { label: "시가총액", get: it => capTxt(it.marketCap), raw: it => it.marketCap, best: "max" },
     { label: "PER", get: it => isNum(it.peRatio) ? it.peRatio.toFixed(1) + "배" : "—", raw: it => it.peRatio, best: "min" },
+    { label: "영업이익률", get: it => isNum((it.financials || {}).operatingMargin) ? it.financials.operatingMargin.toFixed(1) + "%" : "—", raw: it => (it.financials || {}).operatingMargin, best: "max" },
+    { label: "ROE", get: it => isNum((it.financials || {}).roe) ? it.financials.roe.toFixed(1) + "%" : "—", raw: it => (it.financials || {}).roe, best: "max" },
+    { label: "PBR", get: it => isNum((it.financials || {}).pbr) ? it.financials.pbr.toFixed(2) + "배" : "—", raw: it => (it.financials || {}).pbr, best: null },
+    { label: "부채비율", get: it => isNum((it.financials || {}).debtRatio) ? it.financials.debtRatio.toFixed(1) + "%" : "—", raw: it => (it.financials || {}).debtRatio, best: "min" },
   ];
   const items = c.symbols.map(s => BY_SYMBOL[s]).filter(Boolean);
   const head = '<tr><th>지표</th>' + items.map((it, i) =>
@@ -1264,6 +1402,35 @@ function macroChartCard(opts) {
     }) + "</div></div>";
 }
 
+function indStatusBadge(ind) {
+  if (ind.stale) return { label: "지연", cls: "badge-warn", title: "일시 수집 실패로 이전 값 유지" };
+  if (ind.delayed) return { label: "일간 공표", cls: "badge-slate", title: "일간 공표라 실시간이 아님" };
+  if (ind.rating) return { label: String(ind.rating), cls: "badge-indigo", title: "지표 등급" };
+  return { label: "정상", cls: "badge-good", title: "최신 수집" };
+}
+
+function indicatorTableHtml() {
+  const inds = DATA.indicators || [];
+  if (!inds.length) return "";
+  const rows = inds.map(ind => {
+    const c = ind.changes || {};
+    const st = indStatusBadge(ind);
+    const cell = (k) => {
+      const ch = c[k] || {};
+      const cls = ind.style === "abs" ? pctCls(ch.abs) : pctCls(ch.abs);
+      return '<td class="r num ' + cls + '">' + esc(ch.text || "—") + "</td>";
+    };
+    return '<tr><td class="ind-name-cell"><b>' + esc(ind.name) + '</b><span class="ind-sub">' + esc(ind.meaning || "") + '</span></td>' +
+      '<td class="r num"><b>' + esc(ind.display || "—") + "</b></td>" + cell("d1") + cell("w1") + cell("m1") +
+      '<td class="c"><span class="badge ' + st.cls + '" title="' + esc(st.title) + '">' + esc(st.label) + '</span></td>' +
+      '<td>' + esc(ind.as_of_label || "—") + '</td></tr>';
+  }).join("");
+  return '<section class="card card-pad" aria-label="전체 지표 요약 표" id="indicator-table"><div class="card-head"><div><h2 class="card-title">📋 전체 지표 요약 표 <span class="badge badge-slate num">' + inds.length + '개</span></h2>' +
+    '<p class="card-sub">16개 핵심 지표를 한눈에 비교 — 현재값·전일 대비·상태 배지·기준시각입니다. 표는 옆으로 밀어 볼 수 있습니다.</p></div></div>' +
+    '<div class="table-wrap"><table class="tbl ind-table"><thead><tr><th>지표명</th><th class="r">현재값</th><th class="r">전일대비</th><th class="r">1주</th><th class="r">1개월</th><th class="c">상태</th><th>기준시각</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+    '<p class="note mt-8">상태 배지: 정상(최신 수집) / 지연(일시 수집 실패로 이전 값 유지) / 일간 공표(실시간 아님) / 지표 등급. 기준시각·출처는 각 지표 카드 상세에도 표시됩니다.</p></section>';
+}
+
 function renderMacro() {
   const el = $("#tab-macro");
   if (!DATA) return;
@@ -1338,6 +1505,8 @@ function renderMacro() {
 
     '<section aria-label="거시 차트"><h2 class="section-title">금리 · 달러 · 변동성 · 원자재 차트</h2><p class="section-sub">' + esc({ "3m": "3개월", "6m": "6개월", "1y": "1년", "2y": "2년", "3y": "3년" }[state.macroPeriod] || "1년") + ' 일간 추이 · 출처 Yahoo Finance · FRED · CNN</p>' +
     '<div class="grid-2" style="margin-top:10px">' + charts.join("") + "</div></section>" +
+
+    indicatorTableHtml() +
     "</div>";
 }
 
@@ -1549,6 +1718,7 @@ function detailRelatedNews(item) {
 function detailChartHtml(sym, range) {
   const it = BY_SYMBOL[sym];
   const h = HIST[sym];
+  const showMA = state.detail.showMA !== false;
   if (h && h.d && h.c && h.c.length >= 2) {
     const n = range === "1y" ? Math.min(52, h.d.length) : h.d.length;
     const d = h.d.slice(-n);
@@ -1556,10 +1726,12 @@ function detailChartHtml(sym, range) {
     const lines = [
       { name: "가격", color: "#4f46e5", values: d.map((x, i) => ({ d: x, v: vals(h.c)[i] })).filter(p => isNum(p.v)), width: 2.2 },
     ];
-    if (h.ma50) lines.push({ name: "50일선", color: "#f59e0b", values: d.map((x, i) => ({ d: x, v: vals(h.ma50)[i] })).filter(p => isNum(p.v)), width: 1.5 });
-    if (h.ma200) lines.push({ name: "200일선", color: "#94a3b8", values: d.map((x, i) => ({ d: x, v: vals(h.ma200)[i] })).filter(p => isNum(p.v)), width: 1.5 });
+    if (showMA && h.ma50) lines.push({ name: "50일선", color: "#f59e0b", values: d.map((x, i) => ({ d: x, v: vals(h.ma50)[i] })).filter(p => isNum(p.v)), width: 1.5 });
+    if (showMA && h.ma200) lines.push({ name: "200일선", color: "#94a3b8", values: d.map((x, i) => ({ d: x, v: vals(h.ma200)[i] })).filter(p => isNum(p.v)), width: 1.5 });
     const fmtY = it && it.currency === "KRW" ? (v => fmtNum(v, 0)) : (v => (Math.abs(v) >= 100 ? fmtNum(v, 0) : fmtNum(v, 2)));
-    return '<div class="chart-legend"><span class="lg"><span class="sw" style="background:#4f46e5"></span>종가</span><span class="lg"><span class="sw" style="background:#f59e0b"></span>50일선</span><span class="lg"><span class="sw" style="background:#94a3b8"></span>200일선</span></div>' +
+    const legend = '<span class="lg"><span class="sw" style="background:#4f46e5"></span>종가</span>' +
+      (showMA ? '<span class="lg"><span class="sw" style="background:#f59e0b"></span>50일선</span><span class="lg"><span class="sw" style="background:#94a3b8"></span>200일선</span>' : '<span class="note">이동평균선 숨김</span>');
+    return '<div class="chart-legend">' + legend + '</div>' +
       '<div class="chart-box">' + lineChartSvg(lines, { height: 230, label: stockName(it) + " 차트", fmtY: fmtY, fmtX: d2 => shortDate(d2) }) + "</div>";
   }
   // 히스토리가 없으면 일간 종가로 대체
@@ -1610,6 +1782,99 @@ function detailStatsHtml(it) {
     '<div class="detail-section-title">이동평균 이격도 · 52주 위치</div>' + maBar + rangeBar;
 }
 
+function finCompact(v, currency) {
+  if (!isNum(v)) return "—";
+  const abs = Math.abs(v);
+  const sign = v < 0 ? "-" : "";
+  if (currency === "KRW") {
+    if (abs >= 1e12) return sign + (abs / 1e12).toFixed(1) + "조원";
+    if (abs >= 1e8) return sign + (abs / 1e8).toFixed(0) + "억원";
+    return sign + fmtNum(v, 0) + "원";
+  }
+  if (abs >= 1e12) return sign + "$" + (abs / 1e12).toFixed(2) + "T";
+  if (abs >= 1e9) return sign + "$" + (abs / 1e9).toFixed(1) + "B";
+  if (abs >= 1e6) return sign + "$" + (abs / 1e6).toFixed(1) + "M";
+  return sign + "$" + fmtNum(v, 0);
+}
+
+function finBarsSvg(periods, currency, label) {
+  const rows = (periods || []).filter(p => isNum(p.revenue) || isNum(p.operatingIncome));
+  if (!rows.length) return "";
+  const W = 360, H = 148, padL = 6, padR = 6, padT = 10, padB = 22;
+  const vals = [];
+  rows.forEach(p => { if (isNum(p.revenue)) vals.push(p.revenue); if (isNum(p.operatingIncome)) vals.push(p.operatingIncome); });
+  const maxV = Math.max.apply(null, vals.concat([1]));
+  const minV = Math.min.apply(null, vals.concat([0]));
+  const span = (maxV - minV) || 1;
+  const plotH = H - padT - padB;
+  const y = v => padT + ((maxV - v) / span) * plotH;
+  const zeroY = y(0);
+  const gw = (W - padL - padR) / rows.length;
+  const bw = Math.max(4, gw * 0.3);
+  let s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(label) + ' 매출·영업이익 추이 막대 차트">';
+  s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + zeroY.toFixed(1) + '" y2="' + zeroY.toFixed(1) + '" stroke="#cbd5e1" stroke-width="1"/>';
+  rows.forEach((p, i) => {
+    const cx = padL + gw * i + gw / 2;
+    [
+      { v: p.revenue, color: "#4f46e5", off: -bw * 0.55 },
+      { v: p.operatingIncome, color: "#059669", off: bw * 0.55 },
+    ].forEach(bar => {
+      if (!isNum(bar.v)) return;
+      const top = Math.min(y(bar.v), zeroY), h = Math.max(1.5, Math.abs(y(bar.v) - zeroY));
+      s += '<rect x="' + (cx + bar.off - bw / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + bar.color + '"><title>' + esc((p.date || "") + " · " + (bar.color === "#4f46e5" ? "매출 " : "영업이익 ") + finCompact(bar.v, currency)) + '</title></rect>';
+    });
+    const lbl = String(p.date || "").slice(2, 7).replace("-", ".");
+    s += '<text x="' + cx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="9.5" fill="#94a3b8">' + esc(lbl) + "</text>";
+  });
+  s += "</svg>";
+  return s;
+}
+
+function detailFinancialsHtml(it) {
+  const sectionTitle = '<div class="detail-section-title">📊 재무분석</div>';
+  if (it.kind === "etf") {
+    return sectionTitle + '<div class="chart-empty">ETF는 개별 기업 재무제표가 없습니다. 구성 종목의 재무는 각 종목 상세에서 확인할 수 있어요.</div>';
+  }
+  const f = it.financials;
+  const hasAny = f && ((f.annual || []).length || (f.quarterly || []).length || isNum(f.per) || isNum(f.pbr) || isNum(f.roe) || isNum(f.revenue));
+  if (!hasAny) {
+    return sectionTitle + '<div class="chart-empty">이 종목은 무료 공개 데이터에서 재무 지표를 수집하지 못했습니다. 추정값으로 채우지 않습니다.</div>';
+  }
+  const cur = f.currency || it.currency;
+  const cards = [
+    ["매출액", finCompact(f.revenue, cur), f.fiscalYearEnd ? "최근 회계연도 " + f.fiscalYearEnd.slice(0, 4) + "년" : ""],
+    ["영업이익", finCompact(f.operatingIncome, cur), ""],
+    ["순이익", finCompact(f.netIncome, cur), ""],
+    ["영업이익률", isNum(f.operatingMargin) ? f.operatingMargin.toFixed(1) + "%" : "—", "TTM 기준"],
+    ["순이익률", isNum(f.netMargin) ? f.netMargin.toFixed(1) + "%" : "—", "TTM 기준"],
+    ["PER", isNum(f.per) ? f.per.toFixed(1) + "배" : "—", f.perAsOf ? f.perAsOf + " 기준" : ""],
+    ["PBR", isNum(f.pbr) ? f.pbr.toFixed(2) + "배" : "—", f.pbrBasis || "주가순자산비율"],
+    ["ROE", isNum(f.roe) ? f.roe.toFixed(1) + "%" : "—", "자기자본이익률"],
+    ["부채비율", isNum(f.debtRatio) ? f.debtRatio.toFixed(1) + "%" : "—", isNum(f.debtToAssets) ? "부채/자산 " + f.debtToAssets.toFixed(1) + "%" : "부채/자본"],
+    ["배당수익률", isNum(f.dividendYield) ? f.dividendYield.toFixed(2) + "%" : "—", ""],
+  ].map(c => '<div class="detail-stat"><div class="ds-label">' + c[0] + '</div><div class="ds-value num">' + esc(c[1]) + '</div>' + (c[2] ? '<div class="ds-sub">' + esc(c[2]) + '</div>' : '') + '</div>').join("");
+  const legend = '<span class="fin-legend"><span><i style="background:#4f46e5"></i>매출</span><span><i style="background:#059669"></i>영업이익</span></span>';
+  const annChart = '<div class="fin-chart-card"><div class="fin-chart-title">연간 매출·영업이익' + legend + '</div>' + (finBarsSvg(f.annual, cur, "연간") || '<div class="fin-empty">연간 손익 데이터가 없습니다.</div>') + '</div>';
+  const qChart = '<div class="fin-chart-card"><div class="fin-chart-title">최근 분기 매출·영업이익' + legend + '</div>' + (finBarsSvg(f.quarterly, cur, "분기") || '<div class="fin-empty">분기 손익 데이터가 없습니다.</div>') + '</div>';
+  return sectionTitle +
+    '<div class="detail-stats fin-stats">' + cards + '</div>' +
+    '<div class="fin-charts">' + annChart + qChart + '</div>' +
+    '<p class="note mt-8">출처: ' + esc(f.source || "Yahoo Finance") + (f.asOf ? ' · 최근 분기 ' + esc(f.asOf) : '') + (f.fetchedAt ? ' · 수집 ' + esc(kst(f.fetchedAt)) : '') + ' · 수집하지 못한 항목은 — 로 표시하며 추정값으로 채우지 않습니다.</p>';
+}
+
+function updateDetailChart() {
+  const box = $("#detail-chart-wrap");
+  if (!box || !state.detail.symbol) return;
+  box.innerHTML = detailChartHtml(state.detail.symbol, state.detail.range);
+  const btn = $("#detail-ma-btn");
+  if (btn) {
+    const on = state.detail.showMA !== false;
+    btn.classList.toggle("btn-soft", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.textContent = "📈 50·200일선 " + (on ? "표시" : "숨김");
+  }
+}
+
 function renderDetailModal() {
   const root = $("#modal-root");
   if (!root) return;
@@ -1635,9 +1900,11 @@ function renderDetailModal() {
     '<div class="detail-actions"><button type="button" class="btn btn-sm' + (watched ? " btn-soft" : "") + '" data-action="toggle-watch" data-sym="' + esc(sym) + '" aria-pressed="' + (watched ? "true" : "false") + '">' + (watched ? "★ 관심 해제" : "☆ 관심 추가") + "</button>" +
     '<button type="button" class="btn btn-sm" data-action="add-compare" data-sym="' + esc(sym) + '">⚖️ 비교에 담기</button></div></div>' +
     '<div class="detail-chart-head"><div class="chart-legend" style="margin:0"><span class="note">주간 종가 기준 2년 차트 · 이동평균선 포함</span></div>' +
-    '<div class="seg seg-sm" role="tablist" aria-label="차트 기간"><button type="button" class="' + (state.detail.range === "1y" ? "active" : "") + '" data-action="detail-range" data-val="1y">1년</button><button type="button" class="' + (state.detail.range === "2y" ? "active" : "") + '" data-action="detail-range" data-val="2y">2년</button></div></div>' +
-    detailChartHtml(sym, state.detail.range) +
-    detailStatsHtml(it) + newsHtml +
+    '<div class="page-head-right"><button type="button" class="btn btn-sm' + (state.detail.showMA !== false ? " btn-soft" : "") + '" id="detail-ma-btn" data-action="detail-ma-toggle" aria-pressed="' + (state.detail.showMA !== false ? "true" : "false") + '">📈 50·200일선 ' + (state.detail.showMA !== false ? "표시" : "숨김") + '</button>' +
+    '<div class="seg seg-sm" role="tablist" aria-label="차트 기간"><button type="button" class="' + (state.detail.range === "1y" ? "active" : "") + '" data-action="detail-range" data-val="1y">1년</button><button type="button" class="' + (state.detail.range === "2y" ? "active" : "") + '" data-action="detail-range" data-val="2y">2년</button></div></div></div>' +
+    '<div id="detail-chart-wrap">' + detailChartHtml(sym, state.detail.range) + '</div>' +
+    detailStatsHtml(it) +
+    detailFinancialsHtml(it) + newsHtml +
     '<p class="note mt-12">' + esc(it.source ? "출처: " + it.source + " · " : "") + "투자 판단의 참고용이며 매수·매도 권유가 아닙니다.</p>" +
     "</div></div>";
   document.body.style.overflow = "hidden";
@@ -1646,6 +1913,7 @@ function openDetail(sym) {
   if (!BY_SYMBOL[sym]) return;
   state.detail.symbol = sym;
   state.detail.range = "2y";
+  state.detail.showMA = true;
   renderDetailModal();
 }
 function closeDetail() {
@@ -1653,6 +1921,425 @@ function closeDetail() {
   const root = $("#modal-root");
   if (root) root.innerHTML = "";
   document.body.style.overflow = "";
+}
+
+/* ==========================================================================
+   ⑧ 리서치 · 일정 (산업 리포트 · 전체 뉴스 · 13F 대가 · 경제/실적 캘린더)
+   ========================================================================== */
+function kstDate(iso) {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "—";
+    const parts = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+    const m = {}; parts.forEach(p => { m[p.type] = p.value; });
+    return m.year + "." + m.month + "." + m.day;
+  } catch (e) { return String(iso).slice(0, 10); }
+}
+function kstKey(ms) {
+  const d = new Date(ms + 9 * 3600000);
+  return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0");
+}
+
+/* --- 🏭 산업 · 기업 리포트 --- */
+function reportCardHtml(rep) {
+  return '<a class="report-card" href="' + esc(rep.url || "#") + '" target="_blank" rel="noopener noreferrer">' +
+    '<div class="report-top"><span class="badge badge-indigo">' + esc(rep.sector || "산업") + '</span><span class="note num">' + esc(kst(rep.publishedAt)) + '</span></div>' +
+    '<div class="report-title">' + esc(rep.title || "") + '</div>' +
+    '<div class="report-meta">' + esc(rep.source || "") + ' · 원문 보기 ↗</div></a>';
+}
+function reportsBodyHtml() {
+  const all = DATA.reports || [];
+  const r = state.research;
+  const sel = RESEARCH_SECTORS.indexOf(r.reportSector) >= 0 ? r.reportSector : "전체";
+  const items = sel === "전체" ? all : all.filter(x => x.sector === sel);
+  const counts = {};
+  all.forEach(x => { counts[x.sector] = (counts[x.sector] || 0) + 1; });
+  const chips = RESEARCH_SECTORS.map(s => '<button type="button" class="chip' + (sel === s ? " active" : "") + '" data-action="report-sector" data-val="' + esc(s) + '">' + esc(s) + ' <span class="num">' + (s === "전체" ? all.length : (counts[s] || 0)) + '</span></button>').join("");
+  const meta = DATA.reports_meta || {};
+  const links = (meta.links && meta.links.length ? meta.links : RESEARCH_LINKS_FALLBACK).map(l =>
+    '<a class="chip" href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(l.desc || l.name) + '">🔗 ' + esc(l.name) + ' ↗</a>').join("");
+  return '<div class="chip-row" style="margin-bottom:8px" role="group" aria-label="산업·섹터 필터">' + chips + '</div>' +
+    (links ? '<div class="chip-row" style="margin-bottom:12px" role="group" aria-label="리서치 바로가기">' + links + '</div>' : '') +
+    (items.length ? '<div class="report-grid">' + items.map(reportCardHtml).join("") + '</div>' : '<div class="empty-state"><b>표시할 리포트가 없습니다</b>다른 섹터를 선택해 보세요.</div>') +
+    '<p class="note mt-12">출처: ' + esc(meta.source || "Google News RSS (산업·섹터별 검색)") + (meta.fetchedAtLabel ? ' · 수집 ' + esc(meta.fetchedAtLabel) : '') + ' · 자동 수집된 산업·기업 기사 헤드라인이며 증권사 공식 리포트 원문은 위 바로가기에서 확인하세요.</p>';
+}
+
+/* --- 🗞️ 전체 뉴스 & 구루·기관 동향 --- */
+function newsCatMatch(item, cat) {
+  if (!cat || cat === "전체") return true;
+  if (cat === "투자 대가") return (item.gurus || []).length > 0;
+  return item.category === cat;
+}
+function newsQueryMatch(item, query) {
+  const tokens = String(query || "").trim().split(/\s+/).map(norm).filter(Boolean);
+  if (!tokens.length) return true;
+  const hay = norm([item.title, item.titleKo, item.comment || "", item.source, item.sourceLabel || "", item.category,
+    (item.gurus || []).join(" "), (item.gurus || []).map(g => NEWS_ALIASES[g] || "").join(" ")].join(" "));
+  return tokens.every(t => hay.indexOf(t) >= 0);
+}
+function researchMonthItems(month) {
+  const m = archiveMonths.filter(x => x.month === month)[0];
+  return m ? (m.items || []) : [];
+}
+function newsSortCompare(a, b) {
+  const ta = a.displayTier == null ? 12 : Number(a.displayTier), tb = b.displayTier == null ? 12 : Number(b.displayTier);
+  if (ta !== tb) return ta - tb;
+  return String(a.publishedAt || "") < String(b.publishedAt || "") ? 1 : (String(a.publishedAt || "") > String(b.publishedAt || "") ? -1 : 0);
+}
+function newsCatCount(cat, items) {
+  return items.filter(i => newsCatMatch(i, cat)).length;
+}
+function researchNewsCardHtml(n) {
+  const gurus = n.gurus || [];
+  return '<a class="news-card" href="' + esc(n.url || "#") + '" target="_blank" rel="noopener noreferrer">' +
+    '<div class="n-top"><span class="badge badge-indigo">' + esc(n.category || "뉴스") + '</span>' +
+    (gurus.length ? '<span class="badge badge-warn">투자 대가 · ' + esc(gurus.join(" · ")) + '</span>' : '') + '</div>' +
+    '<div class="n-title">' + esc(n.titleKo || n.title || "") + '</div>' +
+    (n.comment ? '<div class="n-summary">' + esc(n.comment) + '</div>' : '') +
+    '<div class="n-meta">' + esc(n.sourceLabel || n.source || "") + ' · ' + kst(n.publishedAt) + '</div></a>';
+}
+function researchArchiveRowHtml(n) {
+  const gurus = n.gurus || [];
+  return '<a class="archive-row" href="' + esc(n.url || "#") + '" target="_blank" rel="noopener noreferrer">' +
+    '<span class="ar-date num">' + esc(kstDate(n.publishedAt)) + '</span>' +
+    '<span class="ar-main"><span class="ar-title">' + esc(n.titleKo || n.title || "") + '</span>' +
+    '<span class="ar-meta">' + esc(n.category || "") + (gurus.length ? " · 투자 대가 " + esc(gurus.join(", ")) : '') + ' · ' + esc(n.source || "") + '</span></span>' +
+    '<span class="ar-arrow" aria-hidden="true">↗</span></a>';
+}
+function renderNewsChips() {
+  const wrap = $("#news-cats");
+  if (!wrap) return;
+  const r = state.research;
+  const searching = r.newsQuery.trim().length > 0;
+  const pool = searching ? null : (r.newsMode === "archive" ? researchMonthItems(r.archiveMonth) : (DATA.news || []));
+  if (pool && r.newsCat !== "전체" && newsCatCount(r.newsCat, pool) === 0) r.newsCat = "전체";
+  const cats = NEWS_CATS.filter(c => !pool || c === "전체" || newsCatCount(c, pool) > 0);
+  wrap.innerHTML = cats.map(c => '<button type="button" class="chip' + (r.newsCat === c ? " active" : "") + '" data-action="news-cat" data-val="' + esc(c) + '" aria-pressed="' + (r.newsCat === c ? "true" : "false") + '">' +
+    esc(c) + (pool ? ' <span class="num">' + newsCatCount(c, pool) + '</span>' : '') + '</button>').join("");
+}
+function renderArchiveControls() {
+  const controls = $("#news-archive-controls");
+  const select = $("#archive-month-select");
+  if (!controls || !select) return;
+  const r = state.research;
+  controls.hidden = !(r.newsMode === "archive" && !r.newsQuery.trim());
+  select.innerHTML = archiveMonths.map(m => {
+    const p = m.month.split("-");
+    return '<option value="' + esc(m.month) + '"' + (m.month === r.archiveMonth ? " selected" : "") + '>' + p[0] + "년 " + Number(p[1]) + "월 · " + (m.items || []).length + "건</option>";
+  }).join("");
+  const clr = $("#news-search-clear");
+  if (clr) clr.hidden = !r.newsQuery;
+}
+function renderNewsList() {
+  const list = $("#news-list");
+  const line = $("#news-result-line");
+  if (!list) return;
+  const r = state.research;
+  const q = r.newsQuery.trim();
+  if (q) {
+    const latest = (DATA.news || []).filter(n => newsCatMatch(n, r.newsCat) && newsQueryMatch(n, q)).sort(newsSortCompare);
+    const arch = [];
+    archiveMonths.forEach(m => (m.items || []).forEach(n => { if (newsCatMatch(n, r.newsCat) && newsQueryMatch(n, q)) arch.push(n); }));
+    arch.sort((a, b2) => String(a.publishedAt || "") < String(b2.publishedAt || "") ? 1 : -1);
+    if (line) line.textContent = "‘" + q + "’ 검색 결과 · 최신 " + latest.length + "건 · 아카이브 " + arch.length + "건" + (r.newsCat !== "전체" ? " · " + r.newsCat + " 안에서" : "");
+    let html = "";
+    if (latest.length) html += '<h3 class="sub-head">최신 뉴스</h3><div class="news-grid">' + latest.map(researchNewsCardHtml).join("") + "</div>";
+    if (arch.length) html += '<h3 class="sub-head">아카이브 (2024년 1월~) <span class="note num">' + arch.length + '건 중 ' + Math.min(60, arch.length) + '건</span></h3><div class="archive-list">' + arch.slice(0, 60).map(researchArchiveRowHtml).join("") + "</div>";
+    list.innerHTML = html || '<div class="empty-state"><b>검색 결과가 없습니다</b>다른 검색어를 입력해 보세요.</div>';
+    return;
+  }
+  if (r.newsMode === "archive") {
+    const items = researchMonthItems(r.archiveMonth).filter(n => newsCatMatch(n, r.newsCat));
+    const parts = (r.archiveMonth || "").split("-");
+    if (line) line.textContent = r.archiveMonth ? parts[0] + "년 " + Number(parts[1]) + "월 아카이브 · " + items.length + "건 표시" : "아카이브가 비어 있습니다";
+    list.innerHTML = items.length ? '<div class="archive-list">' + items.map(researchArchiveRowHtml).join("") + "</div>" : '<div class="empty-state"><b>이 달 아카이브에 기사가 없습니다</b>다른 달을 선택해 보세요.</div>';
+    return;
+  }
+  const latest = (DATA.news || []).filter(n => newsCatMatch(n, r.newsCat)).sort(newsSortCompare);
+  if (line) line.textContent = "최신 뉴스 " + latest.length + "건" + (r.newsCat !== "전체" ? " · " + r.newsCat : "");
+  list.innerHTML = latest.length ? '<div class="news-grid">' + latest.map(researchNewsCardHtml).join("") + "</div>" : '<div class="empty-state"><b>표시할 뉴스가 없습니다</b>다른 카테고리를 선택하거나 아카이브를 확인해 보세요.</div>';
+}
+function renderResearchNewsParts() {
+  $$('[data-action="news-mode"]').forEach(b => b.classList.toggle("active", b.getAttribute("data-val") === state.research.newsMode));
+  renderArchiveControls();
+  renderNewsChips();
+  renderNewsList();
+}
+function moveArchiveMonth(delta) {
+  const idx = archiveMonths.findIndex(m => m.month === state.research.archiveMonth);
+  if (idx < 0) return;
+  const next = archiveMonths[Math.max(0, Math.min(archiveMonths.length - 1, idx + delta))];
+  if (!next) return;
+  state.research.archiveMonth = next.month;
+  renderArchiveControls();
+  renderNewsChips();
+  renderNewsList();
+}
+
+/* --- 🏛️ 대가들은 뭘 들고 있나 (13F) --- */
+function gurusCardHtml() {
+  const gurus = DATA.gurus || [];
+  if (!gurus.length) return "";
+  return '<section class="card card-pad" aria-label="대가들은 뭘 들고 있나 13F" id="research-gurus">' +
+    '<div class="card-head"><div><h2 class="card-title">🏛️ 대가들은 뭘 들고 있나 (13F 포트폴리오) <span class="badge badge-slate num">' + gurus.length + '명</span></h2>' +
+    '<p class="card-sub">SEC EDGAR 공식 13F 공시 기준 · 분기 종료 후 최대 45일 지연 자료라 지금 보유와 다를 수 있습니다. · ' + esc(DATA.gurus_queried_at || "") + '</p></div></div>' +
+    '<div class="guru-grid">' + gurus.map(g => '<article class="guru-card"><h3 class="guru-name">' + esc(g.name) + ' <span class="note">· ' + esc(g.firm || "") + '</span></h3>' +
+      '<p class="note num">기준 ' + esc(g.asOf || "—") + ' · 공시 ' + esc(g.filed || "—") + ' · 총 ' + esc(g.total || "—") + ' · ' + esc(String(g.count != null ? g.count : "—")) + '종목</p>' +
+      '<div class="table-wrap mt-8"><table class="tbl guru-table"><thead><tr><th>상위 보유</th><th class="r">비중</th><th>변화</th></tr></thead><tbody>' +
+      (g.holdings || []).map(h => '<tr><td><b>' + esc(h.ticker || "") + '</b> <span class="note">' + esc(h.name || "") + '</span></td><td class="r num">' + esc(h.weight || "—") + '</td><td>' + esc(h.change || "—") + '</td></tr>').join("") +
+      '</tbody></table></div>' +
+      (g.sold ? '<p class="note mt-8">전량 매도: ' + esc(g.sold) + '</p>' : '') +
+      (g.url ? '<p class="note mt-8"><a href="' + esc(g.url) + '" target="_blank" rel="noopener noreferrer" style="color:var(--brand);font-weight:700">SEC EDGAR 원문 ↗</a></p>' : '') +
+      '</article>').join("") + '</div></section>';
+}
+
+/* --- 📅 경제 · 실적 캘린더 --- */
+function calEventsList() {
+  return (DATA.calendar || []).slice().sort((a, b) => new Date(a.at) - new Date(b.at));
+}
+function shortCalLabel(ev) {
+  const t = String(ev.title || "");
+  if (t.indexOf("FOMC 금리") >= 0) return "FOMC";
+  if (t.indexOf("의사록") >= 0) return "의사록";
+  if (t.indexOf("소비자물가(CPI)") >= 0) return "CPI";
+  if (t.indexOf("고용보고서") >= 0) return "고용";
+  if (t.indexOf("JOLTS") >= 0) return "구인";
+  if (t.indexOf("PCE") >= 0) return "PCE";
+  if (t.indexOf("GDP") >= 0) return "GDP";
+  if (t.indexOf("기준금리") >= 0) return "금통위";
+  if (t.indexOf("생산자물가") >= 0) return "생산자";
+  if (t.indexOf("소비자물가동향") >= 0) return "물가";
+  if (t.indexOf("소비자동향") >= 0) return "심리";
+  if (t.indexOf("기업경기") >= 0) return "기업";
+  if (t.indexOf("산업활동") >= 0) return "산업";
+  return t;
+}
+function calMonthList() {
+  const out = [];
+  calEventsList().forEach(ev => {
+    const k = kstKey(new Date(ev.at).getTime()).slice(0, 7);
+    if (out.indexOf(k) < 0) out.push(k);
+  });
+  return out.sort();
+}
+function calMatch(ev) {
+  const r = state.research;
+  if (r.calCountry !== "전체" && ev.country !== r.calCountry) return false;
+  if (r.calMajor && !ev.major) return false;
+  const tokens = r.calQuery.trim().split(/\s+/).map(norm).filter(Boolean);
+  if (!tokens.length) return true;
+  const hay = norm([ev.title, ev.agency, ev.country, ev.sourceName, ev.note, shortCalLabel(ev), ev.major ? "주요" : "참고", kstKey(new Date(ev.at).getTime())].join(" "));
+  return tokens.every(t => hay.indexOf(t) >= 0 || (CAL_ALIASES[t] || []).some(a => hay.indexOf(norm(a)) >= 0));
+}
+function calMoveHtml(ev) {
+  const move = ev.marketMove;
+  if (!move) return "";
+  const items = (move.items || []).map(it => '<span class="note">' + esc(it.label) + '</span> <b class="num ' + (it.tone === "up" ? "up" : it.tone === "down" ? "down" : "flat") + '">' + esc(it.text) + '</b>').join(" · ");
+  return '<div class="cal-move"><p class="cal-move-items"><b class="cal-move-title">발표 전후 시장 움직임</b>' + items + '</p><p class="note">' + esc(move.basis || "") + ' · 같은 날 다른 요인으로도 움직일 수 있어요</p></div>';
+}
+function calRowFull(ev, showForecast, showMove) {
+  const when = ev.dateOnly ? kstDate(ev.at) : kst(ev.at);
+  return '<li class="cal-row"><span class="cal-date num">' + esc(when) + '</span>' +
+    '<span class="badge ' + (ev.country === "한국" ? "badge-warn" : "badge-indigo") + '">' + esc(ev.country || "") + '</span>' +
+    '<div class="cal-main"><div class="cal-title">' + esc(ev.title || "") + (ev.major ? ' <span class="badge badge-bad">주요</span>' : '') +
+    (ev.note ? ' <span class="note" style="font-weight:500">' + esc(ev.note) + '</span>' : '') + '</div>' +
+    '<div class="cal-note">' + esc(ev.agency || "") + (ev.sourceUrl ? ' · <a class="cal-src" href="' + esc(ev.sourceUrl) + '" target="_blank" rel="noopener noreferrer">일정 출처 ↗</a>' : '') + '</div>' +
+    (ev.actualText ? '<p class="cal-actual">실제값 <b>' + esc(ev.actualText) + '</b>' + (ev.prevText ? ' · 이전값 ' + esc(ev.prevText) : '') + (ev.actualSource ? ' · <span class="note">출처 ' + esc(ev.actualSource) + '</span>' : '') + '</p>' : '') +
+    (showForecast ? '<p class="note">예상치 미제공 — 라이선스가 확인된 컨센서스 출처가 연결되지 않아 추정으로 채우지 않습니다</p>' : '') +
+    ((showForecast || showMove) ? calMoveHtml(ev) : '') + '</div></li>';
+}
+function nextEventLineHtml() {
+  const now = Date.now();
+  let next = null;
+  calEventsList().forEach(ev => {
+    const t = new Date(ev.at).getTime();
+    if (t > now && (!next || t < new Date(next.at).getTime())) next = ev;
+  });
+  if (!next) return "";
+  const daysLeft = Math.ceil((new Date(next.at).getTime() - now) / 86400000);
+  const label = daysLeft <= 0 ? "오늘" : ("D-" + daysLeft);
+  return '<span class="num" style="font-weight:800;color:var(--brand)">다음 주요 발표까지 ' + label + '</span> · <span class="num">' + esc(kst(next.at)) + ' (한국시간)</span> · <b>' + esc(next.title) + '</b>' + (next.note ? ' <span class="note">' + esc(next.note) + '</span>' : '') + ' <span class="note">· ' + esc(next.country || "") + '</span>';
+}
+function renderCalendarGrid() {
+  const grid = $("#cal-grid");
+  if (!grid) return;
+  const r = state.research;
+  const months = calMonthList();
+  if (!r.calMonth || months.indexOf(r.calMonth) < 0) {
+    const nowM = kstKey(Date.now()).slice(0, 7);
+    r.calMonth = months.indexOf(nowM) >= 0 ? nowM : (months.length ? months[months.length - 1] : nowM);
+  }
+  const select = $("#cal-month-select");
+  if (select) select.innerHTML = months.map(m => { const p = m.split("-"); return '<option value="' + esc(m) + '"' + (m === r.calMonth ? " selected" : "") + '>' + p[0] + "년 " + Number(p[1]) + "월</option>"; }).join("");
+  const filtered = calEventsList().filter(calMatch);
+  const parts = r.calMonth.split("-"), year = Number(parts[0]), month = Number(parts[1]);
+  const first = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const byDay = {};
+  filtered.forEach(ev => {
+    const k = kstKey(new Date(ev.at).getTime());
+    if (k.slice(0, 7) === r.calMonth) (byDay[k] = byDay[k] || []).push(ev);
+  });
+  const todayKey = kstKey(Date.now());
+  let cells = "", count = 0;
+  for (let i = 0; i < first; i++) cells += '<span class="cal-blank"></span>';
+  for (let d = 1; d <= days; d++) {
+    const key = r.calMonth + "-" + String(d).padStart(2, "0");
+    const evs = byDay[key] || []; count += evs.length;
+    const chips = evs.slice(0, 2).map(ev => '<span class="cal-chip' + (ev.major ? " major" : "") + (ev.country === "한국" ? " kr" : "") + '">' + esc(shortCalLabel(ev)) + '</span>').join("");
+    cells += '<button type="button" class="cal-day' + (key === todayKey ? " today" : "") + (key === r.calSelected ? " selected" : "") + '" data-action="cal-day" data-key="' + key + '" aria-label="' + month + "월 " + d + "일 일정 " + evs.length + '건"><span class="cal-dnum">' + d + '</span>' + chips + (evs.length > 2 ? '<span class="cal-more">+' + (evs.length - 2) + '건</span>' : '') + '</button>';
+  }
+  grid.innerHTML = cells;
+  const cnt = $("#cal-month-count");
+  if (cnt) cnt.textContent = "이 달 " + count + "건";
+  const detail = $("#cal-day-detail");
+  if (detail) {
+    if (r.calSelected) {
+      const dayEvents = calEventsList().filter(ev => kstKey(new Date(ev.at).getTime()) === r.calSelected);
+      const dp = r.calSelected.split("-");
+      detail.innerHTML = '<div class="cal-day-panel"><p class="cal-day-head num">' + Number(dp[1]) + "월 " + Number(dp[2]) + "일" + (r.calSelected === todayKey ? " (오늘)" : "") + ' <span class="note">일정 ' + dayEvents.length + '건</span></p>' +
+        (dayEvents.length ? '<ul class="cal-list">' + dayEvents.map(ev => calRowFull(ev, true)).join("") + "</ul>" : '<p class="note" style="padding:0 14px">이 날은 표시할 일정이 없습니다.</p>') + "</div>";
+    } else detail.innerHTML = "";
+  }
+  const nextEl = $("#cal-next");
+  if (nextEl) nextEl.innerHTML = nextEventLineHtml();
+}
+function renderCalendarList() {
+  const list = $("#cal-list"), line = $("#cal-result-line");
+  if (!list) return;
+  const r = state.research;
+  const filtered = calEventsList().filter(calMatch);
+  const searching = r.calQuery.trim().length > 0;
+  if (line) line.textContent = searching ? "검색 결과 " + filtered.length + "건" : "";
+  if (searching) {
+    const results = filtered.slice().reverse();
+    list.innerHTML = results.length
+      ? '<h3 class="sub-head">검색 결과 <span class="note num">' + results.length + '건 · 최신 날짜 먼저</span></h3><ul class="cal-list">' + results.slice(0, 60).map(ev => calRowFull(ev)).join("") + "</ul>"
+      : '<div class="empty-state"><b>검색 결과가 없습니다</b>다른 검색어를 입력해 보세요.</div>';
+    return;
+  }
+  const now = Date.now();
+  const recent = filtered.filter(ev => { const t = new Date(ev.at).getTime(); return ev.major && t <= now && t >= now - 72 * 3600000; }).reverse();
+  const upcoming = filtered.filter(ev => { const t = new Date(ev.at).getTime(); return t > now - 2 * 3600000 && recent.indexOf(ev) < 0; }).slice(0, 30);
+  const html = (recent.length ? '<h3 class="sub-head">최근 발표 결과</h3><ul class="cal-list">' + recent.map(ev => calRowFull(ev, false, true)).join("") + "</ul>" : "") +
+    (upcoming.length ? '<h3 class="sub-head">예정 일정</h3><ul class="cal-list">' + upcoming.map(ev => calRowFull(ev)).join("") + "</ul>" : "");
+  list.innerHTML = html || '<div class="empty-state"><b>표시할 일정이 없습니다</b>검색어·필터를 바꿔 보세요.</div>';
+}
+function renderCalChips() {
+  const r = state.research;
+  $$('[data-action="cal-country"]').forEach(b => b.classList.toggle("active", b.getAttribute("data-val") === r.calCountry));
+  const mj = $('[data-action="cal-major"]');
+  if (mj) { mj.classList.toggle("active", r.calMajor); mj.setAttribute("aria-pressed", r.calMajor ? "true" : "false"); }
+}
+function moveCalMonth(delta) {
+  const months = calMonthList();
+  let idx = months.indexOf(state.research.calMonth);
+  if (idx < 0) idx = months.length - 1;
+  const next = months[Math.max(0, Math.min(months.length - 1, idx + delta))];
+  if (!next) return;
+  state.research.calMonth = next;
+  state.research.calSelected = "";
+  renderCalendarGrid();
+}
+function earningsRowHtml(e) {
+  const it = BY_SYMBOL[e.symbol];
+  const bits = [];
+  if (isNum(e.epsAverage)) bits.push("EPS 컨센 " + e.epsAverage.toFixed(2));
+  if (isNum(e.revenueAverage)) bits.push("매출 컨센 " + finCompact(e.revenueAverage, it ? it.currency : "USD"));
+  return '<li class="cal-row"><span class="cal-date num">' + esc(e.date ? e.date.slice(5).replace("-", "/") : "—") + '</span>' +
+    '<span class="badge ' + (e.market === "KR" ? "badge-warn" : "badge-indigo") + '">' + (e.market === "KR" ? "국내" : "미국") + '</span>' +
+    '<div class="cal-main"><button type="button" class="link-btn cal-title" data-action="open-detail" data-sym="' + esc(e.symbol) + '">' + esc(e.name || e.symbol) + ' <span class="t-sym">' + esc(displaySym(e.symbol)) + '</span></button>' +
+    '<div class="cal-note">' + esc(bits.join(" · ") || (e.estimate ? "발표일 추정" : "확정 일정")) + (e.estimate ? " · 추정" : "") + '</div></div></li>';
+}
+function renderEarningsList() {
+  const el = $("#earnings-list");
+  if (!el) return;
+  const items = (DATA.earnings || []).filter(e => e && e.date);
+  const today = kstKey(Date.now());
+  const upcoming = items.filter(e => e.date >= today).slice(0, 12);
+  const past = items.filter(e => e.date < today).slice(-6).reverse();
+  if (!upcoming.length && !past.length) {
+    el.innerHTML = '<div class="empty-state"><b>실적 발표 일정이 없습니다</b>추적 종목의 다음 실적 발표일을 수집하지 못했습니다.</div>';
+    return;
+  }
+  el.innerHTML = (upcoming.length ? '<ul class="cal-list">' + upcoming.map(earningsRowHtml).join("") + '</ul>' : "") +
+    (past.length ? '<p class="note mt-8">최근 발표(지난 일정)</p><ul class="cal-list">' + past.map(earningsRowHtml).join("") + '</ul>' : "") +
+    '<p class="note mt-8">' + esc((DATA.earnings_meta || {}).source || "Yahoo Finance 실적 발표일") + ' · 발표일·예상치는 회사 사정에 따라 바뀔 수 있습니다. 행을 누르면 종목 상세(재무분석)가 열립니다.</p>';
+}
+
+function renderResearch() {
+  const el = $("#tab-research");
+  if (!el || !DATA) return;
+  archiveMonths = ((DATA.archive || {}).months || []).slice().sort((a, b) => (a.month < b.month ? -1 : 1));
+  const r = state.research;
+  if (!r.archiveMonth) r.archiveMonth = archiveMonths.length ? archiveMonths[archiveMonths.length - 1].month : "";
+  const cov = (DATA.archive || {}).coverage || {};
+  const meta = DATA.news_meta || {};
+  const rmeta = DATA.reports_meta || {};
+  const cmeta = DATA.calendar_meta || {};
+  const guideTitle = cmeta.guideTitle || "예상치 미제공 · 자세히";
+  const guideBody = cmeta.guideBody || "";
+  const covText = cov.rangeStart
+    ? "아카이브 " + cov.rangeStart + "~" + (cov.rangeEnd || "") + " 전체 " + (cov.totalMonths || archiveMonths.length) + "개월 중 " + (cov.filledMonths || archiveMonths.length) + "개월 수록 · 총 " + (cov.totalItems || 0) + "건 (투자 대가 " + (cov.totalGuruItems || 0) + "건)"
+    : (DATA.archive ? DATA.archive.note : "");
+  el.innerHTML =
+    '<div class="page-head"><div><h1 class="page-title">📑 리서치 · 일정</h1>' +
+    '<p class="page-sub">산업·기업 리포트, 전체 뉴스·구루 동향, 13F 대가 포트폴리오, 경제·실적 캘린더를 한 탭에서 봅니다.</p></div>' +
+    '<div class="page-head-right"><div class="seg seg-sm" role="tablist" aria-label="리서치 섹션 바로가기">' +
+    '<button type="button" data-action="research-jump" data-val="research-reports">🏭 산업 리포트</button>' +
+    '<button type="button" data-action="research-jump" data-val="research-news">🗞️ 전체 뉴스</button>' +
+    '<button type="button" data-action="research-jump" data-val="research-gurus">🏛️ 13F</button>' +
+    '<button type="button" data-action="research-jump" data-val="research-calendar">📅 캘린더</button>' +
+    '</div></div></div>' +
+    '<div class="stack">' +
+    '<section class="card card-pad" id="research-reports" aria-label="산업·기업 리포트"><div class="card-head"><div><h2 class="card-title">🏭 산업 · 기업 리포트 <span class="badge badge-slate num">' + (DATA.reports || []).length + '건</span></h2>' +
+    '<p class="card-sub">' + esc(rmeta.source || "Google News RSS (산업·섹터별 검색)") + (rmeta.fetchedAtLabel ? ' · 수집 ' + esc(rmeta.fetchedAtLabel) : '') + ' · 섹터 칩으로 골라 보고, 아래 바로가기로 증권사 리포트 원문을 확인하세요.</p></div></div>' +
+    '<div id="research-reports-body">' + reportsBodyHtml() + '</div></section>' +
+
+    '<section class="card card-pad" id="research-news" aria-label="전체 뉴스·구루 동향"><div class="card-head"><div><h2 class="card-title">🗞️ 전체 뉴스 &amp; 구루 · 기관 동향 <span class="badge badge-slate num">' + (DATA.news || []).length + '건</span></h2>' +
+    '<p class="card-sub">최신 헤드라인 ' + (DATA.news || []).length + '건과 2024년 1월~ 아카이브 · 카테고리 칩과 검색(제목·출처·대가 이름)을 지원합니다. · ' + esc(meta.source || "Google News RSS") + (meta.fetchedAtLabel ? ' · ' + esc(meta.fetchedAtLabel) : '') + '</p></div></div>' +
+    '<div class="news-toolbar"><div class="search-wrap"><input type="search" id="news-search" class="input" placeholder="뉴스 검색 (예: 반도체, 버핏, CPI, 관세)" value="' + esc(r.newsQuery) + '" aria-label="뉴스 검색" autocomplete="off"></div>' +
+    '<button type="button" class="btn btn-xs" id="news-search-clear" data-action="news-clear" aria-label="뉴스 검색어 지우기" hidden>✕ 검색 지우기</button>' +
+    '<div class="seg seg-sm" role="tablist" aria-label="뉴스 보기 방식"><button type="button" class="' + (r.newsMode === "latest" ? "active" : "") + '" data-action="news-mode" data-val="latest">최신 뉴스</button><button type="button" class="' + (r.newsMode === "archive" ? "active" : "") + '" data-action="news-mode" data-val="archive">아카이브 2024.01~</button></div></div>' +
+    '<div class="chip-row" id="news-cats" role="group" aria-label="뉴스 카테고리"></div>' +
+    '<div id="news-archive-controls" class="cal-head" hidden><button type="button" class="cal-nav" data-action="archive-move" data-val="-1" aria-label="이전 달 아카이브 보기">‹</button>' +
+    '<label class="sr-only" for="archive-month-select">아카이브 월 선택</label><select id="archive-month-select" class="input cal-month-select"></select>' +
+    '<button type="button" class="cal-nav" data-action="archive-move" data-val="1" aria-label="다음 달 아카이브 보기">›</button></div>' +
+    '<p class="num result-text" id="news-result-line" aria-live="polite"></p>' +
+    '<div id="news-list"></div>' +
+    '<p class="note mt-12">' + esc(covText) + '</p></section>' +
+
+    gurusCardHtml() +
+
+    '<section class="card card-pad" id="research-calendar" aria-label="경제·실적 캘린더"><div class="card-head"><div><h2 class="card-title">📅 경제 · 실적 캘린더 <span class="badge badge-slate num">' + (DATA.calendar || []).length + '건</span></h2>' +
+    '<p class="card-sub">한국 시간(KST) 기준 · 공식 발표 일정 ' + (DATA.calendar || []).length + '건 전체와 추적 종목 실적 발표일을 함께 봅니다. 날짜를 누르면 그날 일정이 아래에 펼쳐집니다.</p></div></div>' +
+    '<div class="cal-head"><button type="button" class="cal-nav" data-action="cal-move" data-val="-1" aria-label="이전 달 보기">‹</button>' +
+    '<label class="sr-only" for="cal-month-select">달력 월 선택</label><select id="cal-month-select" class="input cal-month-select"></select>' +
+    '<button type="button" class="cal-nav" data-action="cal-move" data-val="1" aria-label="다음 달 보기">›</button>' +
+    '<span class="num note" id="cal-month-count"></span></div>' +
+    '<div class="cal-week" aria-hidden="true"><span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span></div>' +
+    '<div class="cal-grid" id="cal-grid"></div>' +
+    '<div id="cal-day-detail"></div>' +
+    '<div class="cal-next" id="cal-next"></div>' +
+    '<div class="news-toolbar"><div class="search-wrap"><input type="search" id="calendar-search" class="input" placeholder="일정 검색 (예: FOMC, CPI, 금통위, 소비자물가)" value="' + esc(r.calQuery) + '" aria-label="캘린더 일정 검색" autocomplete="off"></div>' +
+    '<div class="chip-row" role="group" aria-label="일정 필터">' +
+    ["전체", "미국", "한국"].map(c => '<button type="button" class="chip' + (r.calCountry === c ? " active" : "") + '" data-action="cal-country" data-val="' + c + '">' + c + '</button>').join("") +
+    '<button type="button" class="chip' + (r.calMajor ? " active" : "") + '" data-action="cal-major" aria-pressed="' + (r.calMajor ? "true" : "false") + '">주요만 보기</button>' +
+    '</div></div>' +
+    '<p class="num result-text" id="cal-result-line" aria-live="polite"></p>' +
+    '<details class="cal-guide"><summary><span class="num">' + esc(guideTitle) + '</span> <span style="color:var(--brand)">? 자세히</span></summary><p>' + esc(guideBody) + '</p></details>' +
+    '<div id="cal-list"></div>' +
+    '<h3 class="sub-head">📈 실적 발표 일정 <span class="note">추적 종목 ' + (DATA.earnings || []).length + '개</span></h3>' +
+    '<div id="earnings-list"></div>' +
+    '<p class="note mt-12">연준·BLS·BEA·한국은행·국가데이터처 공식 일정만 한국시간으로 바꿔 표시합니다. 일정은 기관 사정에 따라 바뀔 수 있습니다.' + (cmeta.lastAutoUpdate ? ' · 캘린더 보강 ' + esc(kstFull(cmeta.lastAutoUpdate)) : '') + '</p></section>' +
+    '</div>';
+  renderNewsChips();
+  renderArchiveControls();
+  renderNewsList();
+  renderCalendarGrid();
+  renderCalendarList();
+  renderEarningsList();
 }
 
 /* ==========================================================================
@@ -1804,6 +2491,8 @@ function openHelpModal() {
       b: "브라우저가 열려 있는 동안 ① <b>3분마다</b> <code>data/market_data.json</code> 을 자동으로 다시 확인해 새 커밋이 있으면 화면을 조용히 갱신하고, ② 환율(USD/KRW)과 BTC·ETH 는 CORS 가 열린 무료 공개 API(<code>open.er-api.com</code>, <code>api.coingecko.com</code>)를 <b>3초 타임아웃</b>으로 조회해 상단 <span class=\"live-badge\">LIVE</span> 배지로 보여줍니다. ③ 실시간 피드가 실패하거나 오프라인이면 오류 없이 조용히 <code>market_data.json</code> 의 저장값(배지 “저장값”)을 그대로 유지합니다." },
     { t: "🕒 '몇 분 전 갱신' 배지와 데이터 새로고침 버튼",
       b: "상단의 <b>↻ 데이터 새로고침</b>을 누르면 <code>./data/market_data.json?t=현재시각</code> 처럼 캐시를 피하는 주소로 즉시 다시 불러옵니다. 상태 줄의 <b>⏱ 몇 분 전 갱신</b> 배지는 마지막 데이터 갱신 시각으로부터 지난 시간을 15초마다 다시 계산해 보여줍니다." },
+    { t: "📊 종목별 재무분석과 📑 리서치·일정 탭",
+      b: "종목 상세 모달의 <b>📊 재무분석</b> 에서 최근 연간·분기 매출·영업이익·순이익과 영업이익률·순이익률·PER·PBR·ROE·부채비율·배당수익률을 보고, 차트 헤더의 버튼으로 <b>50일·200일 이동평균선</b> 표시를 켜고 끌 수 있습니다. 무료 공개 데이터(Yahoo Finance)에서 수집하지 못한 항목은 추정하지 않고 <b>—</b> 로 둡니다. 상단·하단의 <b>📑 리서치·일정</b> 탭에는 섹터별 <b>산업·기업 리포트</b>, 전체 뉴스·아카이브와 구루 동향, <b>13F 대가 포트폴리오</b>, 전체 <b>경제·실적 캘린더</b>(월 달력·날짜 상세·검색·필터)가 모여 있습니다." },
     { t: "⚙️ 자동 갱신(Actions)을 켜는 법",
       b: "저장소가 <b>Public</b> 이어야 GitHub Pages 무료 주소(<code>https://yunho417.github.io/stockmarket/</code>)가 열립니다. Settings → Pages → Branch <code>main</code> / <code>/ (root)</code> 로 켜고, 저장소의 <code>.github/update-market.yml.template</code> 내용을 GitHub 웹에서 <code>.github/workflows/update-market.yml</code> 로 만들어 커밋하면 평일 자동 갱신이 돌기 시작합니다. Actions 탭에서 <b>Run workflow</b> 로 직접 실행할 수도 있습니다." },
   ];
@@ -1859,6 +2548,7 @@ function renderAll() {
   renderScreener();
   renderCompare();
   renderMacro();
+  renderResearch();
   renderPortfolio();
   showTab(state.tab, { silent: true });
 }
@@ -2004,7 +2694,59 @@ document.addEventListener("click", function (ev) {
   }
   if (action === "detail-range") {
     state.detail.range = el.getAttribute("data-val") || "2y";
-    renderDetailModal(); return;
+    updateDetailChart(); return;
+  }
+  if (action === "detail-ma-toggle") {
+    state.detail.showMA = state.detail.showMA === false;
+    updateDetailChart(); return;
+  }
+  if (action === "report-sector") {
+    state.research.reportSector = el.getAttribute("data-val") || "전체";
+    const body = $("#research-reports-body");
+    if (body) body.innerHTML = reportsBodyHtml();
+    return;
+  }
+  if (action === "research-jump") {
+    ev.preventDefault();
+    if (state.tab !== "research") {
+      showTab("research");
+      try { history.replaceState(null, "", "#tab-research"); } catch (e) {}
+    }
+    const target = document.getElementById(el.getAttribute("data-val") || "");
+    if (target) setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+    return;
+  }
+  if (action === "news-mode") {
+    state.research.newsMode = el.getAttribute("data-val") || "latest";
+    renderResearchNewsParts(); return;
+  }
+  if (action === "news-cat") {
+    state.research.newsCat = el.getAttribute("data-val") || "전체";
+    renderNewsChips(); renderNewsList(); return;
+  }
+  if (action === "news-clear") {
+    state.research.newsQuery = "";
+    const inp = $("#news-search"); if (inp) inp.value = "";
+    renderArchiveControls(); renderNewsChips(); renderNewsList(); return;
+  }
+  if (action === "archive-move") {
+    moveArchiveMonth(Number(el.getAttribute("data-val")) || 0); return;
+  }
+  if (action === "cal-day") {
+    const key = el.getAttribute("data-key") || "";
+    state.research.calSelected = state.research.calSelected === key ? "" : key;
+    renderCalendarGrid(); return;
+  }
+  if (action === "cal-move") {
+    moveCalMonth(Number(el.getAttribute("data-val")) || 0); return;
+  }
+  if (action === "cal-country") {
+    state.research.calCountry = el.getAttribute("data-val") || "전체";
+    renderCalChips(); renderCalendarGrid(); renderCalendarList(); return;
+  }
+  if (action === "cal-major") {
+    state.research.calMajor = !state.research.calMajor;
+    renderCalChips(); renderCalendarGrid(); renderCalendarList(); return;
   }
   if (action === "add-compare") {
     const sym = el.getAttribute("data-sym");
@@ -2066,6 +2808,18 @@ document.addEventListener("input", function (ev) {
     renderPfSuggest();
     return;
   }
+  if (t.id === "news-search") {
+    state.research.newsQuery = t.value || "";
+    renderArchiveControls();
+    renderNewsChips();
+    renderNewsList();
+    return;
+  }
+  if (t.id === "calendar-search") {
+    state.research.calQuery = t.value || "";
+    renderCalendarList();
+    return;
+  }
   if (t.hasAttribute && t.hasAttribute("data-pf-weight")) {
     const sym = t.getAttribute("data-pf-weight");
     const row = portfolio.filter(r => r.symbol === sym)[0];
@@ -2089,6 +2843,18 @@ document.addEventListener("change", function (ev) {
   if (t.id === "screener-sort") {
     state.screener.sortKey = t.value;
     renderScreener();
+    return;
+  }
+  if (t.id === "archive-month-select") {
+    state.research.archiveMonth = t.value || state.research.archiveMonth;
+    renderNewsChips();
+    renderNewsList();
+    return;
+  }
+  if (t.id === "cal-month-select") {
+    state.research.calMonth = t.value || state.research.calMonth;
+    state.research.calSelected = "";
+    renderCalendarGrid();
     return;
   }
   if (t.hasAttribute && t.hasAttribute("data-pf-weight")) {
