@@ -732,7 +732,24 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
 .fin-stats .ds-value.neg { color: var(--down); }
 .fin-charts { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
 @media (min-width: 640px) { .fin-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.fin-chart-card { border: 1px solid var(--line-soft); border-radius: 12px; background: #f8fafc; padding: 9px 10px; min-width: 0; }
+.fin-chart-card { position: relative; border: 1px solid var(--line-soft); border-radius: 12px; background: #f8fafc; padding: 9px 10px; min-width: 0; }
+/* 10차: Y축 눈금 · 호버/터치 툴팁 */
+.fin-bar { pointer-events: none; }
+.fin-hit { cursor: pointer; }
+.fin-col:hover .fin-hit { fill: rgba(79, 70, 229, .07); }
+.fin-col:hover .fin-bar { filter: brightness(1.06); }
+.fin-y-tick { font-variant-numeric: tabular-nums; }
+.fin-tip {
+  position: absolute; left: 0; top: 0; z-index: 8; pointer-events: none;
+  background: #0f172a; color: #f1f5f9; border-radius: 8px; padding: 6px 9px;
+  font-size: 11px; line-height: 1.4; max-width: min(240px, 92%);
+  white-space: normal; word-break: keep-all; box-shadow: 0 8px 20px -8px rgba(15, 23, 42, .5);
+  opacity: 0; visibility: hidden; transition: opacity .1s;
+}
+.fin-tip.show { opacity: 1; visibility: visible; }
+.fin-tip-head { font-weight: 800; color: #c7d2fe; margin-bottom: 1px; }
+.fin-tip-line { color: #f1f5f9; }
+.fin-tip.pinned { box-shadow: 0 0 0 1px #818cf8, 0 8px 20px -8px rgba(15, 23, 42, .5); }
 .fin-chart-title { font-size: 11.5px; font-weight: 800; color: #475569; margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .fin-chart-title .fin-legend { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 10.5px; color: var(--muted); }
 .fin-chart-title .fin-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 3px; vertical-align: -1px; }
@@ -952,6 +969,7 @@ ul.cal-list, ol.cal-list { list-style: none; margin: 0; padding: 0; }
 .pl-empty { display: block; }
 .pl-empty-row { display: flex; align-items: center; gap: 10px; }
 .fin-metric-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.fin-metric-bar .seg { max-width: 100%; }
 .fin-metric-label { font-size: 11.5px; font-weight: 800; color: #475569; }
 .stat-clickable { cursor: pointer; transition: border-color .12s, box-shadow .12s, background .12s; }
 .stat-clickable:hover { border-color: var(--brand-line); }

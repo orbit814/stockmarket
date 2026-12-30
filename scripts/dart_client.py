@@ -623,6 +623,15 @@ def fetch_dart_financials(symbol: str, price: float | None = None,
     quarterly = [dedup[d] for d in sorted(dedup.keys())][-5:]
 
     annual = annual[-4:]
+    # 10차 업그레이드: 기간별 기말 자본총계를 각 행에 붙인다(ROE·PBR 시계열 계산용).
+    #   같은 날짜의 재무상태표가 있으면 자본총계(없으면 지배주주지분)를 equity 로 저장한다.
+    for row in annual + quarterly:
+        _bs_row = bs_by_date.get(row["date"]) or {}
+        _eq = _bs_row.get("totalEquity")
+        if _eq is None:
+            _eq = _bs_row.get("equityOwners")
+        if _eq is not None:
+            row["equity"] = _r(_eq)
     latest_annual_row = annual[-1]
     latest_q_row = quarterly[-1] if quarterly else None
     as_of = (latest_q_row or latest_annual_row)["date"]
@@ -670,6 +679,17 @@ def fetch_dart_financials(symbol: str, price: float | None = None,
     shares = None
     if shares_info:
         shares = shares_info.get("distributed") or shares_info.get("issued")
+    # 10차: 사업연도별 발행·유통주식수 이력(DART 주식의 총수) — 기간별 PER·PBR 계산용
+    shares_history: list[dict] = []
+    for _y in range(latest_annual_year - 3, latest_annual_year + 1):
+        _info = shares_info if _y == latest_annual_year else fetch_shares_outstanding(s, api_key_value, corp_code, _y)
+        if _y != latest_annual_year:
+            _pause(pause)
+        _n = None
+        if _info:
+            _n = _info.get("distributed") or _info.get("issued")
+        if _n:
+            shares_history.append({"date": f"{_y}-12-31", "shares": int(_n)})
     mcap = None
     pbr = None
     pbr_basis = None
@@ -726,6 +746,7 @@ def fetch_dart_financials(symbol: str, price: float | None = None,
         "balanceSheetDate": bs_date,
         "ttm": {k: _r(v) for k, v in (ttm or {}).items()} if ttm else None,
         "sharesOutstanding": shares,
+        "sharesHistory": shares_history,
         "marketCapKrw": mcap,
         "source": source,
         "sourceDetail": "금융감독원 OPEN DART 전자공시 단일회사 전체 재무제표(fnlttSinglAcntAll)",

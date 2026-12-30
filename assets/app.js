@@ -69,7 +69,7 @@ const state = {
   screener: { market: "all", kind: "all", rsi: "all", nearHigh: false, sortKey: "d1", sortDir: "desc", view: "table", query: "" },
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
-  detail: { symbol: null, range: "2y", showMA: true, flowBasis: "annual", flowDate: null, finMetric: "revop" },
+  detail: { symbol: null, range: "2y", showMA: true, flowBasis: "annual", flowDate: null, finMetric: "income" },
   portfolio: { period: "1y", query: "" },
   radar: { tab: "nearHigh", expanded: false },
   scatterMarket: "all",
@@ -2297,51 +2297,120 @@ function finCompact(v, currency) {
   return sign + "$" + fmtNum(v, 0);
 }
 
-function finBarsSvg(periods, currency, label, metric) {
-  const mode = (metric === "net" || metric === "opm" || metric === "npm") ? metric : "revop";
-  const rows = (periods || []).filter(p => {
-    if (mode === "revop") return isNum(p.revenue) || isNum(p.operatingIncome);
-    if (mode === "net") return isNum(p.netIncome);
-    if (mode === "opm") return isNum(p.operatingMargin);
-    return isNum(p.netMargin);
-  });
-  if (!rows.length) return "";
-  const barSpec = mode === "revop" ? [
-    { key: "revenue", color: "#4f46e5", off: -0.55, name: "매출", fmt: v => finCompact(v, currency) },
-    { key: "operatingIncome", color: "#059669", off: 0.55, name: "영업이익", fmt: v => finCompact(v, currency) },
-  ] : mode === "net" ? [
-    { key: "netIncome", color: "#0891b2", off: 0, name: "순이익", fmt: v => finCompact(v, currency) },
-  ] : mode === "opm" ? [
-    { key: "operatingMargin", color: "#7c3aed", off: 0, name: "영업이익률", fmt: v => v.toFixed(1) + "%" },
-  ] : [
-    { key: "netMargin", color: "#db2777", off: 0, name: "순이익률", fmt: v => v.toFixed(1) + "%" },
+// 10차: 재무 추이 차트 지표 6종 — [매출·영업이익·순이익] [영업이익률·순이익률] [ROE] [PER] [PBR] [배당수익률]
+const FIN_METRIC_KEYS = ["income", "margin", "roe", "per", "pbr", "div"];
+function finMetricNorm(metric) {
+  if (metric === "revop" || metric === "net") return "income";
+  if (metric === "opm" || metric === "npm") return "margin";
+  return FIN_METRIC_KEYS.indexOf(metric) >= 0 ? metric : "income";
+}
+function finMetricKind(metric) { return metric === "income" ? "amount" : (metric === "per" || metric === "pbr") ? "mult" : "pct"; }
+function finBarSpec(metric, currency) {
+  const amt = v => finCompact(v, currency);
+  if (metric === "income") return [
+    { key: "revenue", name: "매출", color: "#4f46e5", fmt: amt },
+    { key: "operatingIncome", name: "영업이익", color: "#059669", fmt: amt },
+    { key: "netIncome", name: "순이익", color: "#0891b2", fmt: amt },
   ];
-  const W = 360, H = 148, padL = 6, padR = 6, padT = 10, padB = 22;
+  if (metric === "margin") return [
+    { key: "operatingMargin", name: "영업이익률", color: "#7c3aed", fmt: v => v.toFixed(1) + "%" },
+    { key: "netMargin", name: "순이익률", color: "#db2777", fmt: v => v.toFixed(1) + "%" },
+  ];
+  if (metric === "roe") return [{ key: "roe", name: "ROE", color: "#d97706", fmt: v => v.toFixed(1) + "%" }];
+  if (metric === "per") return [{ key: "per", name: "PER", color: "#2563eb", fmt: v => v.toFixed(1) + "배" }];
+  if (metric === "pbr") return [{ key: "pbr", name: "PBR", color: "#0d9488", fmt: v => v.toFixed(2) + "배" }];
+  return [{ key: "dividendYield", name: "배당수익률", color: "#ca8a04", fmt: v => v.toFixed(2) + "%" }];
+}
+function finAxisLabel(v, kind, currency) {
+  const r1 = x => Math.round(x * 10) / 10;
+  if (kind === "pct") return r1(v) + "%";
+  if (kind === "mult") return (Math.round(v * 100) / 100) + "x";
+  const a = Math.abs(v);
+  if (v === 0) return currency === "KRW" ? "0" : "$0";
+  if (currency === "KRW") {
+    if (a >= 1e12) return r1(v / 1e12) + "조";
+    if (a >= 1e8) return r1(v / 1e8) + "억";
+    return fmtNum(v, 0);
+  }
+  if (a >= 1e12) return "$" + (Math.round(v / 1e12 * 100) / 100) + "T";
+  if (a >= 1e9) return "$" + r1(v / 1e9) + "B";
+  if (a >= 1e6) return "$" + r1(v / 1e6) + "M";
+  return "$" + fmtNum(v, 0);
+}
+function finNiceTicks(minV, maxV, count) {
+  const lo0 = Math.min(0, minV), hi0 = Math.max(0, maxV);
+  let hi = hi0, lo = lo0;
+  if (hi === lo) hi = lo + 1;
+  const raw = (hi - lo) / (count || 4);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const norm = raw / mag;
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+  const tLo = Math.floor(lo / step + 1e-9) * step;
+  const tHi = Math.ceil(hi / step - 1e-9) * step;
+  const ticks = [];
+  const n = Math.round((tHi - tLo) / step);
+  for (let i = 0; i <= n; i++) ticks.push(Math.round((tLo + step * i) * 1e6) / 1e6);
+  return { lo: tLo, hi: tHi, ticks: ticks };
+}
+function finBarsSvg(periods, currency, label, metric) {
+  const mode = finMetricNorm(metric);
+  const barSpec = finBarSpec(mode, currency);
+  const rows = (periods || []).filter(p => p && barSpec.some(b => isNum(p[b.key])));
+  if (!rows.length) return "";
+  const kind = finMetricKind(mode);
+  const W = 360, H = 168, padL = 48, padR = 8, padT = 12, padB = 24;
   const vals = [];
   rows.forEach(p => barSpec.forEach(bar => { if (isNum(p[bar.key])) vals.push(p[bar.key]); }));
-  const maxV = Math.max.apply(null, vals.concat([1]));
-  const minV = Math.min.apply(null, vals.concat([0]));
-  const span = (maxV - minV) || 1;
-  const plotH = H - padT - padB;
-  const y = v => padT + ((maxV - v) / span) * plotH;
+  let maxV = Math.max.apply(null, vals.concat([0]));
+  let minV = Math.min.apply(null, vals.concat([0]));
+  if (maxV === 0 && minV === 0) maxV = 1;
+  const ax = finNiceTicks(minV, maxV, 4);
+  const span = (ax.hi - ax.lo) || 1;
+  const plotH = H - padT - padB, plotW = W - padL - padR;
+  const y = v => padT + ((ax.hi - v) / span) * plotH;
   const zeroY = y(0);
-  const gw = (W - padL - padR) / rows.length;
-  const bw = Math.max(4, gw * (mode === "revop" ? 0.3 : 0.46));
+  const gw = plotW / rows.length;
+  const nBars = barSpec.length;
+  const gap = nBars > 1 ? 2 : 0;
+  const barW = Math.max(3.5, Math.min(mode === "income" ? 17 : 26, (gw * 0.72 - gap * (nBars - 1)) / nBars));
+  const groupW = nBars * barW + (nBars - 1) * gap;
   let s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(label + " " + barSpec.map(b => b.name).join("·")) + ' 추이 막대 차트" data-fin-chart="' + mode + '">';
-  s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + zeroY.toFixed(1) + '" y2="' + zeroY.toFixed(1) + '" stroke="#cbd5e1" stroke-width="1"/>';
+  // Y축 눈금선과 숫자 라벨(단위 포함)
+  ax.ticks.forEach(t => {
+    const yy = y(t);
+    const isZero = Math.abs(t) < 1e-9;
+    s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="' + (isZero ? "#cbd5e1" : "#e2e8f0") + '" stroke-width="' + (isZero ? 1 : 0.8) + '"/>';
+    s += '<text class="fin-y-tick" x="' + (padL - 5) + '" y="' + (yy + 3).toFixed(1) + '" text-anchor="end" font-size="9" fill="#94a3b8">' + esc(finAxisLabel(t, kind, currency)) + '</text>';
+  });
+  s += '<line x1="' + padL + '" x2="' + padL + '" y1="' + padT + '" y2="' + (H - padB) + '" stroke="#cbd5e1" stroke-width="1"/>';
+  const basisWord = label === "연간" ? "annual" : "quarterly";
   rows.forEach((p, i) => {
     const cx = padL + gw * i + gw / 2;
-    barSpec.forEach(bar => {
+    const pLabel = flowPeriodLabel(basisWord, p.date);
+    const tipParts = [];
+    s += '<g class="fin-col" data-col="' + i + '">';
+    barSpec.forEach((bar, bi) => {
       const v = p[bar.key];
       if (!isNum(v)) return;
+      tipParts.push(bar.name + " " + bar.fmt(v));
       const top = Math.min(y(v), zeroY), h = Math.max(1.5, Math.abs(y(v) - zeroY));
-      s += '<rect x="' + (cx + bar.off * bw - bw / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + bar.color + '"><title>' + esc((p.date || "") + " · " + bar.name + " " + bar.fmt(v)) + '</title></rect>';
+      const bx = cx - groupW / 2 + bi * (barW + gap);
+      s += '<rect class="fin-bar" x="' + bx.toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + barW.toFixed(2) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + bar.color + '"/>';
     });
+    const tip = pLabel + " · " + tipParts.join(" / ");
     const lbl = String(p.date || "").slice(2, 7).replace("-", ".");
-    s += '<text x="' + cx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="9.5" fill="#94a3b8">' + esc(lbl) + "</text>";
+    s += '<text x="' + cx.toFixed(1) + '" y="' + (H - 7) + '" text-anchor="middle" font-size="9.5" fill="#94a3b8">' + esc(lbl) + "</text>";
+    // 기간 열 전체가 호버·터치 영역 — 마우스를 올리거나 탭하면 기간·정확한 수치 툴팁
+    s += '<rect class="fin-hit" x="' + (padL + gw * i).toFixed(1) + '" y="' + padT + '" width="' + gw.toFixed(1) + '" height="' + plotH + '" fill="transparent" data-tip="' + esc(tip) + '"/>';
+    s += "</g>";
   });
   s += "</svg>";
   return s;
+}
+function finChartCardHtml(title, legend, svg, emptyMsg) {
+  return '<div class="fin-chart-card"><div class="fin-chart-title">' + title + legend + '</div>' +
+    (svg || '<div class="fin-empty">' + emptyMsg + '</div>') +
+    (svg ? '<div class="fin-tip" role="status" aria-live="polite"></div>' : "") + '</div>';
 }
 
 function plPctOf(v, rev) { return isNum(v) && isNum(rev) && rev ? (v / rev * 100) : null; }
@@ -2511,36 +2580,36 @@ function detailProfitFlowHtml(it) {
 }
 
 function finMetricChipsHtml(metric) {
-  const opts = [["revop", "매출·영업이익"], ["net", "순이익"], ["opm", "영업이익률(%)"], ["npm", "순이익률(%)"]];
+  const m = finMetricNorm(metric);
+  const opts = [["income", "매출 · 영업이익 · 순이익"], ["margin", "영업이익률 · 순이익률(%)"],
+                ["roe", "ROE(%)"], ["per", "PER(배)"], ["pbr", "PBR(배)"], ["div", "배당수익률(%)"]];
   return '<div class="fin-metric-bar"><span class="fin-metric-label">📈 추이 차트 지표</span><div class="seg seg-sm" role="tablist" aria-label="재무 추이 차트 지표">' +
-    opts.map(o => '<button type="button" class="' + (metric === o[0] ? "active" : "") + '" data-action="fin-metric" data-val="' + o[0] + '" aria-pressed="' + (metric === o[0] ? "true" : "false") + '">' + o[1] + '</button>').join("") +
+    opts.map(o => '<button type="button" class="' + (m === o[0] ? "active" : "") + '" data-action="fin-metric" data-val="' + o[0] + '" aria-pressed="' + (m === o[0] ? "true" : "false") + '">' + o[1] + '</button>').join("") +
     '</div></div>';
 }
 function finMetricTitle(metric) {
-  return { revop: "매출·영업이익", net: "순이익", opm: "영업이익률", npm: "순이익률" }[metric] || "매출·영업이익";
+  return { income: "매출·영업이익·순이익", margin: "영업이익률·순이익률", roe: "ROE", per: "PER", pbr: "PBR", div: "배당수익률" }[finMetricNorm(metric)];
 }
 function finMetricLegend(metric) {
-  if (metric === "net") return '<span class="fin-legend"><span><i style="background:#0891b2"></i>순이익</span></span>';
-  if (metric === "opm") return '<span class="fin-legend"><span><i style="background:#7c3aed"></i>영업이익률(%)</span></span>';
-  if (metric === "npm") return '<span class="fin-legend"><span><i style="background:#db2777"></i>순이익률(%)</span></span>';
-  return '<span class="fin-legend"><span><i style="background:#4f46e5"></i>매출</span><span><i style="background:#059669"></i>영업이익</span></span>';
+  const spec = finBarSpec(finMetricNorm(metric), "USD");
+  return '<span class="fin-legend">' + spec.map(b => '<span><i style="background:' + b.color + '"></i>' + esc(b.name) + '</span>').join("") + '</span>';
 }
 
 function detailFinBodyHtml(it) {
   const f = it.financials || {};
   const cur = f.currency || it.currency;
-  const metric = (state.detail.finMetric === "net" || state.detail.finMetric === "opm" || state.detail.finMetric === "npm") ? state.detail.finMetric : "revop";
+  const metric = finMetricNorm(state.detail.finMetric);
   const cards = [
-    ["매출액", finCompact(f.revenue, cur), f.fiscalYearEnd ? "최근 회계연도 " + f.fiscalYearEnd.slice(0, 4) + "년" : "", "revop"],
-    ["영업이익", finCompact(f.operatingIncome, cur), "", "revop"],
-    ["순이익", finCompact(f.netIncome, cur), "", "net"],
-    ["영업이익률", isNum(f.operatingMargin) ? f.operatingMargin.toFixed(1) + "%" : "—", "TTM 기준", "opm"],
-    ["순이익률", isNum(f.netMargin) ? f.netMargin.toFixed(1) + "%" : "—", "TTM 기준", "npm"],
-    ["PER", isNum(f.per) ? f.per.toFixed(1) + "배" : "—", f.perAsOf ? f.perAsOf + " 기준" : ""],
-    ["PBR", isNum(f.pbr) ? f.pbr.toFixed(2) + "배" : "—", f.pbrBasis || "주가순자산비율"],
-    ["ROE", isNum(f.roe) ? f.roe.toFixed(1) + "%" : "—", f.roeBasis || "자기자본이익률"],
+    ["매출액", finCompact(f.revenue, cur), f.fiscalYearEnd ? "최근 회계연도 " + f.fiscalYearEnd.slice(0, 4) + "년" : "", "income"],
+    ["영업이익", finCompact(f.operatingIncome, cur), "", "income"],
+    ["순이익", finCompact(f.netIncome, cur), "", "income"],
+    ["영업이익률", isNum(f.operatingMargin) ? f.operatingMargin.toFixed(1) + "%" : "—", "TTM 기준", "margin"],
+    ["순이익률", isNum(f.netMargin) ? f.netMargin.toFixed(1) + "%" : "—", "TTM 기준", "margin"],
+    ["PER", isNum(f.per) ? f.per.toFixed(1) + "배" : "—", f.perAsOf ? f.perAsOf + " 기준" : "", "per"],
+    ["PBR", isNum(f.pbr) ? f.pbr.toFixed(2) + "배" : "—", f.pbrBasis || "주가순자산비율", "pbr"],
+    ["ROE", isNum(f.roe) ? f.roe.toFixed(1) + "%" : "—", f.roeBasis || "자기자본이익률", "roe"],
     ["부채비율", isNum(f.debtRatio) ? f.debtRatio.toFixed(1) + "%" : "—", isNum(f.debtToAssets) ? "부채/자산 " + f.debtToAssets.toFixed(1) + "%" : "부채/자본"],
-    ["배당수익률", isNum(f.dividendYield) ? f.dividendYield.toFixed(2) + "%" : "—", ""],
+    ["배당수익률", isNum(f.dividendYield) ? f.dividendYield.toFixed(2) + "%" : "—", f.dividendYieldBasis || "최근 12개월 배당 기준", "div"],
   ].map(c => {
     const clickable = !!c[3];
     const attrs = clickable ? ' data-action="fin-metric" data-val="' + c[3] + '" role="button" tabindex="0" aria-pressed="' + (metric === c[3] ? "true" : "false") + '"' : "";
@@ -2548,14 +2617,48 @@ function detailFinBodyHtml(it) {
   }).join("");
   const legend = finMetricLegend(metric);
   const mTitle = finMetricTitle(metric);
-  // 차트 기본 제목: 연간 매출·영업이익 / 최근 분기 매출·영업이익 (지표 칩을 누르면 제목·범례·막대가 바뀐다)
-  const annChart = '<div class="fin-chart-card"><div class="fin-chart-title">연간 ' + mTitle + legend + '</div>' + (finBarsSvg(f.annual, cur, "연간", metric) || '<div class="fin-empty">연간 ' + mTitle + ' 데이터가 없습니다.</div>') + '</div>';
-  const qChart = '<div class="fin-chart-card"><div class="fin-chart-title">최근 분기 ' + mTitle + legend + '</div>' + (finBarsSvg(f.quarterly, cur, "분기", metric) || '<div class="fin-empty">분기 ' + mTitle + ' 데이터가 없습니다.</div>') + '</div>';
+  // 배당수익률은 캘린더 연도별 배당 이력( dividendTrend ), 분기는 최근 12개월 배당 기준
+  const annRows = metric === "div" ? (f.dividendTrend || []) : f.annual;
+  const qRows = f.quarterly;
+  const annLabel = metric === "div" ? "연간 배당수익률(캘린더 연도)" : "연간 " + mTitle;
+  const qLabel = metric === "div" ? "최근 분기 배당수익률(최근 12개월)" : "최근 분기 " + mTitle;
+  const annChart = finChartCardHtml(annLabel, legend, finBarsSvg(annRows, cur, "연간", metric),
+    (metric === "div" ? "연간 배당수익률" : "연간 " + mTitle) + " 데이터가 없습니다.");
+  const qChart = finChartCardHtml(qLabel, legend, finBarsSvg(qRows, cur, "분기", metric),
+    "분기 " + (metric === "div" ? "배당수익률" : mTitle) + " 데이터가 없습니다.");
   return detailProfitFlowHtml(it) +
     '<div class="detail-stats fin-stats">' + cards + '</div>' +
     finMetricChipsHtml(metric) +
     '<div class="fin-charts">' + annChart + qChart + '</div>' +
+    '<p class="note mt-8">ROE·PER·PBR은 각 기간 결산기말 종가와 그 시점 발행주식수로 계산했고, 적자·자료 없음은 표시하지 않아요(추정 금지). 배당수익률은 연도별 실제 배당금 합계 ÷ 연말 종가 기준(무배당 0%)입니다.</p>' +
     '<p class="note mt-8">출처: ' + esc(f.source || "Yahoo Finance") + (f.asOf ? ' · 최근 분기 ' + esc(f.asOf) : '') + (f.disclosureLabel ? ' · ' + esc(f.disclosureLabel) : '') + (f.fetchedAt ? ' · 수집 ' + esc(kst(f.fetchedAt)) : '') + ' · 수집하지 못한 항목은 — 로 표시하며 추정값으로 채우지 않습니다.</p>';
+}
+
+// 10차: 재무 추이 차트 툴팁 — 마우스 호버 · 모바일 터치/클릭으로 기간별 정확한 수치 표시
+let finTipPinned = null;
+function finTipHideAll() {
+  $$(".fin-tip.show").forEach(t => t.classList.remove("show", "pinned"));
+  finTipPinned = null;
+}
+function finTipShow(hit) {
+  const card = hit.closest(".fin-chart-card");
+  const tip = card ? card.querySelector(".fin-tip") : null;
+  if (!tip) return;
+  const text = hit.getAttribute("data-tip") || "";
+  const seg = text.split(" / ");
+  const head = seg[0].split(" · ");
+  const first = head.length > 1 ? [head.slice(1).join(" · ")] : [];
+  const lines = first.concat(seg.slice(1));
+  tip.innerHTML = '<div class="fin-tip-head">' + esc(head[0]) + '</div>' + lines.map(l => '<div class="fin-tip-line">' + esc(l) + '</div>').join("");
+  tip.classList.add("show");
+  const cr = card.getBoundingClientRect(), hr = hit.getBoundingClientRect();
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let left = hr.left + hr.width / 2 - cr.left - tw / 2;
+  left = Math.max(2, Math.min(left, cr.width - tw - 2));
+  let top = hr.top - cr.top - th - 4;
+  if (top < 2) top = Math.min(cr.height - th - 2, hr.top - cr.top + 8);
+  tip.style.left = left + "px";
+  tip.style.top = Math.max(2, top) + "px";
 }
 
 function detailFinancialsHtml(it) {
@@ -2578,8 +2681,41 @@ function detailFinancialsHtml(it) {
 function updateDetailFin() {
   const box = $("#detail-fin-body");
   const it = state.detail.symbol ? BY_SYMBOL[state.detail.symbol] : null;
+  if (typeof finTipPinned !== "undefined") finTipPinned = null;
   if (box && it) box.innerHTML = detailFinBodyHtml(it);
 }
+
+// 재무 차트 툴팁 — 마우스 호버(pointermove), 모바일 터치·클릭(pointerdown)에서 기간별 수치 표시
+document.addEventListener("pointermove", function (ev) {
+  if (ev.pointerType === "touch") return;
+  const hit = ev.target instanceof Element ? ev.target.closest(".fin-hit") : null;
+  if (!hit) return;
+  if (finTipPinned && finTipPinned !== hit) return;
+  finTipShow(hit);
+});
+document.addEventListener("pointerout", function (ev) {
+  const hit = ev.target instanceof Element ? ev.target.closest(".fin-hit") : null;
+  if (!hit) return;
+  const card = hit.closest(".fin-chart-card");
+  const tip = card ? card.querySelector(".fin-tip") : null;
+  if (tip && !tip.classList.contains("pinned")) tip.classList.remove("show");
+});
+document.addEventListener("pointerdown", function (ev) {
+  const hit = ev.target instanceof Element ? ev.target.closest(".fin-hit") : null;
+  if (!hit) { if (finTipPinned) finTipHideAll(); return; }
+  const card = hit.closest(".fin-chart-card");
+  const tip = card ? card.querySelector(".fin-tip") : null;
+  if (!tip) return;
+  if (tip.classList.contains("pinned")) {
+    tip.classList.remove("pinned", "show");
+    if (finTipPinned === hit) finTipPinned = null;
+    return;
+  }
+  finTipHideAll();
+  finTipPinned = hit;
+  finTipShow(hit);
+  tip.classList.add("pinned");
+});
 
 function updateDetailChart() {
   const box = $("#detail-chart-wrap");
@@ -2635,7 +2771,8 @@ function openDetail(sym) {
   state.detail.showMA = true;
   state.detail.flowBasis = "annual";
   state.detail.flowDate = null;
-  state.detail.finMetric = "revop";
+  state.detail.finMetric = "income";
+  if (typeof finTipHideAll === "function") finTipHideAll();
   renderDetailModal();
 }
 function closeDetail() {
@@ -3489,7 +3626,7 @@ document.addEventListener("click", function (ev) {
     updateDetailFin(); return;
   }
   if (action === "fin-metric") {
-    state.detail.finMetric = el.getAttribute("data-val") || "revop";
+    state.detail.finMetric = finMetricNorm(el.getAttribute("data-val") || "income");
     updateDetailFin(); return;
   }
   if (action === "detail-ma-toggle") {

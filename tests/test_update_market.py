@@ -1667,7 +1667,8 @@ def test_frontend_contains_sixth_upgrade_hooks():
 
     # A. 종목별 재무분석 (모달 섹션 + 비교표 행 + MA 토글)
     for token in ("detailFinancialsHtml", "finBarsSvg", "finCompact", "📊 재무분석", "영업이익률", "순이익률",
-                  "ROE", "PBR", "부채비율", "배당수익률", "최근 분기 매출·영업이익", "연간 매출·영업이익",
+                  "ROE", "PBR", "부채비율", "배당수익률", "최근 분기 \" + mTitle", "연간 \" + mTitle",
+                  "매출·영업이익·순이익",
                   "detail-ma-toggle", "updateDetailChart", "50·200일선", "financials", "추정값으로 채우지 않습니다"):
         assert token in app, token
 
@@ -2410,7 +2411,7 @@ def test_frontend_contains_eighth_upgrade_dart_and_fin_controls():
                   "pl-controls", "pl-period-chips", "pl-source", "breakdownPeriods"):
         assert token in app, token
     # B. 재무 추이 차트 지표 선택 칩
-    for token in ("finMetricChipsHtml", "data-action=\"fin-metric\"", "영업이익률(%)", "순이익률(%)",
+    for token in ("finMetricChipsHtml", "data-action=\"fin-metric\"", "영업이익률 · 순이익률(%)", "순이익률(%)",
                   "매출·영업이익", "finMetricLegend", "finMetricTitle", "updateDetailFin",
                   "data-fin-chart=\"", "stat-clickable"):
         assert token in app, token
@@ -2545,3 +2546,310 @@ def test_readme_documents_ninth_upgrade():
                   "원자재 · 환율 · 종합위험 추이", "전체 지표 요약 표", "13F 대가 포트폴리오",
                   "백테스트 시뮬레이터", "내 관심종목 · 전략", "keep-all", "#tab-<탭>/<하위뷰>"):
         assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 10차 업그레이드: 재무 추이 통합(매출·영업이익·순이익) · ROE/PER/PBR/배당 시계열 · Y축 눈금 · 수치 툴팁
+# ---------------------------------------------------------------------------
+def _trend_fixture():
+    fin = {
+        "asOf": "2026-09-30", "sharesOutstanding": 100,
+        "annual": [
+            {"date": "2023-12-31", "revenue": 900, "operatingIncome": 150, "netIncome": 80, "equity": 500},
+            {"date": "2024-12-31", "revenue": 1000, "operatingIncome": 200, "netIncome": 100, "equity": 800},
+            {"date": "2025-12-31", "revenue": 1200, "operatingIncome": 240, "netIncome": -50, "equity": 700},
+        ],
+        "quarterly": [
+            {"date": "2025-12-31", "netIncome": 30, "equity": 780},
+            {"date": "2026-03-31", "netIncome": 40, "equity": 800},
+            {"date": "2026-06-30", "netIncome": 50, "equity": 820},
+            {"date": "2026-09-30", "netIncome": 60, "equity": 850},
+        ],
+    }
+    series = [{"d": d, "v": v} for d, v in [
+        ("2022-12-30", 8.0), ("2023-12-29", 9.0), ("2024-12-31", 11.0),
+        ("2025-12-31", 12.0), ("2026-03-31", 13.0), ("2026-06-30", 14.0), ("2026-09-30", 15.0)]]
+    divs = [{"date": "2024-06-01", "amount": 0.5}, {"date": "2025-06-01", "amount": 0.6},
+            {"date": "2026-06-01", "amount": 0.7}]
+    return fin, {"series": series, "dividends": divs}
+
+
+def test_enrich_fin_trends_computes_roe_per_pbr_and_dividends():
+    fin, hist = _trend_fixture()
+    now = datetime(2026, 12, 30, tzinfo=timezone.utc)
+    out = um.enrich_fin_trends("TEST", fin, hist, shares_history=None, prev={}, now=now)
+    a = {r["date"]: r for r in out["annual"]}
+    # 연간 ROE = 순이익 ÷ 기말 자본총계, PER/PBR = 기말 종가 × 주식수 ÷ 순이익·자본
+    assert a["2023-12-31"]["price"] == 9.0  # 12/31 휴장 → 직전 거래일(12/29) 종가
+    assert a["2023-12-31"]["roe"] == pytest.approx(16.0)
+    assert a["2023-12-31"]["per"] == pytest.approx(9.0 * 100 / 80, abs=0.01)
+    assert a["2023-12-31"]["pbr"] == pytest.approx(9.0 * 100 / 500, abs=0.01)
+    assert a["2024-12-31"]["roe"] == pytest.approx(12.5)
+    assert a["2024-12-31"]["per"] == pytest.approx(11.0)
+    assert a["2024-12-31"]["pbr"] == pytest.approx(1.38)
+    # 적자 연도는 PER 을 만들지 않는다(null, 추정 금지)
+    assert a["2025-12-31"]["netIncome"] == -50
+    assert a["2025-12-31"].get("per") is None
+    assert a["2025-12-31"]["roe"] == pytest.approx(-7.14)
+    assert a["2025-12-31"]["pbr"] == pytest.approx(12.0 * 100 / 700, abs=0.01)
+    q = {r["date"]: r for r in out["quarterly"]}
+    # 분기 TTM 이 없는 앞 구간은 분기×4 연환산, TTM 이 생기면 TTM 기준
+    assert q["2026-06-30"]["roe"] == pytest.approx(50 * 4 / 820 * 100, abs=0.01)
+    assert "per" not in q["2026-06-30"]
+    assert q["2026-09-30"]["roe"] == pytest.approx((30 + 40 + 50 + 60) / 850 * 100, abs=0.01)
+    assert q["2026-09-30"]["per"] == pytest.approx(15.0 * 100 / 180, abs=0.01)
+    assert q["2026-09-30"]["pbr"] == pytest.approx(15.0 * 100 / 850, abs=0.01)
+    # 배당수익률 — 최근 4개 완료 연도(2022~2025), 무배당 연도는 0%
+    trend = out["dividendTrend"]
+    assert [t["date"] for t in trend] == ["2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"]
+    ty = {t["date"][:4]: t for t in trend}
+    assert ty["2022"]["dividendYield"] == 0.0 and ty["2023"]["dividendYield"] == 0.0
+    assert ty["2024"]["dps"] == pytest.approx(0.5) and ty["2024"]["dividendYield"] == pytest.approx(4.55)
+    assert ty["2025"]["dividendYield"] == pytest.approx(5.0)
+    # 분기 TTM 배당수익률(최근 12개월) + 현재 배당수익률 보정
+    assert q["2026-09-30"]["dividendYield"] == pytest.approx(0.7 / 15.0 * 100, abs=0.01)
+    assert out["dividendYield"] == pytest.approx(q["2026-09-30"]["dividendYield"])
+    assert "최근 12개월" in out.get("dividendYieldBasis", "")
+    assert out["trendBasis"]["roe"] and out["trendBasis"]["per"] and out["trendBasis"]["pbr"]
+
+
+def test_enrich_fin_trends_keeps_previous_values_when_price_history_missing():
+    fin = {"asOf": "2026-09-30", "annual": [
+        {"date": "2025-12-31", "netIncome": 100, "equity": 500},
+    ], "quarterly": [
+        {"date": "2026-09-30", "netIncome": 30, "equity": 600},
+    ]}
+    prev = {
+        "dividendTrend": [{"date": "2025-12-31", "dps": 1.0, "dividendYield": 1.5}],
+        "annual": [{"date": "2025-12-31", "price": 20.0, "per": 10.0, "pbr": 2.0}],
+        "quarterly": [{"date": "2026-09-30", "price": 21.0, "per": 11.0, "pbr": 2.1, "dividendYield": 1.4}],
+    }
+    out = um.enrich_fin_trends("TEST", fin, None, prev=prev, now=datetime(2026, 12, 30, tzinfo=timezone.utc))
+    # 가격·배당을 못 가져와도 ROE 는 재무 수치만으로 계산하고, PER/PBR·배당은 직전 저장값 유지
+    assert out["annual"][0]["roe"] == pytest.approx(20.0)
+    assert out["annual"][0]["per"] == pytest.approx(10.0)
+    assert out["annual"][0]["pbr"] == pytest.approx(2.0)
+    assert out["quarterly"][0]["dividendYield"] == pytest.approx(1.4)
+    assert out["dividendTrend"] == prev["dividendTrend"]
+    # 자본잠식이면 ROE·PBR 은 null(키 없음)
+    fin2 = {"annual": [{"date": "2025-12-31", "netIncome": 100, "equity": -50}]}
+    out2 = um.enrich_fin_trends("TEST", fin2, None, prev={})
+    assert "roe" not in out2["annual"][0] and "pbr" not in out2["annual"][0]
+
+
+def test_fetch_price_dividend_history_parses_series_and_dividend_events():
+    t1 = datetime(2024, 12, 30, 16, 0, tzinfo=timezone.utc).timestamp()
+    t2 = datetime(2024, 12, 31, 16, 0, tzinfo=timezone.utc).timestamp()
+    payload = {"chart": {"result": [{
+        "meta": {"exchangeTimezoneName": "UTC", "currency": "USD"},
+        "timestamp": [int(t1), int(t2)],
+        "indicators": {"quote": [{"close": [10.5, None]}]},
+        "events": {"dividends": {
+            "1735603200": {"amount": 0.25, "date": 1735603200},
+            "1704067200": {"amount": 0.2, "date": 1704067200},
+        }},
+    }]}}
+    sess = _FakeSession(_FakeResp(payload=payload))
+    out = um.fetch_price_dividend_history("TEST", session=sess)
+    assert out["series"] == [{"d": "2024-12-30", "v": 10.5}]
+    assert [d["amount"] for d in out["dividends"]] == [0.2, 0.25]
+    assert out["dividends"][0]["date"] < out["dividends"][1]["date"]
+    # 요청에는 5년 일봉 + 배당 이벤트가 포함된다
+    _, params, _ = sess.calls[0]
+    assert params["range"] == "5y" and "div" in params["events"]
+
+
+def test_merge_fin_periods_keeps_equity_and_shares():
+    ts = {
+        "annualOperatingRevenue": [{"date": "2025-12-31", "value": 100.0}],
+        "annualNetIncome": [{"date": "2025-12-31", "value": 10.0}],
+        "annualStockholdersEquity": [{"date": "2025-12-31", "value": 40.0}],
+        "annualOrdinarySharesNumber": [{"date": "2025-12-31", "value": 2.5}],
+    }
+    rows = um._merge_fin_periods(ts, "annual")
+    assert len(rows) == 1
+    assert rows[0]["equity"] == 40.0 and rows[0]["shares"] == 2.5
+    assert "annualOrdinarySharesNumber" in um.FIN_TS_TYPES and "quarterlyOrdinarySharesNumber" in um.FIN_TS_TYPES
+
+
+def test_dart_financials_adds_period_equity_and_yearly_shares_history(monkeypatch):
+    reports = _fake_dart_statements()
+    years = []
+
+    def fake_stmt(session, key, corp_code, year, reprt):
+        if (year, reprt) in reports:
+            return reports[(year, reprt)], "CFS"
+        raise dart.DartNoData("no data")
+
+    def fake_shares(session, key, corp_code, year):
+        years.append(year)
+        return {"issued": 110, "treasury": 10, "distributed": 100 + (year - 2022), "asOf": f"{year}-12-31", "se": "보통주"}
+
+    monkeypatch.setattr(dart, "fetch_statement_with_fallback", fake_stmt)
+    monkeypatch.setattr(dart, "fetch_shares_outstanding", fake_shares)
+    fin = dart.fetch_dart_financials(
+        "005930.KS", price=50.0, session=object(), key="test-key", prev={},
+        now=datetime(2026, 12, 30, tzinfo=timezone.utc), corp_codes={"005930": "00126380"},
+    )
+    assert [r["date"] for r in fin["annual"]] == ["2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"]
+    assert all(r["equity"] == 3000 for r in fin["annual"])
+    q3 = [r for r in fin["quarterly"] if r["date"] == "2026-09-30"][0]
+    assert q3["equity"] == 3500  # 3분기 보고서의 기말 자본총계
+    assert sorted(set(years)) == [2022, 2023, 2024, 2025]
+    assert [h["date"] for h in fin["sharesHistory"]] == [
+        "2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"]
+    assert fin["sharesHistory"][-1]["shares"] == 103
+
+
+def test_update_fundamentals_enriches_trends_with_price_history(monkeypatch):
+    data = {"leaders": {"mega": [{"symbol": "GOOD", "name": "굿", "market": "US"}], "kr": []}}
+    fin = {"asOf": "2025-12-31", "fiscalYearEnd": "2025-12-31", "currency": "USD",
+           "annual": [{"date": "2025-12-31", "revenue": 100, "operatingIncome": 20, "netIncome": 10,
+                       "equity": 50, "shares": 4}],
+           "quarterly": [{"date": "2025-12-31", "revenue": 25, "operatingIncome": 5, "netIncome": 3,
+                          "equity": 50, "shares": 4}],
+           "revenue": 100, "operatingIncome": 20, "netIncome": 10, "per": 12.0, "pbr": 2.0,
+           "roe": 20.0, "dividendYield": 1.0, "source": "test"}
+
+    monkeypatch.setattr(um, "fetch_financials", lambda sym, session=None: copy.deepcopy(fin))
+    monkeypatch.setattr(um, "fetch_price_dividend_history", lambda sym, session=None: {
+        "series": [{"d": "2024-12-31", "v": 8.0}, {"d": "2025-12-31", "v": 10.0}],
+        "dividends": [{"date": "2025-06-01", "amount": 0.08}],
+    })
+    status = {}
+    um.update_fundamentals(data, session=object(), status=status)
+    f = data["leaders"]["mega"][0]["financials"]
+    row = f["annual"][0]
+    assert row["roe"] == pytest.approx(20.0)
+    assert row["per"] == pytest.approx(10.0 * 4 / 10.0)
+    assert row["pbr"] == pytest.approx(10.0 * 4 / 50)
+    assert f["dividendTrend"][-1]["date"] == "2025-12-31"
+    assert f["dividendTrend"][-1]["dividendYield"] == pytest.approx(0.08 / 10.0 * 100, abs=0.01)
+    assert f["dividendYield"] == pytest.approx(0.08 / 10.0 * 100, abs=0.01)
+
+
+def test_repository_data_has_tenth_upgrade_trends():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    stocks = data["leaders"]["mega"] + [k for k in data["leaders"]["kr"] if k.get("kind") == "stock"]
+    assert len(stocks) == 42
+    with_trends = 0
+    with_div_trend = 0
+    for s in stocks:
+        f = s.get("financials") or {}
+        a, q = f.get("annual") or [], f.get("quarterly") or []
+        if not a or not q:
+            continue
+        if any(r.get("equity") is not None for r in a) and any(r.get("equity") is not None for r in q):
+            with_trends += 1
+        # 연간 ROE = 순이익 ÷ 기말 자본총계 × 100, 적자 연도 PER 없음
+        for r in a:
+            if r.get("roe") is not None:
+                assert r["roe"] == pytest.approx(r["netIncome"] / r["equity"] * 100, abs=0.02), (s["symbol"], r["date"])
+            if r.get("pbr") is not None:
+                assert r["equity"] > 0 and r["pbr"] > 0
+            if r.get("per") is not None:
+                assert r["netIncome"] > 0 and r["per"] > 0, (s["symbol"], r["date"])
+        for r in q:
+            if r.get("dividendYield") is not None:
+                assert 0 <= r["dividendYield"] <= 30
+        trend = f.get("dividendTrend")
+        if trend:
+            with_div_trend += 1
+            assert len(trend) == 4 and [t["date"] for t in trend] == sorted(t["date"] for t in trend)
+            for t in trend:
+                assert 0 <= t["dividendYield"] <= 30 and t["dps"] >= 0
+        assert f.get("trendBasis", {}).get("per")
+    assert with_trends >= 40
+    assert with_div_trend >= 38
+
+    sam = [x for x in stocks if x["symbol"] == "005930.KS"][0]["financials"]
+    a25 = [r for r in sam["annual"] if r["date"] == "2025-12-31"][0]
+    assert a25["equity"] == 436320337000000
+    assert a25["roe"] == pytest.approx(44260956000000 / 436320337000000 * 100, abs=0.02)
+    assert a25["per"] == pytest.approx(119900 * 5827808935 / 44260956000000, abs=0.02)
+    q3 = sam["quarterly"][-1]
+    assert q3["date"] == "2026-09-30" and q3["roe"] == pytest.approx(
+        sum(r["netIncome"] for r in sam["quarterly"][-4:]) / q3["equity"] * 100, abs=0.02)
+    assert q3["per"] == pytest.approx(q3["price"] * q3["shares"] / sum(r["netIncome"] for r in sam["quarterly"][-4:]), abs=0.02)
+    assert q3["dividendYield"] == pytest.approx(2.2, abs=0.05)
+    assert [t["dividendYield"] for t in sam["dividendTrend"]] == [2.61, 1.84, 2.72, 1.39]
+
+    nvda = [x for x in stocks if x["symbol"] == "NVDA"][0]["financials"]
+    assert any(r.get("per") is not None for r in nvda["annual"])
+    assert any(r.get("per") is not None for r in nvda["quarterly"])
+    assert nvda["dividendTrend"][-1]["date"] == "2025-12-31"
+    # 무배당 종목은 0%로 시계열이 채워진다
+    tsla = [x for x in stocks if x["symbol"] == "TSLA"][0]["financials"]
+    assert all(t["dividendYield"] == 0.0 for t in tsla["dividendTrend"])
+    assert DATA_PATH.stat().st_size <= int(3 * 1024 * 1024)
+
+
+def test_frontend_contains_tenth_upgrade_income_chart_axis_and_tooltip():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # A. 지표 칩 6종 — 통합 3막대 · 이익률 2막대 · ROE/PER/PBR/배당수익률 시계열
+    for token in ("FIN_METRIC_KEYS", "finMetricNorm", "finBarSpec", "finMetricKind",
+                  '"income"', '"margin"', '"roe"', '"per"', '"pbr"', '"div"',
+                  '"매출 · 영업이익 · 순이익"', '"영업이익률 · 순이익률(%)"',
+                  '"ROE(%)"', '"PER(배)"', '"PBR(배)"', '"배당수익률(%)"',
+                  'key: "revenue"', 'key: "operatingIncome"', 'key: "netIncome"',
+                  'key: "operatingMargin"', 'key: "netMargin"', 'key: "roe"', 'key: "per"', 'key: "pbr"',
+                  'key: "dividendYield"', "dividendTrend", "배당수익률(캘린더 연도)"):
+        assert token in app, token
+    # B. Y축 눈금(단위 포함) + 호버·터치 툴팁
+    for token in ("finNiceTicks", "finAxisLabel", "fin-y-tick", "조\"", "억\"", "x\"", "%\"",
+                  "fin-hit", "data-tip", "fin-tip", "fin-tip-head", "finTipShow", "finTipHideAll",
+                  "pointermove", "pointerdown", "pointerout", "finTipPinned",
+                  'data-fin-chart="', "finChartCardHtml", "추정 금지", "무배당 0%"):
+        assert token in app, token
+    # 기존 네이티브 <title> 툴팁은 커스텀 툴팁으로 교체됐다
+    bar_fn = app[app.index("function finBarsSvg"):app.index("function finChartCardHtml")]
+    assert "<title>" not in bar_fn and "data-tip" in bar_fn
+    # C. CSS — 차트 카드 기준 위치 · 툴팁 박스 · 눈금 · 호버 강조
+    for token in (".fin-chart-card { position: relative;", ".fin-tip {", ".fin-tip.show", ".fin-tip.pinned",
+                  ".fin-tip-head", ".fin-tip-line", ".fin-hit", ".fin-bar", ".fin-y-tick",
+                  ".fin-col:hover .fin-hit", "max-width: min(240px, 92%)"):
+        assert token in css, token
+
+
+def test_readme_documents_tenth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("10차 업그레이드", "매출 · 영업이익 · 순이익", "ROE", "PER", "PBR", "배당수익률",
+                  "Y축", "툴팁", "dividendTrend", "enrich_fin_trends", "fetch_price_dividend_history",
+                  "5년 일간 종가", "적자", "무배당", "영업이익률 · 순이익률(%)"):
+        assert token in readme, token
+
+
+def test_enrich_fin_trends_fixes_share_count_scale_with_market_cap_anchor():
+    # TSM ADR 1:5 · BRK-B 단위 오류처럼 Yahoo 기간별 주식수가 시가총액과 어긋나면 시가총액 ÷ 최신 종가 앵커 사용
+    fin = {"asOf": "2026-09-30", "marketCap": 1000.0, "sharesOutstanding": 140,
+           "annual": [{"date": "2025-12-31", "netIncome": 50, "equity": 500, "shares": 1.4}],
+           "quarterly": [{"date": "2026-09-30", "netIncome": 10, "equity": 520, "shares": 1.4}]}
+    series = [{"d": "2025-12-31", "v": 10.0}, {"d": "2026-09-30", "v": 20.0}]
+    out = um.enrich_fin_trends("BRK-B", fin, {"series": series, "dividends": []}, prev={},
+                               now=datetime(2026, 12, 30, tzinfo=timezone.utc))
+    a = out["annual"][0]
+    assert a["shares"] == 50 and out["sharesOutstanding"] == 50
+    assert a["per"] == pytest.approx(10.0 * 50 / 50)
+    assert a["pbr"] == pytest.approx(10.0 * 50 / 500)
+    assert out["quarterly"][0]["shares"] == 50
+
+
+def test_enrich_fin_trends_converts_foreign_currency_statements_with_fx_history():
+    fin = {"asOf": "2026-09-30", "currency": "USD", "financialCurrency": "TWD", "marketCap": 1000.0,
+           "annual": [{"date": "2025-12-31", "netIncome": 3200, "equity": 8000, "shares": 10}],
+           "quarterly": []}
+    series = [{"d": "2025-12-31", "v": 10.0}, {"d": "2026-09-30", "v": 20.0}]
+    fx = {"series": [{"d": "2025-12-31", "v": 32.0}]}  # 1 USD = 32 TWD
+    out = um.enrich_fin_trends("TSM", fin, {"series": series, "dividends": []}, prev={},
+                               now=datetime(2026, 12, 30, tzinfo=timezone.utc), fx_hist=fx)
+    a = out["annual"][0]
+    # 앵커 주식수 = 시가총액 1000 ÷ 최신 종가 20 = 50, 순이익 3200 TWD = 100 USD, 자본 8000 TWD = 250 USD
+    assert a["shares"] == 50
+    assert a["roe"] == pytest.approx(3200 / 8000 * 100)  # ROE 는 같은 통화 비율이라 환산 불필요
+    assert a["per"] == pytest.approx(10 * 50 / 100)
+    assert a["pbr"] == pytest.approx(10 * 50 / 250)
+    # 환율 이력이 없으면 PER·PBR 을 만들지 않는다(null, 추정 금지)
+    out2 = um.enrich_fin_trends("TSM", copy.deepcopy(fin), {"series": series, "dividends": []}, prev={},
+                                now=datetime(2026, 12, 30, tzinfo=timezone.utc), fx_hist=None)
+    assert out2["annual"][0].get("per") is None and out2["annual"][0].get("pbr") is None

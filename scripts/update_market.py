@@ -361,6 +361,8 @@ FIN_TS_TYPES = [
     "annualGrossProfit", "quarterlyGrossProfit",
     "annualResearchAndDevelopment", "quarterlyResearchAndDevelopment",
     "annualSellingGeneralAndAdministration", "quarterlySellingGeneralAndAdministration",
+    # 10차 업그레이드: 기간별 발행주식수(기간별 PER·PBR 시계열 계산용)
+    "annualOrdinarySharesNumber", "quarterlyOrdinarySharesNumber",
 ]
 
 # 7차 업그레이드: FINRA 신용잔고 (Margin Debt) — 공식 Excel 우선, 차단 시 공개 CSV 폴백
@@ -2239,6 +2241,7 @@ def fetch_quote_summary(symbol: str, session: requests.Session | None = None) ->
         "operatingMargins": _raw_num(fd.get("operatingMargins")),
         "profitMargins": _raw_num(fd.get("profitMargins")),
         "dividendYield": _raw_num(sd.get("dividendYield")),
+        "sharesOutstanding": _raw_num(dks.get("sharesOutstanding")),
         "earningsDate": e_dates[0] if e_dates else None,
         "earningsEstimate": bool(earning.get("isEarningsDateEstimate")) if e_dates else None,
         "epsAverage": _raw_num(earning.get("earningsAverage")),
@@ -2250,7 +2253,8 @@ def _merge_fin_periods(ts: dict, prefix: str) -> list[dict]:
     """timeseries 의 연간/분기 손익 계열을 날짜 기준으로 합치고 이익률을 계산한다."""
     dates: set[str] = set()
     for key in ("OperatingRevenue", "OperatingIncome", "NetIncome", "CostOfRevenue", "GrossProfit",
-                "ResearchAndDevelopment", "SellingGeneralAndAdministration"):
+                "ResearchAndDevelopment", "SellingGeneralAndAdministration",
+                "StockholdersEquity", "OrdinarySharesNumber"):
         for r in ts.get(prefix + key, []):
             dates.add(r["date"])
 
@@ -2269,10 +2273,18 @@ def _merge_fin_periods(ts: dict, prefix: str) -> list[dict]:
         gp = val("GrossProfit", d)
         rnd = val("ResearchAndDevelopment", d)
         sga = val("SellingGeneralAndAdministration", d)
-        if rev is None and op is None and ni is None and cor is None and gp is None and rnd is None and sga is None:
+        eq = val("StockholdersEquity", d)
+        sh = val("OrdinarySharesNumber", d)
+        if (rev is None and op is None and ni is None and cor is None and gp is None
+                and rnd is None and sga is None and eq is None and sh is None):
             continue
         row: dict = {"date": d, "revenue": _fin_round(rev),
                      "operatingIncome": _fin_round(op), "netIncome": _fin_round(ni)}
+        # 10차: 기간별 기말 자본총계·발행주식수(ROE·PER·PBR 시계열용)
+        if eq is not None:
+            row["equity"] = _fin_round(eq)
+        if sh is not None:
+            row["shares"] = _fin_round(sh)
         # 7차: 손익 구조 상세 — 수집된 항목만 넣고 없는 항목은 키를 만들지 않는다
         if cor is not None:
             row["costOfRevenue"] = _fin_round(cor)
@@ -2377,14 +2389,17 @@ def fetch_financials(symbol: str, session: requests.Session | None = None) -> di
     latest_q = quarterly[-1] if quarterly else None
 
     currency = qs.get("currency")
-    if not currency:
-        for key in ("annualOperatingRevenue", "annualNetIncome", "annualTotalAssets"):
-            for r in ts.get(key, []):
-                if r.get("currency"):
-                    currency = r["currency"]
-                    break
-            if currency:
+    # 재무제표 자체의 표시 통화(예: TSM ADR 은 주가는 USD, 재무제표는 TWD)
+    fin_currency = None
+    for key in ("annualOperatingRevenue", "quarterlyOperatingRevenue", "annualNetIncome", "annualTotalAssets"):
+        for r in ts.get(key, []):
+            if r.get("currency"):
+                fin_currency = r["currency"]
                 break
+        if fin_currency:
+            break
+    if not currency:
+        currency = fin_currency
     currency = currency or ("KRW" if str(symbol).endswith((".KS", ".KQ")) else "USD")
 
     # PER — 분기 PER(기존 peRatio) 우선, 없으면 quoteSummary trailingPE → fetch_pe_ratio
@@ -2456,6 +2471,7 @@ def fetch_financials(symbol: str, session: requests.Session | None = None) -> di
         "asOf": (latest_q or latest_annual or {}).get("date"),
         "fiscalYearEnd": (latest_annual or {}).get("date"),
         "currency": currency,
+        "financialCurrency": fin_currency or currency,
         "annual": annual,
         "quarterly": quarterly,
         "breakdown": breakdown,
@@ -2471,6 +2487,8 @@ def fetch_financials(symbol: str, session: requests.Session | None = None) -> di
         "debtRatio": debt_ratio,
         "debtToAssets": debt_to_assets,
         "dividendYield": div_yield,
+        "sharesOutstanding": qs.get("sharesOutstanding"),
+        "marketCap": _fin_round(qs.get("marketCap")),
         "earningsDate": qs.get("earningsDate"),
         "earningsEstimate": qs.get("earningsEstimate"),
         "epsAverage": _fin_round(qs.get("epsAverage")),
@@ -2512,6 +2530,320 @@ def _fin_period_rows(annual: list[dict], quarterly: list[dict], source: str) -> 
             })
         return out
     return {"source": source, "annual": pack(annual, "annual"), "quarterly": pack(quarterly, "quarterly")}
+
+
+# ---------------------------------------------------------------------------
+# 10차 업그레이드: ROE · PER · PBR · 배당수익률 시계열 (기간별 종가 + 주식수 + 배당 이력)
+# ---------------------------------------------------------------------------
+def fetch_price_dividend_history(symbol: str, session: requests.Session | None = None,
+                                 range_: str = "5y") -> dict:
+    """Yahoo chart API 로 최근 5년 일간 종가와 배당 이벤트(주당 배당금)를 함께 가져온다.
+
+    - series: [{"d": "YYYY-MM-DD", "v": 종가}] (날짜 오름차순)
+    - dividends: [{"date": "YYYY-MM-DD", "amount": 주당 배당금}] (배당락일 기준, 날짜 오름차순)
+    실제 공개 데이터만 돌려주며 값이 없으면 빈 목록이 된다.
+    """
+    s = session or default_session()
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(symbol, safe='')}"
+    r = s.get(url, params={"range": range_, "interval": "1d", "events": "div",
+                           "includePrePost": "false"}, timeout=TIMEOUT)
+    r.raise_for_status()
+    payload = r.json()
+    result = ((payload.get("chart") or {}).get("result") or [None])[0]
+    if not result:
+        raise ValueError(f"Yahoo chart empty result for {symbol}: {payload.get('chart', {}).get('error')}")
+    meta = result.get("meta") or {}
+    tzname = meta.get("exchangeTimezoneName") or "America/New_York"
+    try:
+        tz = ZoneInfo(tzname)
+    except Exception:
+        tz = timezone.utc
+    ts = result.get("timestamp") or []
+    quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    closes = quote.get("close") or []
+    seen: dict[str, float] = {}
+    for t, c in zip(ts, closes):
+        if c is None:
+            continue
+        try:
+            cf = float(c)
+        except Exception:
+            continue
+        if not math.isfinite(cf):
+            continue
+        d = datetime.fromtimestamp(int(t), tz).strftime("%Y-%m-%d")
+        seen[d] = cf
+    series = [{"d": d, "v": seen[d]} for d in sorted(seen)]
+    div_events = ((result.get("events") or {}).get("dividends")) or {}
+    dividends: list[dict] = []
+    if isinstance(div_events, dict):
+        for key, ev in div_events.items():
+            if not isinstance(ev, dict):
+                continue
+            try:
+                amount = float(ev.get("amount"))
+            except Exception:
+                continue
+            if not math.isfinite(amount):
+                continue
+            raw_ts = ev.get("date") or key
+            try:
+                d = datetime.fromtimestamp(int(raw_ts), tz).strftime("%Y-%m-%d")
+            except Exception:
+                continue
+            dividends.append({"date": d, "amount": amount})
+    dividends.sort(key=lambda x: x["date"])
+    return {"series": series, "dividends": dividends, "currency": meta.get("currency")}
+
+
+def _date_key(value) -> str:
+    return str(value or "")[:10]
+
+
+def _parse_day(value) -> datetime | None:
+    try:
+        return datetime.strptime(_date_key(value), "%Y-%m-%d")
+    except Exception:
+        return None
+
+
+def _close_on_or_before(series: list[dict], date: str) -> float | None:
+    """일간 종가 목록에서 date 당일 또는 그 직전 거래일 종가."""
+    if not series:
+        return None
+    target = _date_key(date)
+    lo, hi, ans = 0, len(series) - 1, None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if _date_key(series[mid].get("d")) <= target:
+            ans = series[mid].get("v")
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return float(ans) if ans is not None else None
+
+
+def _shares_for_date(timeline: list[tuple[str, float]], date: str) -> float | None:
+    """날짜 오름차순 주식수 이력에서 date 당일 또는 직전 시점의 발행주식수."""
+    ans = None
+    for d, n in timeline:
+        if d <= _date_key(date):
+            ans = n
+        else:
+            break
+    if ans is None and timeline:
+        ans = timeline[0][1]
+    return ans
+
+
+def _ttm_at(rows: list[dict], idx: int, key: str) -> float | None:
+    """rows[idx] 로 끝나는 최근 4개 분기 합(TTM). 4개가 연속 분기가 아니면 None."""
+    if idx < 3:
+        return None
+    last4 = rows[idx - 3: idx + 1]
+    if any(r.get(key) is None for r in last4):
+        return None
+    d0, d1 = _parse_day(last4[0].get("date")), _parse_day(last4[-1].get("date"))
+    if not d0 or not d1:
+        return None
+    # 4개 분기 = 3개 분기 간격(약 270일) ~ 1년(365일). 범위를 벗어나면 연속 분기가 아니다.
+    span = (d1 - d0).days
+    if not (240 <= span <= 430):
+        return None
+    return sum(float(r[key]) for r in last4)
+
+
+def enrich_fin_trends(symbol: str, fin: dict, price_hist: dict | None,
+                      shares_history: list[dict] | None = None,
+                      prev: dict | None = None, now: datetime | None = None,
+                      fx_hist: dict | None = None) -> dict:
+    """financials 의 기간별 행에 ROE·PER·PBR·배당수익률 시계열을 채운다(10차 업그레이드).
+
+    - ROE(%) : 연간 = 당기순이익 ÷ 기말 자본총계 × 100, 분기 = TTM 순이익(없으면 분기×4 연환산) ÷ 기말 자본총계 × 100
+    - PER(배) : 기말 종가 × 발행주식수 ÷ 순이익 (적자·TTM 없음·가격 없음 → null, 추정 금지)
+    - PBR(배) : 기말 종가 × 발행주식수 ÷ 기말 자본총계 (자본잠식·가격 없음 → null)
+    - 배당수익률(%) : 연도별 실제 지급 배당금 합계 ÷ 연말 종가 × 100 (무배당은 0%), 분기 행은 최근 12개월 배당 기준
+    가격·배당 이력을 못 가져오면 직전 저장값(prev)의 추이를 유지한다.
+    """
+    if not isinstance(fin, dict):
+        return fin
+    prev = prev if isinstance(prev, dict) else {}
+    now = now or now_utc()
+    rows_a = [r for r in (fin.get("annual") or []) if isinstance(r, dict) and r.get("date")]
+    rows_q = [r for r in (fin.get("quarterly") or []) if isinstance(r, dict) and r.get("date")]
+    series = [{"d": _date_key(p.get("d")), "v": p.get("v")}
+              for p in ((price_hist or {}).get("series") or [])
+              if isinstance(p, dict) and p.get("d") is not None and isinstance(p.get("v"), (int, float))]
+    series.sort(key=lambda p: p["d"])
+
+    # 발행주식수 타임라인: DART 연도별 이력 + 기간 행의 주식수 + 현재 주식수
+    timeline: list[tuple[str, float]] = []
+    for ent in (shares_history or []):
+        if isinstance(ent, dict) and ent.get("date") and ent.get("shares"):
+            timeline.append((_date_key(ent["date"]), float(ent["shares"])))
+    for r in rows_a + rows_q:
+        if r.get("shares"):
+            timeline.append((_date_key(r["date"]), float(r["shares"])))
+    if fin.get("sharesOutstanding"):
+        timeline.append((_date_key(fin.get("asOf") or now.strftime("%Y-%m-%d")), float(fin["sharesOutstanding"])))
+    # 시가총액 앵커 = 시가총액 ÷ 최신 종가. Yahoo 기간별 주식수가 ADR 비율(TSM 1:5)이나
+    # 단위 오류(BRK-B)로 2배 이상 어긋나면 앵커 주식수로 보정한다(추정이 아닌 공개 시가총액 기준).
+    anchor_shares = None
+    mktcap = fin.get("marketCap") or fin.get("marketCapKrw")
+    if mktcap and series:
+        last_price = series[-1]["v"]
+        if last_price and last_price > 0:
+            anchor_shares = float(mktcap) / float(last_price)
+    if anchor_shares and anchor_shares > 0:
+        for r in rows_a + rows_q:
+            if r.get("shares") and not (0.5 <= float(r["shares"]) / anchor_shares <= 2.0):
+                r["shares"] = int(round(anchor_shares))
+        timeline = [(d, n) for d, n in timeline if 0.5 <= n / anchor_shares <= 2.0]
+        if not timeline:
+            timeline.append((_date_key(fin.get("asOf") or now.strftime("%Y-%m-%d")), anchor_shares))
+        if fin.get("sharesOutstanding") and not (0.5 <= float(fin["sharesOutstanding"]) / anchor_shares <= 2.0):
+            fin["sharesOutstanding"] = int(round(anchor_shares))
+    timeline.sort(key=lambda x: x[0])
+    merged_tl: list[tuple[str, float]] = []
+    for d, n in timeline:
+        if merged_tl and merged_tl[-1][0] == d:
+            merged_tl[-1] = (d, n)
+        else:
+            merged_tl.append((d, n))
+
+    prev_rows: dict[str, dict] = {}
+    for r in (prev.get("annual") or []) + (prev.get("quarterly") or []):
+        if isinstance(r, dict) and r.get("date"):
+            prev_rows[_date_key(r["date"])] = r
+
+    # 재무제표 통화와 주가 통화가 다르면(예: TSM ADR — 주가 USD, 재무제표 TWD) 환율 이력으로 환산
+    fin_cur = fin.get("financialCurrency") or fin.get("currency")
+    quote_cur = fin.get("currency") or fin_cur
+    fx_mismatch = bool(fin_cur and quote_cur and fin_cur != quote_cur)
+    fx_series = [{"d": _date_key(p.get("d")), "v": p.get("v")}
+                 for p in ((fx_hist or {}).get("series") or [])
+                 if isinstance(p, dict) and p.get("d") is not None and isinstance(p.get("v"), (int, float))]
+    fx_series.sort(key=lambda p: p["d"])
+
+    def _fx_to_quote(date: str) -> float | None:
+        """재무제표 통화 1단위 → 주가 통화(예: TWD=X 가 1 USD = 32 TWD 이면 1/32)."""
+        rate = _close_on_or_before(fx_series, date) if fx_series else None
+        if rate is None or rate <= 0:
+            return None
+        return 1.0 / rate
+
+    def _fill_rows(rows: list[dict], basis: str) -> None:
+        for i, r in enumerate(rows):
+            d = _date_key(r["date"])
+            old = prev_rows.get(d, {})
+            if r.get("equity") is None and old.get("equity") is not None:
+                r["equity"] = old["equity"]
+            sh = r.get("shares") or _shares_for_date(merged_tl, d)
+            if sh:
+                r["shares"] = int(round(sh))
+            ni = r.get("netIncome")
+            eq = r.get("equity")
+            if basis == "annual":
+                ni_roe, ni_per = ni, ni
+            else:
+                ttm_ni = _ttm_at(rows, i, "netIncome")
+                ni_roe = ttm_ni if ttm_ni is not None else (ni * 4 if ni is not None else None)
+                ni_per = ttm_ni  # 분기 PER 은 TTM 순이익이 있을 때만 계산(추정 금지)
+            # ROE
+            if eq is not None and eq > 0 and ni_roe is not None:
+                r["roe"] = round(ni_roe / eq * 100.0, 2)
+            else:
+                r.pop("roe", None)
+            # 기말 종가 — 없으면 직전 저장값 유지
+            price = _close_on_or_before(series, d) if series else None
+            if price is not None:
+                r["price"] = round(price, 4)
+            else:
+                if old.get("price") is not None:
+                    r["price"] = old["price"]
+                    price = old["price"]
+                else:
+                    r.pop("price", None)
+            if price is not None and r.get("shares"):
+                mcap = price * r["shares"]
+                ni_q, eq_q = ni_per, eq
+                if fx_mismatch:
+                    fx = _fx_to_quote(d)
+                    ni_q = (ni_per * fx) if (ni_per is not None and fx is not None) else None
+                    eq_q = (eq * fx) if (eq is not None and fx is not None) else None
+                if ni_q is not None and ni_q > 0:
+                    r["per"] = round(mcap / ni_q, 2)
+                else:
+                    r.pop("per", None)
+                if eq_q is not None and eq_q > 0:
+                    r["pbr"] = round(mcap / eq_q, 2)
+                else:
+                    r.pop("pbr", None)
+            else:
+                if old.get("per") is not None:
+                    r["per"] = old["per"]
+                else:
+                    r.pop("per", None)
+                if old.get("pbr") is not None:
+                    r["pbr"] = old["pbr"]
+                else:
+                    r.pop("pbr", None)
+
+    _fill_rows(rows_a, "annual")
+    _fill_rows(rows_q, "quarterly")
+
+    # 배당수익률 — 가격·배당 이력을 가져온 경우에만 다시 계산(실패 시 직전 값 유지)
+    if price_hist is not None:
+        divs = [dv for dv in (price_hist.get("dividends") or [])
+                if isinstance(dv, dict) and dv.get("date") and dv.get("amount") is not None]
+        divs.sort(key=lambda dv: _date_key(dv["date"]))
+        # 1) 캘린더 연도별 배당수익률 — 최근 4개 완료 연도
+        end_year = now.year - 1
+        trend: list[dict] = []
+        for y in range(end_year - 3, end_year + 1):
+            close = _close_on_or_before(series, f"{y}-12-31") if series else None
+            if close is None or close <= 0:
+                continue
+            dps = sum(float(dv["amount"]) for dv in divs if _date_key(dv["date"])[:4] == str(y))
+            trend.append({
+                "date": f"{y}-12-31",
+                "dps": round(dps, 4),
+                "dividendYield": round(dps / close * 100.0, 2),
+            })
+        if trend:
+            fin["dividendTrend"] = trend
+        # 2) 분기 행: 직전 12개월 배당금 합계 ÷ 분기말 종가 (무배당은 0%)
+        for r in rows_q:
+            d = _date_key(r["date"])
+            close = _close_on_or_before(series, d) if series else None
+            day = _parse_day(d)
+            if close is None or close <= 0 or not day:
+                r.pop("dividendYield", None)
+                continue
+            start = (day - timedelta(days=365)).strftime("%Y-%m-%d")
+            ttm_div = sum(float(dv["amount"]) for dv in divs if start < _date_key(dv["date"]) <= d)
+            r["dividendYield"] = round(ttm_div / close * 100.0, 2)
+        # 3) 현재 배당수익률은 최신 분기 TTM 값으로 맞춘다(DART 직전값 오류 보정 포함)
+        if rows_q and rows_q[-1].get("dividendYield") is not None:
+            fin["dividendYield"] = rows_q[-1]["dividendYield"]
+            fin["dividendYieldBasis"] = f"최근 12개월 배당금 ÷ 주가 ({rows_q[-1]['date']} 종가)"
+        fin["trendSource"] = "Yahoo Finance 일간 종가·배당 이력 + DART/Yahoo 발행주식수"
+    else:
+        if prev.get("dividendTrend"):
+            fin["dividendTrend"] = prev["dividendTrend"]
+        for r in rows_q:
+            old = prev_rows.get(_date_key(r.get("date")), {})
+            if old.get("dividendYield") is not None:
+                r["dividendYield"] = old["dividendYield"]
+        if prev.get("trendSource"):
+            fin["trendSource"] = prev["trendSource"]
+    fin["trendBasis"] = {
+        "roe": "연간 당기순이익(분기 TTM 또는 연환산) ÷ 기말 자본총계 × 100",
+        "per": "기말 종가 × 발행주식수 ÷ 순이익(분기 TTM). 적자·TTM 없음은 null",
+        "pbr": "기말 종가 × 발행주식수 ÷ 기말 자본총계",
+        "dividendYield": "연도별 실제 배당금 합계 ÷ 연말 종가 × 100(무배당 0%)",
+    }
+    return fin
 
 
 def fetch_financials_dart(item: dict, session: requests.Session | None = None,
@@ -2565,6 +2897,30 @@ def update_fundamentals(data: dict, session: requests.Session | None = None,
                 item.setdefault("peRatio", None)
                 fail += 1
         if fin is not None:
+            # 10차: 기간별 ROE·PER·PBR·배당수익률 시계열 — 5년 일간 종가·배당 이력으로 계산
+            prev_fin = item.get("financials") if isinstance(item.get("financials"), dict) else {}
+            price_hist = None
+            try:
+                price_hist = fetch_price_dividend_history(sym, session=session)
+            except Exception:
+                price_hist = None
+            if sleep:
+                time.sleep(sleep)
+            # 재무제표 통화와 주가 통화가 다르면(예: TSM ADR) 환율 이력으로 환산해 PER·PBR 계산
+            fx_hist = None
+            fcur, qcur = fin.get("financialCurrency"), fin.get("currency")
+            if fcur and qcur and fcur != qcur:
+                try:
+                    fx_hist = fetch_price_dividend_history(f"{fcur}=X", session=session)
+                except Exception:
+                    fx_hist = None
+                if sleep:
+                    time.sleep(sleep)
+            try:
+                enrich_fin_trends(sym, fin, price_hist, shares_history=fin.get("sharesHistory"),
+                                  prev=prev_fin, now=now_utc(), fx_hist=fx_hist)
+            except Exception:
+                pass  # 추이 계산 실패로 재무 블록 자체를 잃지 않는다
             item["financials"] = fin
             if fin.get("per") is not None:
                 item["peRatio"] = fin["per"]
