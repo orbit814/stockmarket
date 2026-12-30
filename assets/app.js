@@ -552,10 +552,47 @@ function lineChartSvg(lines, opts) {
   return s;
 }
 
+/* ------------------------------ 12차: 위험도 등급 배지 색상 헬퍼 ------------------------------ */
+// 등급 기준은 scripts/update_market.py 의 level_of 와 같다: <35 안정 · <55 주의 · <70 경계 · 그 이상 위험.
+// 모든 위험도 등급 배지는 이 헬퍼를 거쳐 색을 맞춘다(주의가 초록 fallback 으로 빠지던 버그 방지).
+// 안정=초록 · 주의=노랑/호박 · 경계=주황 · 위험/극심=빨강
+const RISK_ZONE_CLASS = { safe: "badge-risk-safe", caution: "badge-risk-caution", alert: "badge-risk-alert", danger: "badge-risk-danger", neutral: "badge-slate" };
+const RISK_ZONE_HEX = { safe: "#16a34a", caution: "#b45309", alert: "#c2410c", danger: "#dc2626", neutral: "#475569" };
+function riskZoneKey(zone, score) {
+  const z = String(zone || "");
+  if (z.indexOf("극심") >= 0 || z.indexOf("위험") >= 0) return "danger";
+  if (z.indexOf("경계") >= 0) return "alert";
+  if (z.indexOf("주의") >= 0) return "caution";
+  if (z.indexOf("안정") >= 0) return "safe";
+  if (score !== null && score !== undefined && score !== "") {
+    const v = Number(score);
+    if (isFinite(v)) return v < 35 ? "safe" : v < 55 ? "caution" : v < 70 ? "alert" : "danger";
+  }
+  return "neutral";
+}
+function riskZoneClass(zone, score) { return RISK_ZONE_CLASS[riskZoneKey(zone, score)] || "badge-slate"; }
+function riskZoneColor(zone, score) { return RISK_ZONE_HEX[riskZoneKey(zone, score)] || "#475569"; }
+// 경보 단계(해당 없음 · 주의 · 비중 축소 검토 · 강한 위험) 전용
+function riskStageClass(stage) {
+  const s = String(stage || "");
+  if (s.indexOf("위험") >= 0) return "badge-risk-danger";
+  if (s.indexOf("축소") >= 0) return "badge-risk-alert";
+  if (s.indexOf("주의") >= 0) return "badge-risk-caution";
+  return "badge-risk-safe";
+}
+// 위험 신호 심각도(경고 · 주의 · 위험)
+function riskSeverityClass(sev) {
+  const s = String(sev || "");
+  if (s.indexOf("위험") >= 0) return "badge-risk-danger";
+  if (s.indexOf("경고") >= 0) return "badge-risk-alert";
+  if (s.indexOf("주의") >= 0) return "badge-risk-caution";
+  return "badge-slate";
+}
+
 function ringSvg(score) {
   const r = 44, c = 2 * Math.PI * r;
   const pct = Math.max(0, Math.min(100, Number(score) || 0));
-  const color = pct >= 70 ? "#dc2626" : pct >= 50 ? "#ea580c" : pct >= 30 ? "#d97706" : "#059669";
+  const color = pct >= 70 ? "#dc2626" : pct >= 55 ? "#c2410c" : pct >= 35 ? "#b45309" : "#16a34a";
   const off = c * (1 - pct / 100);
   return '<svg viewBox="0 0 108 108" aria-hidden="true">' +
     '<g class="ring-fox-wm" opacity="0.09" transform="translate(54 54) scale(0.62) translate(-50 -50)">' + foxInner("normal", undefined) + "</g>" +
@@ -952,7 +989,7 @@ function alertCardHtml(r) {
   const bMeta = b.pct != null ? '<p class="note">시장 폭 ' + Number(b.pct).toFixed(1) + '%' +
     (b.above != null && b.total != null ? ' (' + b.above + '/' + b.total + '개, 기준 ' + esc(b.date || "—") + ')' : '') + bBreak +
     ' · 계산 기준: ' + esc(b.source || "") + '</p>' : "";
-  const stageTone = r.stage && (r.stage.indexOf("위험") >= 0 || r.stage.indexOf("축소") >= 0) ? "badge-bad" : (r.stage === "주의" ? "badge-warn" : "badge-good");
+  const stageTone = riskStageClass(r.stage);
   const stages = (r.stages || []).map(st =>
     '<div class="risk-stage"><div class="risk-stage-head"><h3>' + esc(st.title || "") +
     ' <span class="badge ' + (st.met ? "badge-bad" : "badge-slate") + ' num">' + esc(String(st.met_count != null ? st.met_count : "—")) + ' / ' + esc(String(st.total != null ? st.total : "—")) + ' 충족</span></h3>' +
@@ -976,7 +1013,7 @@ function alertCardHtml(r) {
 function signalsCardHtml(r) {
   if (!r) return "";
   const sigs = r.signals || [];
-  const rows = sigs.map(s => '<li class="signal-item"><span class="sev-badge" style="background:' + esc(s.color || "#92400e") + '">' + esc(s.severity || "주의") + '</span>' +
+  const rows = sigs.map(s => '<li class="signal-item"><span class="sev-badge ' + riskSeverityClass(s.severity) + '">' + esc(s.severity || "주의") + '</span>' +
     '<div class="sig-main"><div class="sig-title">' + esc(s.title || s.short || "") + '</div>' +
     '<div class="sig-desc">' + esc(s.desc || "") + (s.since ? ' · <span class="num">' + esc(s.since) + '부터</span>' : '') + '</div></div></li>').join("");
   return '<section class="card card-pad" aria-label="지금 켜진 신호" id="brief-signals">' +
@@ -1040,7 +1077,7 @@ function renderBriefing() {
 
   const cps = (b.checkpoints || []).map(cp => {
     const toneLabel = { warn: "주의", watch: "관찰", good: "양호" }[cp.tone] || "관찰";
-    const badge = cp.tone === "warn" ? "badge-bad" : cp.tone === "watch" ? "badge-warn" : "badge-good";
+    const badge = riskZoneClass(toneLabel);  // 12차: 라벨 기준 — 주의=호박, 관찰=슬레이트, 양호=초록
     return '<div class="briefing-checkpoint tone-' + esc(cp.tone || "watch") + '">' +
       '<div class="cp-head"><span class="badge ' + badge + '">' + toneLabel + '</span>' + esc(cp.label) + "</div>" +
       '<div class="cp-text">' + esc(cp.text) + "</div></div>";
@@ -1098,7 +1135,7 @@ function renderBriefing() {
   el.innerHTML =
     '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("briefing", sub)) + '</h1>' +
     '<p class="page-sub">' + esc(DATA.market_status || "시장 요약") + " · " + esc(r.as_of_label || "") + " · 규칙 기반 자동 요약</p></div>" +
-    '<div class="page-head-right"><span class="badge badge-indigo">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div></div>" +
+    '<div class="page-head-right"><span class="badge ' + riskZoneClass(r.zone, r.score) + '">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div></div>" +
     subBarHtml("briefing") +
     subOpen("briefing", "risk") +
     foxSeasonBarHtml() +
@@ -1145,7 +1182,7 @@ function moversSubviewHtml() {
     return it.kind === state.moversUniverse;
   }).filter(it => it.ret && isNum(it.ret[state.moversPeriod]));
   const sorted = mvUniverse.slice().sort((a, b2) => (b2.ret[state.moversPeriod] || 0) - (a.ret[state.moversPeriod] || 0));
-  const top5 = sorted.slice(0, 5), bottom5 = sorted.slice(-5).reverse();
+  const top10 = sorted.slice(0, 10), bottom10 = sorted.slice(-10).reverse();
   function moverRow(it, idx, up) {
     const v = it.ret[state.moversPeriod];
     return '<button type="button" class="mover-row ' + (up ? "up" : "down") + '" data-action="open-detail" data-sym="' + esc(it.symbol) + '">' +
@@ -1153,7 +1190,7 @@ function moversSubviewHtml() {
       '<span class="mover-main"><span class="mover-name">' + esc(stockName(it)) + '</span><span class="mover-sub">' + esc(displaySym(it.symbol)) + " · " + priceTxt(it.price, it.currency) + "</span></span>" +
       '<span class="mover-ret ' + (up ? "up" : "down") + '">' + fmtPct(v, 1) + "</span></button>";
   }
-  const moversHead = '<div class="card-head"><div><h3 class="card-title">🚀 상승 · 하락 주도주 Top 5</h3><p class="card-sub">' +
+  const moversHead = '<div class="card-head"><div><h3 class="card-title">🚀 상승 · 하락 주도주 Top 10</h3><p class="card-sub">' +
     (state.moversUniverse === "stock" ? "미국 대형주 + 국내 대표주 " : state.moversUniverse === "etf" ? "추적 ETF " : "전체 추적 종목 ") +
     mvUniverse.length + "개 중 " + PERIOD_LABEL[state.moversPeriod] + " 수익률 순</p></div>" +
     '<div class="seg seg-sm" role="tablist" aria-label="주도주 기간">' +
@@ -1163,21 +1200,21 @@ function moversSubviewHtml() {
     [["stock", "주식"], ["etf", "ETF"], ["all", "전체"]].map(x => '<button type="button" class="' + (state.moversUniverse === x[0] ? "active" : "") + '" data-action="set-period" data-set="moversUniverse" data-val="' + x[0] + '">' + x[1] + "</button>").join("") +
     "</div>";
   const moversHtml = '<div class="grid-2">' +
-    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-up">▲ 상승</span> 상위 5</h4><div class="mover-list">' + top5.map((it, i) => moverRow(it, i, true)).join("") + "</div></div>" +
-    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-down">▼ 하락</span> 하위 5</h4><div class="mover-list">' + bottom5.map((it, i) => moverRow(it, i, false)).join("") + "</div></div>" +
+    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-up">▲ 상승 Top 10</span></h4><div class="mover-list">' + top10.map((it, i) => moverRow(it, i, true)).join("") + "</div></div>" +
+    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-down">▼ 하락 Top 10</span></h4><div class="mover-list">' + bottom10.map((it, i) => moverRow(it, i, false)).join("") + "</div></div>" +
     "</div>";
   return '<section class="card card-pad" aria-label="오늘의 주도주">' + moversHead + moversHtml + "</section>";
 }
 
 /* ==========================================================================
-   ② 섹터·종목 — 시장·섹터 히트맵 · 오늘의 주도주 · 종목 스크리너 · 리스크-수익률 산점도 · 종목 비교
+   ② 섹터·종목 — 시장·섹터 히트맵 · 오늘의 주도주 · 종목 검색 · 리스크-수익률 산점도 · 종목 비교
    ========================================================================== */
 function renderSector() {
   const el = $("#tab-sector");
   if (!DATA) return;
   const sub = ensureSub("sector");
   const subDesc = sub === "heatmap" ? "타일 색은 선택한 기간의 등락률 — 빨강은 상승, 파랑은 하락(한국식). 타일을 누르면 해당 섹터·종목을 자세히 봅니다."
-    : sub === "movers" ? "미국 대형주 + 국내 대표주 + 추적 ETF의 상승·하락 주도주 Top 5 — 종목을 누르면 상세가 열립니다."
+    : sub === "movers" ? "미국 대형주 + 국내 대표주 + 추적 ETF의 상승·하락 주도주 Top 10 — 종목을 누르면 상세가 열립니다."
     : sub === "screener" ? "미국 대형주·ETF와 국내 대표주·ETF " + UNIVERSE.length + "개를 기간 수익률·RSI·52주 신고가 근접 조건으로 골라 보세요."
     : sub === "scatter" ? "연환산 변동성(X)과 1년 수익률(Y)을 한 지도에서 비교해 고수익·저변동 우량 영역을 찾습니다."
     : "2~4개 종목을 골라 시작값을 100으로 맞춘 정규화 수익률을 겹쳐 보고, 핵심 지표를 나란히 비교합니다.";
@@ -1336,7 +1373,7 @@ function heatDrillHtml() {
 }
 
 /* ==========================================================================
-   ③ 종목 스크리너 · 랭킹
+   ③ 종목 검색 · 랭킹
    ========================================================================== */
 function screenerRows() {
   const s = state.screener;
@@ -1623,7 +1660,7 @@ function downloadCsv() {
     a.href = url; a.download = "market_pulse_screener.csv";
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast("스크리너 결과 CSV를 내려받았어요");
+    toast("종목 검색 결과 CSV를 내려받았어요");
   } catch (e) { toast("CSV 생성에 실패했어요"); }
 }
 
@@ -1992,12 +2029,12 @@ function renderMacro() {
   if (btc && seriesById("btc").length) assetCharts.push(macroChartCard({ title: "비트코인 (BTC)", subtitle: "BTC-USD · 단위 $", color: "#f97316", value: btc.display, changes: btc.changes, series: seriesById("btc"), fmtY: v => "$" + (v >= 1000 ? fmtNum(v, 0) : v.toFixed(0)) }));
 
   const mr = macroReads();
-  const toneBadge = { good: "badge-good", neutral: "badge-slate", watch: "badge-warn", warn: "badge-bad" };
+  const toneBadge = { good: "badge-risk-safe", neutral: "badge-slate", watch: "badge-risk-caution", warn: "badge-risk-alert" };
   const readsHtml = mr.reads.map(x => '<div class="read-row"><span class="read-area">' + esc(x.area) + '</span><span class="badge ' + toneBadge[x.tone] + '">' + esc(mr.toneWord[x.tone]) + '</span><span class="read-text">' + esc(x.text) + "</span></div>").join("");
   const vs = [["3m", "3개월"], ["6m", "6개월"], ["1y", "1년"], ["2y", "2년"], ["3y", "3년"]].map(x => '<button type="button" class="' + (state.macroPeriod === x[0] ? "active" : "") + '" data-action="set-period" data-set="macroPeriod" data-val="' + x[0] + '">' + x[1] + "</button>").join("");
   const groupsHtml = (r.groups || []).map(g => {
     const score = Math.max(0, Math.min(100, Number(g.score) || 0));
-    return '<div class="group-bar"><div class="gb-top"><span>' + esc(g.label) + '</span><span class="gb-score">' + score + " · " + esc(g.level || "") + '</span></div><div class="meter"><span style="width:' + score + '%"></span></div></div>';
+    return '<div class="group-bar"><div class="gb-top"><span>' + esc(g.label) + '</span><span class="gb-score">' + score + " · " + '<span class="badge ' + riskZoneClass(g.level, score) + '">' + esc(g.level || "") + '</span></span></div><div class="meter"><span style="width:' + score + '%"></span></div></div>';
   }).join("");
 
   const sub = ensureSub("macro");
@@ -2021,7 +2058,7 @@ function renderMacro() {
     subOpen("macro", "assets") +
     '<section class="card card-pad" aria-label="시장 국면 해석"><div class="card-head"><div><h2 class="card-title">🧠 시장 국면 해석</h2>' +
     '<p class="card-sub">' + esc(r.regime || "") + " · " + esc(r.as_of_label || "") + " · 규칙 기반 자동 해석(참고용)</p></div>" +
-    '<span class="badge ' + (r.score >= 50 ? "badge-warn" : "badge-good") + '">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div>" +
+    '<span class="badge ' + riskZoneClass(r.zone, r.score) + '">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div>" +
     '<p style="margin:0 0 8px;font-size:13.5px;font-weight:700;color:var(--ink)">' + esc(r.headline || "") + "</p>" +
     '<p class="note" style="margin:0 0 12px">' + esc(r.summary || "") + "</p>" +
     '<div class="group-bars" style="margin-bottom:14px">' + groupsHtml + "</div>" +
@@ -2054,7 +2091,7 @@ function renderPortfolio() {
       '<div class="wc-price num">' + priceTxt(it.price, it.currency) + "</div>" +
       '<div class="wc-rets">' + ["d1", "m1", "y1"].map(k => '<span class="delta-chip ' + pctCls(it.ret ? it.ret[k] : null) + '">' + PERIOD_LABEL[k] + " " + fmtPct(it.ret ? it.ret[k] : null) + "</span>").join("") + "</div>" +
       '<div class="wc-spark">' + spark + "</div></div>";
-  }).join("") + "</div>" : '<div class="empty-state"><b>아직 관심종목이 없어요</b>스크리너에서 ☆ 아이콘을 누르거나 종목 상세 창에서 "☆ 관심 추가"를 누르면 여기에 모입니다.</div>';
+  }).join("") + "</div>" : '<div class="empty-state"><b>아직 관심종목이 없어요</b>종목 검색에서 ☆ 아이콘을 누르거나 종목 상세 창에서 "☆ 관심 추가"를 누르면 여기에 모입니다.</div>';
 
   // 포트폴리오 편집기 행
   const pfRows = portfolio.length ? portfolio.map(row => {
@@ -2066,14 +2103,14 @@ function renderPortfolio() {
 
   const sub = ensureSub("portfolio");
   const watchSection = '<section class="card card-pad" aria-label="관심종목"><div class="card-head"><div><h2 class="card-title">⭐ 관심종목 <span class="badge badge-slate num">' + watchSymbols.length + '개</span></h2>' +
-    '<p class="card-sub">스크리너·히트맵·종목 상세의 ☆ 버튼으로 추가 · 브라우저(localStorage)에 저장</p></div>' +
+    '<p class="card-sub">종목 검색·히트맵·종목 상세의 ☆ 버튼으로 추가 · 브라우저(localStorage)에 저장</p></div>' +
     '<div class="page-head-right">' + (watchSymbols.length ? '<button type="button" class="btn btn-sm btn-soft" data-action="watch-to-pf">관심종목을 포트폴리오로 불러오기</button>' : "") + "</div></div>" + watchHtml + "</section>";
   const strategyCard = '<section class="card card-pad" aria-label="관심종목 활용 전략"><div class="card-head"><div><h2 class="card-title">🧭 관심종목 · 전략 메모</h2>' +
     '<p class="card-sub">관심종목을 모아 두고 아래 흐름으로 확인해 보세요.</p></div></div>' +
     '<ul class="strategy-list">' +
     '<li><b>① 비교</b> 관심종목이 2개 이상이면 상단 <b>🔥 섹터·종목 ▸ 종목 비교</b>에서 정규화 수익률을 겹쳐 비교합니다.</li>' +
     '<li><b>② 백테스트</b> <b>관심종목을 포트폴리오로 불러오기</b>로 비중을 넣고 1~2년 합산 수익률을 S&P 500과 비교합니다.</li>' +
-    '<li><b>③ 신호 확인</b> 52주 신고가 근접·RSI 과매도·골든 모멘텀 같은 신호는 <b>시그널 레이더</b>와 <b>종목 스크리너</b>에서 확인합니다.</li>' +
+    '<li><b>③ 신호 확인</b> 52주 신고가 근접·RSI 과매도·골든 모멘텀 같은 신호는 <b>시그널 레이더</b>와 <b>종목 검색</b>에서 확인합니다.</li>' +
     '</ul></section>';
 
   el.innerHTML =
@@ -3383,7 +3420,7 @@ function openHelpModal() {
   if (!root) return;
   const help = [
     { t: "🧭 5개 메뉴 — 오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치·일정 · 포트폴리오",
-      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 5개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보 · 시그널 레이더 · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 시장·섹터 히트맵(그룹 선택 칩) · 오늘의 주도주 · 종목 스크리너 · 리스크-수익률 산점도 · 종목 비교. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치·일정</b> — 리포트 · 뉴스 · 13F · 캘린더. ⑤ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
+      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 5개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보 · 시그널 레이더 · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 시장·섹터 히트맵(그룹 선택 칩) · 오늘의 주도주 · 종목 검색 · 리스크-수익률 산점도 · 종목 비교. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치·일정</b> — 리포트 · 뉴스 · 13F · 캘린더. ⑤ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
     { t: "🔄 데이터는 어떻게 최신으로 유지되나요?",
       b: "이 페이지는 빌드 없는 정적 사이트(GitHub Pages)라서 서버가 따로 없습니다. 대신 GitHub Actions 워크플로우가 <b>평일 장중 30분~1시간 간격</b>으로 <code>scripts/update_market.py</code> 를 실행해 공개 시세·지수·뉴스·환율 등을 모으고, 결과를 <code>data/market_data.json</code> 에 커밋·푸시합니다. 페이지는 그 JSON 한 파일을 읽어 화면을 그립니다." },
     { t: "⚡ 실시간 연동이 동작하는 원리",

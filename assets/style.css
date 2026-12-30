@@ -19,12 +19,17 @@
   --up-soft: #fef2f2;
   --down: #2563eb;      /* 하락 = 파랑 */
   --down-soft: #eff6ff;
-  --good: #059669;
-  --good-soft: #ecfdf5;
-  --warn: #d97706;
-  --warn-soft: #fffbeb;
+  --good: #16a34a;
+  --good-soft: #dcfce7;
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --warn-line: #fde68a;
+  --alert: #c2410c;
+  --alert-soft: #ffedd5;
+  --alert-line: #fdba74;
   --bad: #dc2626;
-  --bad-soft: #fef2f2;
+  --bad-soft: #fee2e2;
+  --bad-line: #fecaca;
   --radius: 16px;
   --shadow: 0 1px 2px rgba(15, 23, 42, .04);
   --shadow-md: 0 8px 24px -10px rgba(15, 23, 42, .18);
@@ -169,6 +174,11 @@ main#main {
 .badge-good { background: var(--good-soft); color: var(--good); }
 .badge-warn { background: var(--warn-soft); color: var(--warn); }
 .badge-bad { background: var(--bad-soft); color: var(--bad); }
+/* 12차: 위험도 등급 배지 — 안정=초록 · 주의=호박 · 경계=주황 · 위험/극심=빨강 (JS riskZoneClass 와 짝) */
+.badge-risk-safe { background: #dcfce7; color: #16a34a; box-shadow: inset 0 0 0 1px #bbf7d0; }
+.badge-risk-caution { background: #fef3c7; color: #b45309; box-shadow: inset 0 0 0 1px #fde68a; }
+.badge-risk-alert { background: #ffedd5; color: #c2410c; box-shadow: inset 0 0 0 1px #fdba74; }
+.badge-risk-danger { background: #fee2e2; color: #dc2626; box-shadow: inset 0 0 0 1px #fecaca; }
 .chip {
   display: inline-flex; align-items: center; gap: 4px; border-radius: 8px; padding: 3px 8px;
   font-size: 11.5px; font-weight: 600; background: #f1f5f9; color: #475569; white-space: nowrap;
@@ -317,9 +327,9 @@ th.sortable.active button { color: var(--brand); }
 .briefing-checkpoint { border-radius: 12px; padding: 10px 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, .78); }
 .briefing-checkpoint .cp-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; font-size: 11.5px; font-weight: 800; }
 .briefing-checkpoint .cp-text { font-size: 12px; color: #475569; line-height: 1.55; }
-.briefing-checkpoint.tone-warn { border-color: #fecaca; background: #fff7f7; }
-.briefing-checkpoint.tone-watch { border-color: #fde68a; background: #fffdf5; }
-.briefing-checkpoint.tone-good { border-color: #a7f3d0; background: #f5fffb; }
+.briefing-checkpoint.tone-warn { border-color: #fde68a; background: #fffbeb; }
+.briefing-checkpoint.tone-watch { border-color: var(--line); background: #f8fafc; }
+.briefing-checkpoint.tone-good { border-color: #bbf7d0; background: #f0fdf4; }
 
 /* 시장 폭 게이지 */
 .breadth-card { display: flex; flex-direction: column; gap: 8px; }
@@ -401,7 +411,7 @@ th.sortable.active button { color: var(--brand); }
 .drill-subhead { margin: 12px 0 6px; font-size: 12px; font-weight: 800; color: var(--muted); letter-spacing: .02em; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* ------------------------------ 스크리너 ------------------------------ */
+/* ------------------------------ 종목 검색 ------------------------------ */
 .filter-card { position: relative; z-index: 5; }
 .filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .filter-row + .filter-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
@@ -506,7 +516,7 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
 .group-bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
 @media (min-width: 760px) { .group-bars { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .group-bar .gb-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 3px; }
-.group-bar .gb-score { font-variant-numeric: tabular-nums; }
+.group-bar .gb-score { font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 4px; }
 .group-bar .meter > span { background: linear-gradient(90deg, #34d399, #fbbf24, #f87171); }
 
 /* ------------------------------ 관심·포트폴리오 ------------------------------ */
@@ -706,6 +716,12 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-width: 38px;
   padding: 2px 7px; border-radius: 999px; color: #fff; font-size: 10.5px; font-weight: 800; line-height: 1.5;
 }
+/* 12차: 위험 신호 심각도 배지도 등급 색(주의=호박 · 경고=주황 · 위험=빨강)으로 통일 */
+.sev-badge.badge-risk-safe { background: #dcfce7; color: #16a34a; box-shadow: inset 0 0 0 1px #bbf7d0; }
+.sev-badge.badge-risk-caution { background: #fef3c7; color: #b45309; box-shadow: inset 0 0 0 1px #fde68a; }
+.sev-badge.badge-risk-alert { background: #ffedd5; color: #c2410c; box-shadow: inset 0 0 0 1px #fdba74; }
+.sev-badge.badge-risk-danger { background: #fee2e2; color: #dc2626; box-shadow: inset 0 0 0 1px #fecaca; }
+.sev-badge.badge-slate { background: #f1f5f9; color: #475569; }
 .sig-main { min-width: 0; }
 .sig-title { font-size: 13px; font-weight: 800; color: var(--ink); line-height: 1.4; }
 .sig-desc { font-size: 11.5px; color: var(--muted); line-height: 1.5; }

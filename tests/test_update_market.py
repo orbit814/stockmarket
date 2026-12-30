@@ -961,7 +961,7 @@ def test_frontend_contains_fourth_upgrade_tabs_and_hooks():
                   "data-pf-weight", "rsi14", "maDev", "pos52", "vol1y", "drilldown", "data-action=\"heat-tile\""):
         assert token in app, token
     # 한글 UI 라벨 · 상태 표시
-    for label in ("오늘의 브리핑", "시장·섹터 히트맵", "종목 스크리너", "종목 비교", "거시경제", "포트폴리오"):
+    for label in ("오늘의 브리핑", "시장·섹터 히트맵", "종목 검색", "종목 비교", "거시경제", "포트폴리오"):
         assert label in html, label
     assert "detail-modal-root" in html or "modal-root" in html
     assert "alert-banner" in html and "bottom-nav" in html
@@ -2436,7 +2436,7 @@ def test_readme_documents_eighth_upgrade():
 # ---------------------------------------------------------------------------
 EXPECTED_SUBVIEWS = {
     "briefing": [("risk", "종합 위험도 & 경보"), ("radar", "시그널 레이더"), ("summary", "오늘의 시장 요약")],
-    "sector": [("heatmap", "시장·섹터 히트맵"), ("movers", "오늘의 주도주"), ("screener", "종목 스크리너"),
+    "sector": [("heatmap", "시장·섹터 히트맵"), ("movers", "오늘의 주도주"), ("screener", "종목 검색"),
                ("scatter", "리스크-수익률 산점도"), ("compare", "종목 비교")],
     "macro": [("table", "📋 전체 지표 요약"), ("rates", "📈 금리 · 변동성(VIX/MOVE) · 빚투"), ("assets", "🛢️ 원자재 · 환율 · 종합위험 추이")],
     "research": [("reports", "🏭 산업·기업 리포트"), ("news", "🗞️ 전체 뉴스·아카이브"), ("gurus", "🏛️ 13F 대가 포트폴리오"), ("calendar", "📅 경제·실적 캘린더")],
@@ -2892,7 +2892,7 @@ def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
     # 주도주 — 섹터·종목 탭의 하위 뷰
     assert 'subOpen("sector", "movers") + moversSubviewHtml()' in app
     movers_fn = app[app.index("function moversSubviewHtml()"):app.index("function renderSector()")]
-    for token in ("오늘의 주도주", "상승 · 하락 주도주 Top 5", "mover-row", "moversPeriod", "moversUniverse"):
+    for token in ("오늘의 주도주", "상승 · 하락 주도주 Top 10", "mover-row", "moversPeriod", "moversUniverse"):
         assert token in movers_fn, token
 
     # C. 🔥 섹터·종목 — 히트맵(그룹 선택 칩) · 주도주 · 스크리너 · 산점도 · 비교
@@ -2937,4 +2937,115 @@ def test_readme_documents_eleventh_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("11차 업그레이드", "5개 메뉴", "오늘의 주도주", "🌍 거시경제", "📋 전체 지표 요약",
                   "repeat(5, minmax(0, 1fr))", "오늘의 시장 요약", "#tab-heatmap/us_sectors", "그룹 선택 칩"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 12차 업그레이드: 주도주 Top 10 확장 · `종목 스크리너` → `종목 검색` 개명 · 위험도 등급 배지 색상 교정
+# ---------------------------------------------------------------------------
+def test_frontend_twelfth_upgrade_movers_top10():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    movers_fn = app[app.index("function moversSubviewHtml()"):app.index("function renderSector()")]
+    # 상승·하락 모두 10개씩
+    assert "const top10 = sorted.slice(0, 10), bottom10 = sorted.slice(-10).reverse();" in movers_fn
+    assert "sorted.slice(0, 5)" not in movers_fn and "sorted.slice(-5)" not in movers_fn
+    assert "top10.map(" in movers_fn and "bottom10.map(" in movers_fn
+    # 제목·카드 라벨
+    for token in ("상승 · 하락 주도주 Top 10", "▲ 상승 Top 10", "▼ 하락 Top 10"):
+        assert token in movers_fn, token
+    assert "Top 5" not in movers_fn and "상위 5" not in movers_fn and "하위 5" not in movers_fn
+    # 서브뷰 설명도 Top 10
+    assert "상승·하락 주도주 Top 10 — 종목을 누르면 상세가 열립니다." in app
+    # 대상(주식/ETF/전체)·기간(1일~6개월) 필터는 그대로 top10/bottom10 에 적용된다
+    assert 'data-set="moversUniverse"' in movers_fn and 'data-set="moversPeriod"' in movers_fn
+    assert "RET_KEYS.slice(0, 5)" in movers_fn  # 1일·1주·1개월·3개월·6개월
+    assert '["stock", "주식"], ["etf", "ETF"], ["all", "전체"]' in movers_fn
+
+
+def test_frontend_twelfth_upgrade_screener_renamed_to_stock_search():
+    import re
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    # 상단 드롭다운·메가 제목·메타 설명
+    m = re.search(r'data-nav-tab="sector"[^>]*data-nav-sub="screener"[^>]*>([^<]+)<', html)
+    assert m and m.group(1) == "종목 검색", m.group(1) if m else None
+    assert "🔍 검색 · 비교" in html and "🔍 스크리너 · 비교" not in html
+    assert 'content="시장 핵심 지표·시그널 레이더·섹터 히트맵·종목 검색·' in html
+    # 앱 코드·HTML·CSS 에 옛 이름이 남지 않는다 (내부 키 screener / 주소 해시는 유지)
+    assert "종목 스크리너" not in html and "종목 스크리너" not in app and "스크리너" not in html and "스크리너" not in app
+    assert "screener" in app and "#tab-sector/screener" not in html  # 내부 키는 그대로
+    # 서브탭·H1 제목·📌 전체 메뉴 이름은 index.html 메뉴 항목에서 읽는다 (subLabel)
+    assert 'esc(subLabel("sector", sub))' in app and 'subBarHtml("sector")' in app
+    assert "navItems()" in app and "subLabel" in app
+    # 도움말 모달 · 관심종목 문구 · 토스트
+    for token in ("오늘의 주도주 · 종목 검색 · 리스크-수익률 산점도 · 종목 비교",
+                  "종목 검색에서 ☆ 아이콘을 누르거나",
+                  "종목 검색·히트맵·종목 상세의 ☆ 버튼으로 추가",
+                  "<b>종목 검색</b>에서 확인합니다",
+                  "종목 검색 결과 CSV를 내려받았어요"):
+        assert token in app, token
+    # README: 개명 기록(백틱 인용) 말고는 옛 이름이 남지 않는다
+    assert "종목 검색" in readme and "종목 스크리너" not in readme.replace("`종목 스크리너`", "")
+    assert "③ 🔍 종목 검색 · 랭킹" in readme and "`종목 검색`" in readme
+    assert "스크리너" not in css
+
+
+def test_frontend_twelfth_upgrade_risk_badge_colors():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # A. CSS — 등급별 배지 클래스와 정확한 색 (안정=초록 · 주의=호박 · 경계=주황 · 위험/극심=빨강)
+    for token in (
+        ".badge-risk-safe { background: #dcfce7; color: #16a34a; box-shadow: inset 0 0 0 1px #bbf7d0; }",
+        ".badge-risk-caution { background: #fef3c7; color: #b45309; box-shadow: inset 0 0 0 1px #fde68a; }",
+        ".badge-risk-alert { background: #ffedd5; color: #c2410c; box-shadow: inset 0 0 0 1px #fdba74; }",
+        ".badge-risk-danger { background: #fee2e2; color: #dc2626; box-shadow: inset 0 0 0 1px #fecaca; }",
+        ".sev-badge.badge-risk-caution { background: #fef3c7; color: #b45309;",
+        ".sev-badge.badge-risk-alert { background: #ffedd5; color: #c2410c;",
+    ):
+        assert token in css, token
+    # 루트 변수도 같은 팔레트
+    assert "--good: #16a34a;" in css and "--warn: #b45309;" in css and "--alert: #c2410c;" in css
+
+    # B. JS 헬퍼 — '주의'가 초록 fallback 으로 빠지지 않는다
+    for token in (
+        "const RISK_ZONE_CLASS = { safe: \"badge-risk-safe\", caution: \"badge-risk-caution\", alert: \"badge-risk-alert\", danger: \"badge-risk-danger\", neutral: \"badge-slate\" };",
+        "function riskZoneKey(zone, score)",
+        "function riskZoneClass(zone, score)",
+        'if (z.indexOf("극심") >= 0 || z.indexOf("위험") >= 0) return "danger";',
+        'if (z.indexOf("경계") >= 0) return "alert";',
+        'if (z.indexOf("주의") >= 0) return "caution";',
+        'if (z.indexOf("안정") >= 0) return "safe";',
+        'return v < 35 ? "safe" : v < 55 ? "caution" : v < 70 ? "alert" : "danger";',
+        "function riskStageClass(stage)",
+        "function riskSeverityClass(sev)",
+    ):
+        assert token in app, token
+
+    # C. 시장 국면 해석 — 43점 · 주의 배지가 점수 50 미만 초록으로 빠지던 fallback 제거
+    macro_fn = app[app.index("function renderMacro()"):app.index("function renderPortfolio()")]
+    assert 'r.score >= 50 ? "badge-warn" : "badge-good"' not in app
+    assert "riskZoneClass(r.zone, r.score) + '\">종합위험도 '" in macro_fn
+    # 그룹 점수 등급(예: 68 · 경계)도 등급 배지로
+    assert "riskZoneClass(g.level, score)" in macro_fn
+    # 거시경제 판독(안정·중립·주의·경계)
+    assert 'const toneBadge = { good: "badge-risk-safe", neutral: "badge-slate", watch: "badge-risk-caution", warn: "badge-risk-alert" };' in app
+    # 브리핑: 헤더 종합위험도 배지 · 체크포인트(라벨 기준) · 경보 단계 · 위험 신호 심각도
+    assert app.count("riskZoneClass(r.zone, r.score) + '\">종합위험도 '") == 2
+    assert "const badge = riskZoneClass(toneLabel);" in app
+    assert "const stageTone = riskStageClass(r.stage);" in app
+    assert "riskSeverityClass(s.severity)" in app
+    assert 'style="background:\' + esc(s.color' not in app  # 신호 배지도 등급 클래스로 통일
+    # 종합위험도 링 색상도 같은 35/55/70 경계
+    assert 'pct >= 70 ? "#dc2626" : pct >= 55 ? "#c2410c" : pct >= 35 ? "#b45309" : "#16a34a"' in app
+
+
+def test_readme_documents_twelfth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("12차 업그레이드", "Top 10", "상승 Top 10", "하락 Top 10", "종목 검색",
+                  "위험도 등급 배지", "b45309", "fef3c7", "fde68a", "c2410c", "16a34a",
+                  "riskZoneClass", "43점 · 주의", "노랑/호박"):
         assert token in readme, token
