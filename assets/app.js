@@ -2,11 +2,13 @@
 "use strict";
 
 /* ==========================================================================
-   마켓 펄스 (MARKET PULSE) — 6차 업그레이드 프론트엔드
-   오르빗(ORBIT) 스타일 · 7개 탭: 브리핑 / 히트맵 / 스크리너 / 비교 / 거시 / 리서치·일정 / 포트폴리오
+   마켓 펄스 (MARKET PULSE) — 11차 업그레이드 프론트엔드
+   오르빗(ORBIT) 스타일 · 5개 메뉴: 오늘의 브리핑 / 섹터·종목 / 거시경제 / 리서치·일정 / 포트폴리오
+   (데스크톱 상단 메뉴 = 모바일 하단 탭바 = 5개 축, 하위 뷰는 서브탭으로 전환)
    데이터: data/market_data.json (정적 JSON · GitHub Pages 호스팅)
    5차: 시그널 레이더 · 리스크-수익률 산점도 · 준실시간(자동 폴링·경과 시간·LIVE 보조 배지)
    6차: 종목별 재무분석 · 산업 리포트/전체 뉴스/13F/경제·실적 캘린더 탭 · 경보/신호/관계 차트/지표 표 복원
+   11차: 5개 메뉴 통일 · 브리핑 컴팩트화(주도주 → 섹터·종목) · 거시경제 개편(전체 지표 요약 최상단)
    ========================================================================== */
 
 const WATCH_KEY = "market-dashboard:watch:v1";
@@ -17,7 +19,7 @@ const RET_KEYS = ["d1", "w1", "m1", "m3", "m6", "y1"];
 const PERIOD_LABEL = { d1: "1일", w1: "1주", m1: "1개월", m3: "3개월", m6: "6개월", y1: "1년" };
 const HEAT_SCALE = { d1: 3, w1: 7, m1: 12, m3: 22, m6: 35, y1: 60 };
 const DAY_COUNT = { m1: 21, m3: 63, m6: 126, "1y": 252, "2y": 504 };
-const TAB_KEYS = ["briefing", "heatmap", "screener", "compare", "macro", "research", "portfolio"];
+const TAB_KEYS = ["briefing", "sector", "macro", "research", "portfolio"];
 // 준실시간 보강: 정적 GitHub Pages 에서 가능한 최선의 UX
 const DATA_URL = "./data/market_data.json";
 const LIVE_FX_URL = "https://open.er-api.com/v6/latest/USD";
@@ -27,9 +29,18 @@ const LIVE_REFRESH_MS = 60000;    // 환율·암호화폐 보조 피드 1분마�
 const DATA_POLL_MS = 180000;      // market_data.json 자동 폴링 3분마다
 const AGO_TICK_MS = 15000;        // '몇 분 전 갱신' 카운터 갱신
 const RADAR_VISIBLE_LIMIT = 8;
+// 11차: 예전 7탭 주소(#tab-heatmap …)와 옛 하위 뷰 주소를 5개 메뉴 구조로 이어 준다.
 const LEGACY_TABS = {
-  home: "briefing", indicators: "macro", leaders: "heatmap", stock: "screener",
-  research: "research", calendar: "research", watch: "portfolio",
+  home: ["briefing", "risk"], indicators: ["macro", "table"], leaders: ["sector", "heatmap"], stock: ["sector", "screener"],
+  heatmap: ["sector", "heatmap"], screener: ["sector", "screener"], compare: ["sector", "compare"],
+  research: ["research", "reports"], calendar: ["research", "calendar"], watch: ["portfolio", "watch"],
+};
+const LEGACY_SUBS = {
+  "briefing/movers": ["sector", "movers"],
+  "heatmap/all": ["sector", "heatmap"], "heatmap/us_sectors": ["sector", "heatmap", "us_sectors"],
+  "heatmap/semis_tech": ["sector", "heatmap", "semis_tech"], "heatmap/kr": ["sector", "heatmap", "kr"],
+  "screener/screener": ["sector", "screener"], "screener/scatter": ["sector", "scatter"],
+  "compare/compare": ["sector", "compare"],
 };
 const RESEARCH_SECTORS = ["전체", "반도체", "AI", "2차전지", "바이오", "자동차", "금융", "거시"];
 const NEWS_CATS = ["전체", "투자 대가", "연준·금리", "트럼프·정책", "빅테크·AI", "해외 중앙은행", "물가·고용", "에너지·원자재", "규제·보안", "실적", "테슬라·전기차", "지정학·시장", "생활·소비"];
@@ -56,15 +67,16 @@ let BY_SYMBOL = {};
 let HIST = {};
 let IND_BY_ID = {};
 
-const SUB_DEFAULT = { briefing: "risk", heatmap: "all", screener: "screener", compare: "compare", macro: "rates", research: "reports", portfolio: "backtest" };
+const SUB_DEFAULT = { briefing: "risk", sector: "heatmap", macro: "table", research: "reports", portfolio: "backtest" };
 const RESEARCH_SUBS = { "research-reports": "reports", "research-news": "news", "research-gurus": "gurus", "research-calendar": "calendar" };
 
 const state = {
   tab: "briefing",
-  sub: { briefing: "risk", heatmap: "all", screener: "screener", compare: "compare", macro: "rates", research: "reports", portfolio: "backtest" },
+  sub: { briefing: "risk", sector: "heatmap", macro: "table", research: "reports", portfolio: "backtest" },
   moversPeriod: "d1",
   moversUniverse: "stock",
   heatPeriod: "d1",
+  heatGroup: "all", // 11차: 히트맵 그룹 선택 (all / us_sectors / semis_tech / kr)
   heatDrill: null, // {groupKey, tileKey}
   screener: { market: "all", kind: "all", rsi: "all", nearHigh: false, sortKey: "d1", sortDir: "desc", view: "table", query: "" },
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
@@ -598,9 +610,13 @@ function normalizeLocation() {
   const parts = path.split(/[/?]/);
   let tab = parts[0] || "";
   let sub = parts[1] || "";
-  if (LEGACY_TABS[tab]) tab = LEGACY_TABS[tab];
+  let heatGroup = null;
+  // 11차: 예전 7탭의 하위 뷰 주소(예: #tab-heatmap/us_sectors, #tab-briefing/movers) → 5개 메뉴의 하위 뷰
+  const legacySub = LEGACY_SUBS[tab + "/" + sub];
+  if (legacySub) { tab = legacySub[0]; sub = legacySub[1]; heatGroup = legacySub[2] || null; }
+  else if (LEGACY_TABS[tab]) { const mapped = LEGACY_TABS[tab]; tab = mapped[0]; sub = sub || mapped[1]; }
   if (TAB_KEYS.indexOf(tab) < 0) return null;
-  return { tab: tab, sub: validSubOf(tab, sub) };
+  return { tab: tab, sub: validSubOf(tab, sub), heatGroup: heatGroup || (tab === "sector" && sub === "heatmap" ? "all" : null) };
 }
 function normalizeTabFromHash() {
   const loc = normalizeLocation();
@@ -695,9 +711,7 @@ function bindTopNav() {
 
 const TAB_RENDERERS = {
   briefing: function () { renderBriefing(); },
-  heatmap: function () { renderHeatmap(); },
-  screener: function () { renderScreener(); },
-  compare: function () { renderCompare(); },
+  sector: function () { renderSector(); },
   macro: function () { renderMacro(); },
   research: function () { renderResearch(); },
   portfolio: function () { renderPortfolio(); },
@@ -710,7 +724,7 @@ function goSub(tab, sub, opts) {
   const prevSub = state.sub[tab];
   state.tab = tab;
   state.sub[tab] = sub;
-  if (tab === "heatmap" && prevSub !== sub) state.heatDrill = null;
+  if (tab === "sector" && prevSub !== sub) state.heatDrill = null;
   $$(".tab-section").forEach(el => el.classList.toggle("active", el.id === "tab-" + tab));
   syncNav(tab, sub);
   if (DATA) {
@@ -1023,8 +1037,6 @@ function renderBriefing() {
   if (!DATA) return;
   const r = DATA.risk || {};
   const b = r.briefing || {};
-  const kpiIds = ["spx", "ndx", "kospi", "usdkrw", "us10y", "vix", "ixic", "kosdaq"];
-  const kpis = kpiIds.map(id => kpiCardHtml(IND(id))).join("");
 
   const cps = (b.checkpoints || []).map(cp => {
     const toneLabel = { warn: "주의", watch: "관찰", good: "양호" }[cp.tone] || "관찰";
@@ -1051,34 +1063,6 @@ function renderBriefing() {
     (bd.etfs ? '<span class="chip">ETF ' + bd.etfs.above + "/" + bd.etfs.total + " · " + bd.etfs.pct + '%</span>' : "") +
     "</div>" +
     '<p class="breadth-note">' + esc(breadth.source || "") + "</p></div>";
-
-  // 상승/하락 주도주 Top 5
-  const mvUniverse = UNIVERSE.filter(it => {
-    if (state.moversUniverse === "all") return true;
-    return it.kind === state.moversUniverse;
-  }).filter(it => it.ret && isNum(it.ret[state.moversPeriod]));
-  const sorted = mvUniverse.slice().sort((a, b2) => (b2.ret[state.moversPeriod] || 0) - (a.ret[state.moversPeriod] || 0));
-  const top5 = sorted.slice(0, 5), bottom5 = sorted.slice(-5).reverse();
-  function moverRow(it, idx, up) {
-    const v = it.ret[state.moversPeriod];
-    return '<button type="button" class="mover-row ' + (up ? "up" : "down") + '" data-action="open-detail" data-sym="' + esc(it.symbol) + '">' +
-      '<span class="rank-badge num">' + (idx + 1) + "</span>" +
-      '<span class="mover-main"><span class="mover-name">' + esc(stockName(it)) + '</span><span class="mover-sub">' + esc(displaySym(it.symbol)) + " · " + priceTxt(it.price, it.currency) + "</span></span>" +
-      '<span class="mover-ret ' + (up ? "up" : "down") + '">' + fmtPct(v, 1) + "</span></button>";
-  }
-  const moversHead = '<div class="card-head"><div><h3 class="card-title">🚀 상승 · 하락 주도주 Top 5</h3><p class="card-sub">' +
-    (state.moversUniverse === "stock" ? "미국 대형주 + 국내 대표주 " : state.moversUniverse === "etf" ? "추적 ETF " : "전체 추적 종목 ") +
-    mvUniverse.length + "개 중 " + PERIOD_LABEL[state.moversPeriod] + " 수익률 순</p></div>" +
-    '<div class="seg seg-sm" role="tablist" aria-label="주도주 기간">' +
-    RET_KEYS.slice(0, 5).map(k => '<button type="button" class="' + (state.moversPeriod === k ? "active" : "") + '" data-action="set-period" data-set="moversPeriod" data-val="' + k + '">' + PERIOD_LABEL[k] + "</button>").join("") +
-    "</div></div>" +
-    '<div class="seg seg-sm" style="margin-bottom:10px" role="tablist" aria-label="주도주 대상">' +
-    [["stock", "주식"], ["etf", "ETF"], ["all", "전체"]].map(x => '<button type="button" class="' + (state.moversUniverse === x[0] ? "active" : "") + '" data-action="set-period" data-set="moversUniverse" data-val="' + x[0] + '">' + x[1] + "</button>").join("") +
-    "</div>";
-  const moversHtml = '<div class="grid-2">' +
-    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-up">▲ 상승</span> 상위 5</h4><div class="mover-list">' + top5.map((it, i) => moverRow(it, i, true)).join("") + "</div></div>" +
-    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-down">▼ 하락</span> 하위 5</h4><div class="mover-list">' + bottom5.map((it, i) => moverRow(it, i, false)).join("") + "</div></div>" +
-    "</div>";
 
   // 뉴스 (상위 6건)
   const news = (DATA.news || []).slice(0, 6).map(n => {
@@ -1129,11 +1113,7 @@ function renderBriefing() {
     (lines ? '<ul class="brief-lines">' + lines + "</ul>" : "") +
     '<p class="brief-meta num">' + esc(b.asOfLabel || r.as_of_label || "") + " · " + esc(b.disclaimer || r.disclaimer || "참고용 정보이며 매수·매도 권유가 아닙니다.") + "</p></div>" +
     "</div>" +
-    (cps ? '<div class="brief-cps">' + cps + "</div>" : "") +
     "</section>" +
-
-    '<section aria-label="핵심 지표"><h2 class="section-title">핵심 지표 한눈에</h2><p class="section-sub">미국·한국 대표 지수, 환율, 금리, 변동성 — 값 옆 변화는 전일 대비입니다.</p>' +
-    '<div class="grid-kpi" style="margin-top:10px">' + kpis + "</div></section>" +
 
     alertCardHtml(r) +
     signalsCardHtml(r) +
@@ -1142,8 +1122,10 @@ function renderBriefing() {
 
     subOpen("briefing", "radar") + radarCardHtml() + "</div>" +
 
-    subOpen("briefing", "movers") +
-    '<section class="card card-pad" aria-label="주도주">' + moversHead + moversHtml + "</section>" +
+    subOpen("briefing", "summary") +
+    (cps ? '<section aria-label="오늘의 시장 요약 체크포인트"><h2 class="section-title">🧭 오늘의 시장 요약 체크포인트</h2>' +
+    '<p class="section-sub">종합위험도·장단기 금리차·10년물·VIX·MOVE·CNN 심리·시장 폭·하이일드 스프레드를 점수화해 고른 주목 포인트 3가지입니다.</p>' +
+    '<div class="brief-cps" style="margin-top:10px">' + cps + "</div></section>" : "") +
 
     '<section aria-label="시장 폭">' + breadthHtml + "</section>" +
 
@@ -1155,8 +1137,71 @@ function renderBriefing() {
     "</div>";
 }
 
+/* ------------------------------ ①-C 오늘의 주도주 (11차: 섹터·종목으로 이동) ------------------------------ */
+function moversSubviewHtml() {
+  if (!DATA) return "";
+  const mvUniverse = UNIVERSE.filter(it => {
+    if (state.moversUniverse === "all") return true;
+    return it.kind === state.moversUniverse;
+  }).filter(it => it.ret && isNum(it.ret[state.moversPeriod]));
+  const sorted = mvUniverse.slice().sort((a, b2) => (b2.ret[state.moversPeriod] || 0) - (a.ret[state.moversPeriod] || 0));
+  const top5 = sorted.slice(0, 5), bottom5 = sorted.slice(-5).reverse();
+  function moverRow(it, idx, up) {
+    const v = it.ret[state.moversPeriod];
+    return '<button type="button" class="mover-row ' + (up ? "up" : "down") + '" data-action="open-detail" data-sym="' + esc(it.symbol) + '">' +
+      '<span class="rank-badge num">' + (idx + 1) + "</span>" +
+      '<span class="mover-main"><span class="mover-name">' + esc(stockName(it)) + '</span><span class="mover-sub">' + esc(displaySym(it.symbol)) + " · " + priceTxt(it.price, it.currency) + "</span></span>" +
+      '<span class="mover-ret ' + (up ? "up" : "down") + '">' + fmtPct(v, 1) + "</span></button>";
+  }
+  const moversHead = '<div class="card-head"><div><h3 class="card-title">🚀 상승 · 하락 주도주 Top 5</h3><p class="card-sub">' +
+    (state.moversUniverse === "stock" ? "미국 대형주 + 국내 대표주 " : state.moversUniverse === "etf" ? "추적 ETF " : "전체 추적 종목 ") +
+    mvUniverse.length + "개 중 " + PERIOD_LABEL[state.moversPeriod] + " 수익률 순</p></div>" +
+    '<div class="seg seg-sm" role="tablist" aria-label="주도주 기간">' +
+    RET_KEYS.slice(0, 5).map(k => '<button type="button" class="' + (state.moversPeriod === k ? "active" : "") + '" data-action="set-period" data-set="moversPeriod" data-val="' + k + '">' + PERIOD_LABEL[k] + "</button>").join("") +
+    "</div></div>" +
+    '<div class="seg seg-sm" style="margin-bottom:10px" role="tablist" aria-label="주도주 대상">' +
+    [["stock", "주식"], ["etf", "ETF"], ["all", "전체"]].map(x => '<button type="button" class="' + (state.moversUniverse === x[0] ? "active" : "") + '" data-action="set-period" data-set="moversUniverse" data-val="' + x[0] + '">' + x[1] + "</button>").join("") +
+    "</div>";
+  const moversHtml = '<div class="grid-2">' +
+    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-up">▲ 상승</span> 상위 5</h4><div class="mover-list">' + top5.map((it, i) => moverRow(it, i, true)).join("") + "</div></div>" +
+    '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-down">▼ 하락</span> 하위 5</h4><div class="mover-list">' + bottom5.map((it, i) => moverRow(it, i, false)).join("") + "</div></div>" +
+    "</div>";
+  return '<section class="card card-pad" aria-label="오늘의 주도주">' + moversHead + moversHtml + "</section>";
+}
+
 /* ==========================================================================
-   ② 시장 · 섹터 히트맵
+   ② 섹터·종목 — 시장·섹터 히트맵 · 오늘의 주도주 · 종목 스크리너 · 리스크-수익률 산점도 · 종목 비교
+   ========================================================================== */
+function renderSector() {
+  const el = $("#tab-sector");
+  if (!DATA) return;
+  const sub = ensureSub("sector");
+  const subDesc = sub === "heatmap" ? "타일 색은 선택한 기간의 등락률 — 빨강은 상승, 파랑은 하락(한국식). 타일을 누르면 해당 섹터·종목을 자세히 봅니다."
+    : sub === "movers" ? "미국 대형주 + 국내 대표주 + 추적 ETF의 상승·하락 주도주 Top 5 — 종목을 누르면 상세가 열립니다."
+    : sub === "screener" ? "미국 대형주·ETF와 국내 대표주·ETF " + UNIVERSE.length + "개를 기간 수익률·RSI·52주 신고가 근접 조건으로 골라 보세요."
+    : sub === "scatter" ? "연환산 변동성(X)과 1년 수익률(Y)을 한 지도에서 비교해 고수익·저변동 우량 영역을 찾습니다."
+    : "2~4개 종목을 골라 시작값을 100으로 맞춘 정규화 수익률을 겹쳐 보고, 핵심 지표를 나란히 비교합니다.";
+  const right = sub === "heatmap" ? heatmapPeriodSegHtml() : sub === "screener" ? screenerViewSegHtml() : "";
+  el.innerHTML =
+    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("sector", sub)) + "</h1>" +
+    '<p class="page-sub">' + esc(subDesc) + "</p></div>" +
+    (right ? '<div class="page-head-right">' + right + "</div>" : "") + "</div>" +
+    subBarHtml("sector") +
+    subOpen("sector", "heatmap") + heatmapSubviewHtml() + "</div>" +
+    subOpen("sector", "movers") + moversSubviewHtml() + "</div>" +
+    subOpen("sector", "screener") + screenerSubviewHtml() + "</div>" +
+    subOpen("sector", "scatter") + scatterCardHtml() + "</div>" +
+    subOpen("sector", "compare") + compareSubviewHtml() + "</div>";
+  renderScreenerResults();
+}
+
+// 기존 핸들러 호환 진입점 — 섹터·종목 탭 전체를 다시 그린다.
+function renderHeatmap() { renderSector(); }
+function renderScreener() { renderSector(); }
+function renderCompare() { renderSector(); }
+
+/* ==========================================================================
+   ③ 시장 · 섹터 히트맵 데이터 헬퍼
    ========================================================================== */
 function heatColor(v, period) {
   if (!isNum(v)) return { bg: "#f1f5f9", fg: "#64748b" };
@@ -1180,12 +1225,26 @@ function findHeatTile(groupKey, tileKey) {
   return null;
 }
 
-function renderHeatmap() {
-  const el = $("#tab-heatmap");
-  if (!DATA) return;
+function heatmapGroupKey() {
+  const hm = setupHeatmapData();
+  const keys = (hm.groups || []).map(g => g.key);
+  if (state.heatGroup === "all") return "all";
+  return keys.indexOf(state.heatGroup) >= 0 ? state.heatGroup : "all";
+}
+
+function heatmapPeriodSegHtml() {
+  const p = state.heatPeriod;
+  return '<div class="seg" role="tablist" aria-label="히트맵 기간">' +
+    RET_KEYS.map(k => '<button type="button" class="' + (p === k ? "active" : "") + '" data-action="set-period" data-set="heatPeriod" data-val="' + k + '">' + PERIOD_LABEL[k] + "</button>").join("") +
+    "</div>";
+}
+
+function heatmapSubviewHtml() {
+  if (!DATA) return "";
   const hm = setupHeatmapData();
   const p = state.heatPeriod;
   const pLabel = PERIOD_LABEL[p];
+  const gk = heatmapGroupKey();
 
   const groupHtmlByKey = {};
   (hm.groups || []).forEach(g => {
@@ -1206,34 +1265,21 @@ function renderHeatmap() {
       '<span class="badge badge-slate num">' + pLabel + " 기준</span></div>" +
       '<div class="tiles">' + tiles + "</div></section>";
   });
-  const allGroupsHtml = (hm.groups || []).map(g => groupHtmlByKey[g.key]).join("");
-  const sub = ensureSub("heatmap");
-  // 하위 뷰: 전체(all) 또는 그룹 하나만 깔끔하게 보여 준다. 스크롤 없이 바로 전환.
-  const subBlocks = subviewsOf("heatmap").map(it => {
-    if (it.sub === "all") return subOpen("heatmap", "all") + allGroupsHtml + "</div>";
-    const one = groupHtmlByKey[it.sub] || '<div class="empty-state"><b>이 히트맵 그룹의 데이터가 없습니다</b>다른 그룹을 선택해 보세요.</div>';
-    return subOpen("heatmap", it.sub) + one + "</div>";
-  }).join("");
+  // 11차: 히트맵 그룹(전체 / 미국 11개 섹터 / 반도체·빅테크 / 한국 대표 업종)은 히트맵 하위 뷰 안의 그룹 선택 칩으로 고른다.
+  const groupBtns = [{ key: "all", title: "전체" }].concat((hm.groups || []).map(g => ({ key: g.key, title: g.title })))
+    .map(g => '<button type="button" class="' + (gk === g.key ? "active" : "") + '" data-action="heat-group" data-val="' + esc(g.key) + '">' + esc(g.title) + "</button>").join("");
+  const blocks = gk === "all"
+    ? (hm.groups || []).map(g => groupHtmlByKey[g.key]).join("")
+    : (groupHtmlByKey[gk] || '<div class="empty-state"><b>이 히트맵 그룹의 데이터가 없습니다</b>다른 그룹을 선택해 보세요.</div>');
 
-  el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("heatmap", sub)) + '</h1>' +
-    '<p class="page-sub">타일 색은 선택한 기간의 등락률 — 빨강은 상승, 파랑은 하락(한국식). 타일을 누르면 해당 섹터·종목을 자세히 봅니다.</p></div>' +
-    '<div class="page-head-right"><div class="seg" role="tablist" aria-label="히트맵 기간">' +
-    RET_KEYS.map(k => '<button type="button" class="' + (p === k ? "active" : "") + '" data-action="set-period" data-set="heatPeriod" data-val="' + k + '">' + PERIOD_LABEL[k] + "</button>").join("") +
-    "</div></div></div>" +
-    subBarHtml("heatmap") +
-    '<div class="subview-stack">' +
+  return '<div class="subview-stack">' +
+    '<div class="heatmap-groupbar"><span class="toolbar-label">그룹</span><div class="seg seg-sm" role="tablist" aria-label="히트맵 그룹">' + groupBtns + "</div></div>" +
     '<div class="heatmap-legend"><span>하락</span><span class="heat-legend-bar" aria-hidden="true"></span><span>상승</span>' +
     '<span class="note">· 색 농도는 절대 등락폭에 비례 (0% 근처는 옅은 회색)</span>' +
     '<span class="note">· 기준 ' + esc(kst(hm.asOf || ((DATA.leaders || {}).asOf))) + " KST</span></div>" +
     '<div id="heatmap-drill">' + heatDrillHtml() + "</div>" +
-    subBlocks +
+    blocks +
     "</div>";
-
-  const drillEl = $("#heatmap-drill");
-  if (drillEl && drillEl.firstChild) {
-    // 드릴다운이 열리면 화면 안으로 부드럽게 안내
-  }
 }
 
 function heatDrillHtml() {
@@ -1450,21 +1496,18 @@ function renderScatter() {
   if (tip) tip.hidden = true;
 }
 
-function renderScreener() {
-  const el = $("#tab-screener");
-  if (!DATA) return;
+function screenerViewSegHtml() {
   const s = state.screener;
-  const sub = ensureSub("screener");
-  el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("screener", sub)) + '</h1>' +
-    '<p class="page-sub">' + (sub === "scatter" ? "연환산 변동성(X)과 1년 수익률(Y)을 한 지도에서 비교해 고수익·저변동 우량 영역을 찾습니다." : "미국 대형주·ETF와 국내 대표주·ETF " + UNIVERSE.length + "개를 기간 수익률·RSI·52주 신고가 근접 조건으로 골라 ñ보세요.") + "</p></div>" +
-    '<div class="page-head-right">' + (sub === "scatter" ? "" : '<div class="seg seg-sm" role="tablist" aria-label="보기 방식">' +
+  return '<div class="seg seg-sm" role="tablist" aria-label="보기 방식">' +
     '<button type="button" class="' + (s.view === "table" ? "active" : "") + '" data-action="set-view" data-val="table">▤ 테이블</button>' +
     '<button type="button" class="' + (s.view === "cards" ? "active" : "") + '" data-action="set-view" data-val="cards">▦ 카드</button>' +
-    "</div>") + "</div></div>" +
-    subBarHtml("screener") +
-    subOpen("screener", "screener") +
-    '<div class="card card-pad filter-card">' +
+    "</div>";
+}
+
+function screenerSubviewHtml() {
+  if (!DATA) return "";
+  const s = state.screener;
+  return '<div class="card card-pad filter-card">' +
     '<div class="filter-row">' +
     '<div class="search-wrap"><input type="search" id="screener-search" class="input" placeholder="종목명 · 티커 · 섹터 검색 (예: 엔비디아, NVDA, 반도체)" value="' + esc(s.query) + '" aria-label="종목 검색"></div>' +
     '<div class="seg seg-sm" role="tablist" aria-label="시장 필터">' +
@@ -1486,9 +1529,7 @@ function renderScreener() {
     '<button type="button" class="btn btn-sm" data-action="toggle-sortdir" aria-label="정렬 방향 바꾸기">' + (s.sortDir === "desc" ? "↓ 내림차순" : "↑ 오름차순") + "</button>" +
     "</div></div>" +
     '<div id="screener-results"></div>' +
-    "</div>" +
-    subOpen("screener", "scatter") + scatterCardHtml() + "</div>";
-  renderScreenerResults();
+    "</div>";
 }
 
 function renderScreenerResults() {
@@ -1614,9 +1655,8 @@ function normalizedSeries(sym, period) {
 }
 function round2(v) { return Math.round(v * 100) / 100; }
 
-function renderCompare() {
-  const el = $("#tab-compare");
-  if (!DATA) return;
+function compareSubviewHtml() {
+  if (!DATA) return "";
   const c = state.compare;
   // 관심종목이 2개 이상이고 비교함이 비어 있으면 관심종목으로 한 번만 시작
   if (!c.symbols.length && !c.autoFilled && watchlist.symbols.length >= 2) {
@@ -1630,13 +1670,7 @@ function renderCompare() {
       ' <span class="t-sym">' + esc(displaySym(sym)) + '</span><button type="button" data-action="compare-remove" data-sym="' + esc(sym) + '" aria-label="' + esc(stockName(it)) + ' 비교에서 빼기">✕</button></span>';
   }).join("") : '<span class="note">아직 선택한 종목이 없습니다. 아래에서 2~4개 종목을 골라 보세요.</span>';
 
-  const sub = ensureSub("compare");
-  el.innerHTML =
-    '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("compare", sub)) + '</h1>' +
-    '<p class="page-sub">2~4개 종목을 골라 시작값을 100으로 맞춘 정규화 수익률을 겹쳐 보고, 핵심 지표를 나란히 비교합니다.</p></div></div>' +
-    subBarHtml("compare") +
-    subOpen("compare", "compare") +
-    '<div class="card card-pad">' +
+  return '<div class="card card-pad">' +
     '<div class="card-head"><div><h2 class="card-title">비교할 종목 선택 <span class="badge badge-slate num">' + c.symbols.length + ' / 4</span></h2>' +
     '<p class="card-sub">최대 4개 · 검색해서 추가하거나 아래 추천 칩을 누르세요.</p></div></div>' +
     '<div class="compare-picker"><div class="search-wrap"><input type="search" id="compare-search" class="input" placeholder="종목명 · 티커 검색 (예: AAPL, 삼성전자, S&P 500)" value="' + esc(c.query) + '" aria-label="비교할 종목 검색" autocomplete="off"></div>' +
@@ -1653,7 +1687,7 @@ function renderCompare() {
     "</div></div>" +
     '<div id="compare-chart">' + compareChartHtml() + "</div>" +
     '<div id="compare-table" class="mt-12">' + compareTableHtml() + "</div></div>" +
-    "</div>";
+    "";
 }
 
 function compareChartHtml() {
@@ -1751,7 +1785,7 @@ function addCompare(sym) {
 }
 
 /* ==========================================================================
-   ⑤ 거시 · 금리 · 환율
+   🌍 거시경제 — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성·빚투 · 🛢️ 원자재·환율·종합위험 추이
    ========================================================================== */
 function macroSeriesValue(id) {
   const macro = (DATA && DATA.macro) || [];
@@ -1970,12 +2004,16 @@ function renderMacro() {
   const periodTxt = esc({ "3m": "3개월", "6m": "6개월", "1y": "1년", "2y": "2년", "3y": "3년" }[state.macroPeriod] || "1년");
   const subDesc = sub === "rates" ? "미국 국채 금리·장단기 금리차·변동성(VIX·MOVE)·빚투(신용잔고)를 한 화면에서 봅니다."
     : sub === "assets" ? "달러·원/달러 환율·원자재·비트코인·심리 지표와 종합위험도 구성·해석을 봅니다."
-    : "16개 핵심 지표의 현재값·변화·상태를 한 표에서 비교합니다.";
+    : "16개 핵심 지표의 현재값·변화·상태를 맨 위 요약 표에서 먼저 비교하고, 아래 카드로 1년 흐름까지 봅니다.";
   el.innerHTML =
     '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("macro", sub)) + '</h1>' +
     '<p class="page-sub">' + esc(subDesc) + "</p></div>" +
     '<div class="page-head-right">' + (sub === "table" ? "" : '<div class="seg seg-sm" role="tablist" aria-label="차트 기간">' + vs + "</div>") + "</div></div>" +
     subBarHtml("macro") +
+    subOpen("macro", "table") +
+    indicatorTableHtml() +
+    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표 카드</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다. 카드를 누르면 해당 지표를 자세히 봅니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
+    "</div>" +
     subOpen("macro", "rates") +
     '<section aria-label="금리·변동성·빚투 차트"><h2 class="section-title">금리 · 변동성 · 빚투 추이</h2><p class="section-sub">' + periodTxt + ' 구간 추이(차트 기간 버튼으로 3개월~3년 전환) · 출처 Yahoo Finance · CNBC · FINRA</p>' +
     '<div class="grid-2" style="margin-top:10px">' + charts.join("") + "</div></section>" +
@@ -1992,10 +2030,6 @@ function renderMacro() {
     "</section>" +
     '<section aria-label="원자재·환율 차트"><h2 class="section-title">원자재 · 환율 · 심리 추이</h2><p class="section-sub">' + periodTxt + ' 구간 추이 · 출처 Yahoo Finance · CNN · FRED</p>' +
     '<div class="grid-2" style="margin-top:10px">' + assetCharts.join("") + "</div></section>" +
-    "</div>" +
-    subOpen("macro", "table") +
-    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
-    indicatorTableHtml() +
     "</div>";
 }
 
@@ -3348,6 +3382,8 @@ function openHelpModal() {
   const root = $("#modal-root");
   if (!root) return;
   const help = [
+    { t: "🧭 5개 메뉴 — 오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치·일정 · 포트폴리오",
+      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 5개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보 · 시그널 레이더 · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 시장·섹터 히트맵(그룹 선택 칩) · 오늘의 주도주 · 종목 스크리너 · 리스크-수익률 산점도 · 종목 비교. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치·일정</b> — 리포트 · 뉴스 · 13F · 캘린더. ⑤ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
     { t: "🔄 데이터는 어떻게 최신으로 유지되나요?",
       b: "이 페이지는 빌드 없는 정적 사이트(GitHub Pages)라서 서버가 따로 없습니다. 대신 GitHub Actions 워크플로우가 <b>평일 장중 30분~1시간 간격</b>으로 <code>scripts/update_market.py</code> 를 실행해 공개 시세·지수·뉴스·환율 등을 모으고, 결과를 <code>data/market_data.json</code> 에 커밋·푸시합니다. 페이지는 그 JSON 한 파일을 읽어 화면을 그립니다." },
     { t: "⚡ 실시간 연동이 동작하는 원리",
@@ -3413,9 +3449,7 @@ function renderAll() {
   syncFoxBrand();
   renderStatus();
   renderBriefing();
-  renderHeatmap();
-  renderScreener();
-  renderCompare();
+  renderSector();
   renderMacro();
   renderResearch();
   renderPortfolio();
@@ -3553,10 +3587,16 @@ document.addEventListener("click", function (ev) {
     const set = el.getAttribute("data-set"), val = el.getAttribute("data-val");
     if (set && val) {
       state[set] = val;
-      if (set === "moversPeriod" || set === "moversUniverse") renderBriefing();
-      else if (set === "heatPeriod") renderHeatmap();
+      if (set === "moversPeriod" || set === "moversUniverse") renderSector();
+      else if (set === "heatPeriod") renderSector();
       else if (set === "macroPeriod") renderMacro();
     }
+    return;
+  }
+  if (action === "heat-group") {
+    state.heatGroup = el.getAttribute("data-val") || "all";
+    state.heatDrill = null;
+    renderSector();
     return;
   }
   if (action === "heat-tile") {
@@ -3680,9 +3720,10 @@ document.addEventListener("click", function (ev) {
   if (action === "add-compare") {
     const sym = el.getAttribute("data-sym");
     closeDetail();
-    state.tab = "compare";
+    state.tab = "sector";
+    state.sub.sector = "compare";
     addCompare(sym);
-    showTab("compare");
+    goSub("sector", "compare");
     return;
   }
   if (action === "pf-add") { addPortfolio(el.getAttribute("data-sym")); return; }
@@ -3852,8 +3893,10 @@ document.addEventListener("keydown", function (ev) {
 window.addEventListener("hashchange", function () {
   const loc = normalizeLocation();
   if (!loc) return;
-  if (loc.tab !== state.tab || loc.sub !== state.sub[loc.tab]) goSub(loc.tab, loc.sub, { fromHash: true });
-  else window.scrollTo({ top: 0, behavior: "auto" });
+  if (loc.tab !== state.tab || loc.sub !== state.sub[loc.tab] || (loc.heatGroup && loc.heatGroup !== state.heatGroup)) {
+    if (loc.heatGroup) state.heatGroup = loc.heatGroup;
+    goSub(loc.tab, loc.sub, { fromHash: true });
+  } else window.scrollTo({ top: 0, behavior: "auto" });
 });
 
 /* ------------------------------ 시작 ------------------------------ */
@@ -3866,7 +3909,7 @@ if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true
   buildAllMenuPanel();
   bindTopNav();
   const initial = normalizeLocation();
-  if (initial) { state.tab = initial.tab; state.sub[initial.tab] = initial.sub; }
+  if (initial) { state.tab = initial.tab; state.sub[initial.tab] = initial.sub; if (initial.heatGroup) state.heatGroup = initial.heatGroup; }
   showTab(state.tab, { sub: state.sub[state.tab], silent: true });
   loadData(false);
   startLiveTimers();

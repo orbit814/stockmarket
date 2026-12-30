@@ -951,8 +951,8 @@ def test_frontend_contains_fourth_upgrade_tabs_and_hooks():
     app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
-    # 6개 탭 (브리핑 · 히트맵 · 스크리너 · 비교 · 거시 · 관심/포트폴리오)
-    for tab in ("tab-briefing", "tab-heatmap", "tab-screener", "tab-compare", "tab-macro", "tab-portfolio"):
+    # 5개 메뉴 (11차: 오늘의 브리핑 · 섹터 · 거시경제 · 리서치·일정 · 포트폴리오)
+    for tab in ("tab-briefing", "tab-sector", "tab-macro", "tab-research", "tab-portfolio"):
         assert tab in html
     for token in ("renderBriefing", "renderHeatmap", "renderScreener", "renderCompare", "renderMacro",
                   "renderPortfolio", "heatmap-tile", "heatDrillHtml", "compareChartHtml", "compareTableHtml",
@@ -961,13 +961,13 @@ def test_frontend_contains_fourth_upgrade_tabs_and_hooks():
                   "data-pf-weight", "rsi14", "maDev", "pos52", "vol1y", "drilldown", "data-action=\"heat-tile\""):
         assert token in app, token
     # 한글 UI 라벨 · 상태 표시
-    for label in ("오늘의 브리핑", "시장·섹터 히트맵", "종목 스크리너", "종목 비교", "거시·금리·환율", "관심·포트폴리오"):
+    for label in ("오늘의 브리핑", "시장·섹터 히트맵", "종목 스크리너", "종목 비교", "거시경제", "포트폴리오"):
         assert label in html, label
     assert "detail-modal-root" in html or "modal-root" in html
     assert "alert-banner" in html and "bottom-nav" in html
-    # CSS: 오르빗(ORBIT) 토큰 + 모바일 하단 탭바가 세로로 풀리지 않도록 grid/fixed 명시 (6차에서 7탭으로 확장)
+    # CSS: 오르빗(ORBIT) 토큰 + 모바일 하단 탭바가 세로로 풀리지 않도록 grid/fixed 명시 (11차: 5개 메뉴 → 5열)
     for token in ("--brand: #4f46e5", ".heatmap-tile", ".detail-dialog", ".alert-banner", ".bottom-nav",
-                  "position: fixed", "grid-template-columns: repeat(7, minmax(0, 1fr))", "bottom: 0"):
+                  "position: fixed", "grid-template-columns: repeat(5, minmax(0, 1fr))", "bottom: 0"):
         assert token in css, token
     assert "#tab-home" not in app or "LEGACY_TABS" in app
 
@@ -1662,8 +1662,8 @@ def test_frontend_contains_sixth_upgrade_hooks():
     assert html.count('data-tab="research"') >= 2
     for token in ("tab-research", "📑 리서치·일정"):
         assert token in html, token
-    assert 'research: "research"' in app and 'calendar: "research"' in app
-    assert '"briefing", "heatmap", "screener", "compare", "macro", "research", "portfolio"' in app
+    assert 'research: ["research", "reports"]' in app and 'calendar: ["research", "calendar"]' in app
+    assert '"briefing", "sector", "macro", "research", "portfolio"' in app
 
     # A. 종목별 재무분석 (모달 섹션 + 비교표 행 + MA 토글)
     for token in ("detailFinancialsHtml", "finBarsSvg", "finCompact", "📊 재무분석", "영업이익률", "순이익률",
@@ -1690,7 +1690,7 @@ def test_frontend_contains_sixth_upgrade_hooks():
     for token in (".report-grid", ".report-card", ".guru-card", ".cal-grid", ".cal-day", ".cal-chip",
                   ".fin-charts", ".fin-bars", ".signal-item", ".risk-table", ".rel-legend", ".ind-table"):
         assert token in css, token
-    assert "grid-template-columns: repeat(7, minmax(0, 1fr))" in css
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr))" in css
 
 
 def test_readme_documents_sixth_upgrade():
@@ -2435,11 +2435,10 @@ def test_readme_documents_eighth_upgrade():
 # 9차 업그레이드: 오르빗 스타일 드롭다운 · 스크롤 없는 하위 뷰 전환 · 📌 전체 메뉴 · 모바일 경보 2줄 카드
 # ---------------------------------------------------------------------------
 EXPECTED_SUBVIEWS = {
-    "briefing": [("risk", "종합 위험도 & 경보"), ("radar", "시그널 레이더"), ("movers", "오늘의 주도주 & 브리핑")],
-    "heatmap": [("all", "시장·섹터 히트맵"), ("us_sectors", "미국 11개 섹터"), ("semis_tech", "반도체 · 빅테크"), ("kr", "한국 대표 업종")],
-    "screener": [("screener", "종목 스크리너"), ("scatter", "리스크-수익률 산점도")],
-    "compare": [("compare", "종목 비교")],
-    "macro": [("rates", "금리 · 변동성(VIX/MOVE) · 빚투"), ("assets", "원자재 · 환율 · 종합위험 추이"), ("table", "전체 지표 요약 표")],
+    "briefing": [("risk", "종합 위험도 & 경보"), ("radar", "시그널 레이더"), ("summary", "오늘의 시장 요약")],
+    "sector": [("heatmap", "시장·섹터 히트맵"), ("movers", "오늘의 주도주"), ("screener", "종목 스크리너"),
+               ("scatter", "리스크-수익률 산점도"), ("compare", "종목 비교")],
+    "macro": [("table", "📋 전체 지표 요약"), ("rates", "📈 금리 · 변동성(VIX/MOVE) · 빚투"), ("assets", "🛢️ 원자재 · 환율 · 종합위험 추이")],
     "research": [("reports", "🏭 산업·기업 리포트"), ("news", "🗞️ 전체 뉴스·아카이브"), ("gurus", "🏛️ 13F 대가 포트폴리오"), ("calendar", "📅 경제·실적 캘린더")],
     "portfolio": [("backtest", "백테스트 시뮬레이터"), ("watch", "내 관심종목 · 전략")],
 }
@@ -2460,21 +2459,21 @@ def test_frontend_contains_ninth_upgrade_dropdown_subviews():
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
 
-    # A. index.html 상단 드롭다운: 7개 탭의 모든 하위 뷰가 메뉴 항목으로 있고, 순서·이름이 기대와 같다
+    # A. index.html 상단 드롭다운: 5개 메뉴의 모든 하위 뷰가 메뉴 항목으로 있고, 순서·이름이 기대와 같다
     items = _parse_nav_items(html)
     by_tab = {}
     for tab, sub, label in items:
         by_tab.setdefault(tab, []).append((sub, label))
     assert by_tab == {k: list(v) for k, v in EXPECTED_SUBVIEWS.items()}
-    assert len(items) == 19
-    assert len(set((t, s) for t, s, _ in items)) == 19  # 중복 키 없음
+    assert len(items) == 17
+    assert len(set((t, s) for t, s, _ in items)) == 17  # 중복 키 없음
 
     # 상단 5개 메뉴 그룹(트리거) · 📌 전체 메뉴 버튼 · 고정 패널
     triggers = re.findall(r'data-menu-trigger="([^"]+)"', html)
     assert triggers == ["briefing", "sector", "macro", "research", "portfolio"]
     assert html.count("data-menu-trigger=") == 5
-    for token in ("📰 오늘의 브리핑", "🔥 섹터·종목", "🌍 거시·금리·환율", "📑 리서치·일정", "💼 포트폴리오", "📌", "전체 메뉴",
-                  'id="all-menu-btn"', 'id="all-menu-panel"', 'id="all-menu-grid"', "관심·포트폴리오",
+    for token in ("📰 오늘의 브리핑", "🔥 섹터·종목", "🌍 거시경제", "📑 리서치·일정", "💼 포트폴리오", "📌", "전체 메뉴",
+                  'id="all-menu-btn"', 'id="all-menu-panel"', 'id="all-menu-grid"',
                   'data-action="toggle-all-menu"', 'data-action="close-all-menu"'):
         assert token in html, token
     assert html.count('data-tab="research"') >= 2  # 상단 트리거 + 모바일 하단 탭
@@ -2490,23 +2489,18 @@ def test_frontend_contains_ninth_upgrade_dropdown_subviews():
                   'data-action="go-sub"', "dismissed",
                   "history.replaceState(null, \"\", \"#tab-\" + tab + \"/\" + sub)"):
         assert token in app, token
-    # 7개 탭 × 각 하위 뷰가 렌더링 결과에 존재해야 한다(숨김 처리용 subOpen)
-    # 히트맵은 데이터의 그룹 키를 돌므로 subOpen("heatmap", it.sub) 로 동적 생성한다.
+    # 5개 메뉴 × 각 하위 뷰가 렌더링 결과에 존재해야 한다(숨김 처리용 subOpen)
     for tab, subs in EXPECTED_SUBVIEWS.items():
-        if tab == "heatmap":
-            assert 'subOpen("heatmap", "all")' in app
-            assert 'subOpen("heatmap", it.sub)' in app
-            continue
         for sub, _ in subs:
             assert f'subOpen("{tab}", "{sub}")' in app, (tab, sub)
     # 렌더링 함수가 제목을 메뉴 항목 이름(subLabel)으로 출력 — 메뉴명과 화면 제목 100% 일치
     for tab in EXPECTED_SUBVIEWS:
         assert f'subLabel("{tab}", sub)' in app, tab
-    # 히트맵 그룹 키와 하위 뷰 키를 런타임에 맞춘다 (그룹 키는 데이터·index.html 에서 온다)
-    assert "groupHtmlByKey[it.sub]" in app and "groupHtmlByKey[g.key]" in app
+    # 히트맵 그룹(전체/미국 11개 섹터/반도체·빅테크/한국 대표 업종)은 그룹 선택 칩으로 고른다
+    assert "groupHtmlByKey[gk]" in app and "groupHtmlByKey[g.key]" in app
     # 서브탭 바 + 전체 메뉴 버튼 토글 · 하단 탭 클릭 가로채기 · 해시 딥링크
-    assert 'subBarHtml("briefing")' in app and 'subBarHtml("macro")' in app and 'subBarHtml("research")' in app
-    assert 'subBarHtml("portfolio")' in app and 'subBarHtml("heatmap")' in app and 'subBarHtml("screener")' in app and 'subBarHtml("compare")' in app
+    for tab in EXPECTED_SUBVIEWS:
+        assert f'subBarHtml("{tab}")' in app, tab
     assert 'closest(".bottom-tab, .brand")' in app
     assert "goSub(loc.tab, loc.sub, { fromHash: true })" in app
 
@@ -2853,3 +2847,94 @@ def test_enrich_fin_trends_converts_foreign_currency_statements_with_fx_history(
     out2 = um.enrich_fin_trends("TSM", copy.deepcopy(fin), {"series": series, "dividends": []}, prev={},
                                 now=datetime(2026, 12, 30, tzinfo=timezone.utc), fx_hist=None)
     assert out2["annual"][0].get("per") is None and out2["annual"][0].get("pbr") is None
+
+
+# ---------------------------------------------------------------------------
+# 11차 업그레이드: 5개 메뉴(모바일 포함) 통일 · 오늘의 브리핑 컴팩트화 · 🌍 거시경제(전체 지표 요약 최상단)
+# ---------------------------------------------------------------------------
+def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
+    import re
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # A. 5개 메뉴 100% 통일 — 데스크톱 상단 = 모바일 하단 탭바
+    assert 'const TAB_KEYS = ["briefing", "sector", "macro", "research", "portfolio"];' in app
+    bstart = html.index('id="bottom-nav"')
+    bottom = html[bstart:html.index("</nav>", bstart)]
+    tabs = re.findall(r'class="bottom-tab"[^>]*data-tab="([^"]+)"[^>]*>.*?<span>([^<]+)</span>', bottom)
+    assert [t for t, _ in tabs] == ["briefing", "sector", "macro", "research", "portfolio"], tabs
+    assert [n for _, n in tabs] == ["브리핑", "섹터·종목", "거시경제", "리서치", "포트폴리오"], tabs
+    assert len(tabs) == 5
+    # 상단 트리거 라벨 = 5개 메뉴
+    for label in ("📰 오늘의 브리핑", "🔥 섹터·종목", "🌍 거시경제", "📑 리서치·일정", "💼 포트폴리오"):
+        assert f'data-menu-label="{label}"' in html, label
+    # 모바일 하단 탭바 5열 한 줄 고정
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr))" in css
+    nav_css = css[css.index(".bottom-nav {"):css.index(".bottom-tab {")]
+    assert "repeat(7," not in nav_css and "repeat(5, minmax(0, 1fr))" in nav_css
+    # 옛 7탭 섹션·옛 메뉴명 제거
+    for gone in ("tab-heatmap", "tab-screener", "tab-compare", "거시·금리·환율"):
+        assert gone not in html, gone
+    # 상단 드롭다운·서브탭·📌 전체 메뉴 모두 같은 5개 축
+    assert 'data-nav-tab="sector"' in html and 'data-nav-tab="heatmap"' not in html
+    assert 'data-nav-tab="screener"' not in html and 'data-nav-tab="compare"' not in html
+
+    # B. 📰 오늘의 브리핑 컴팩트화 — KPI 나열·주도주 제거 / 주도주는 🔥 섹터·종목으로 이동
+    assert 'const SUB_DEFAULT = { briefing: "risk", sector: "heatmap", macro: "table", research: "reports", portfolio: "backtest" };' in app
+    briefing_fn = app[app.index("function renderBriefing()"):app.index("/* ------------------------------ ①-C 오늘의 주도주")]
+    assert "grid-kpi" not in briefing_fn and "kpiCardHtml" not in briefing_fn
+    assert "mover-row" not in briefing_fn and "moversHead" not in briefing_fn and "주도주" not in briefing_fn
+    for token in ('subOpen("briefing", "risk")', 'subOpen("briefing", "radar")', 'subOpen("briefing", "summary")',
+                  "오늘의 시장 요약 체크포인트", "alertCardHtml(r)", "signalsCardHtml(r)", "relationCardHtml(r)",
+                  "radarCardHtml()", "breadthHtml", "주요 뉴스", "다가오는 경제 일정"):
+        assert token in briefing_fn, token
+    # 주도주 — 섹터·종목 탭의 하위 뷰
+    assert 'subOpen("sector", "movers") + moversSubviewHtml()' in app
+    movers_fn = app[app.index("function moversSubviewHtml()"):app.index("function renderSector()")]
+    for token in ("오늘의 주도주", "상승 · 하락 주도주 Top 5", "mover-row", "moversPeriod", "moversUniverse"):
+        assert token in movers_fn, token
+
+    # C. 🔥 섹터·종목 — 히트맵(그룹 선택 칩) · 주도주 · 스크리너 · 산점도 · 비교
+    for token in ('subOpen("sector", "heatmap") + heatmapSubviewHtml()', 'subOpen("sector", "screener") + screenerSubviewHtml()',
+                  'subOpen("sector", "scatter") + scatterCardHtml()', 'subOpen("sector", "compare") + compareSubviewHtml()',
+                  'subBarHtml("sector")', 'subLabel("sector", sub)', 'data-action="heat-group"', "heatmapGroupKey",
+                  "heatmapPeriodSegHtml", "screenerViewSegHtml", "function renderSector()"):
+        assert token in app, token
+    # 히트맵 그룹 4종(전체 + 3그룹)
+    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillHtml()")]
+    assert '{ key: "all", title: "전체" }' in heat_fn and "hm.groups" in heat_fn
+
+    # D. 🌍 거시경제 — 기본 첫 화면 = 📋 전체 지표 요약, 전체 지표 요약 표가 최상단
+    macro_fn = app[app.index("function renderMacro()"):app.index("function renderPortfolio()")]
+    i_table = macro_fn.index('subOpen("macro", "table")')
+    i_rates = macro_fn.index('subOpen("macro", "rates")')
+    i_assets = macro_fn.index('subOpen("macro", "assets")')
+    assert i_table < i_rates < i_assets
+    tbl_sub = macro_fn[i_table:i_rates]
+    assert tbl_sub.index("indicatorTableHtml()") < tbl_sub.index("핵심 지표 카드")
+    # 9차의 'rates 먼저' 순서는 사라졌다
+    assert not (i_rates < i_table)
+    # 드롭다운 라벨(전체 지표 요약 · 금리 · 변동성 · 원자재)과 순서 일치
+    menu_macro = html[html.index('data-menu="macro"'):html.index('data-menu="research"')]
+    subs = re.findall(r'data-nav-sub="([^"]+)"', menu_macro)
+    assert subs == ["table", "rates", "assets"], subs
+    for label in ("📋 전체 지표 요약", "📈 금리 · 변동성(VIX/MOVE) · 빚투", "🛢️ 원자재 · 환율 · 종합위험 추이"):
+        assert label in menu_macro, label
+    # 전체 지표 요약 표가 서브뷰의 첫 섹션 (indicatorTableHtml → id=indicator-table)
+    assert tbl_sub.index("indicatorTableHtml()") < tbl_sub.index("핵심 지표 카드")
+    assert 'id="indicator-table"' in app
+
+    # E. 예전 주소 호환 — 옛 7탭 주소를 5개 메뉴 하위 뷰로 연결
+    for token in ("LEGACY_SUBS", "LEGACY_TABS", '"briefing/movers": ["sector", "movers"]',
+                  '"heatmap/us_sectors": ["sector", "heatmap", "us_sectors"]',
+                  '"screener/scatter": ["sector", "scatter"]', '"compare/compare": ["sector", "compare"]',
+                  "heatGroup"):
+        assert token in app, token
+
+
+def test_readme_documents_eleventh_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("11차 업그레이드", "5개 메뉴", "오늘의 주도주", "🌍 거시경제", "📋 전체 지표 요약",
+                  "repeat(5, minmax(0, 1fr))", "오늘의 시장 요약", "#tab-heatmap/us_sectors", "그룹 선택 칩"):
+        assert token in readme, token

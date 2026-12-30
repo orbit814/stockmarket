@@ -28,7 +28,7 @@
           <div class="nav-list">
             <button type="button" class="nav-item" role="menuitem" data-nav-tab="briefing" data-nav-sub="risk">종합 위험도 &amp; 경보</button>
             <button type="button" class="nav-item" role="menuitem" data-nav-tab="briefing" data-nav-sub="radar">시그널 레이더</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="briefing" data-nav-sub="movers">오늘의 주도주 &amp; 브리핑</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="briefing" data-nav-sub="summary">오늘의 시장 요약</button>
           </div>
         </div>
       </div>
@@ -36,27 +36,25 @@
         <button type="button" class="top-link nav-trigger" data-menu-trigger="sector" data-menu-label="🔥 섹터·종목" aria-haspopup="true" aria-expanded="false">🔥 섹터·종목<span class="caret" aria-hidden="true">▾</span></button>
         <div class="nav-dropdown mega" role="menu" aria-label="섹터·종목 하위 메뉴">
           <div class="mega-col">
-            <div class="mega-title">🧭 히트맵</div>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="heatmap" data-nav-sub="all">시장·섹터 히트맵</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="heatmap" data-nav-sub="us_sectors">미국 11개 섹터</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="heatmap" data-nav-sub="semis_tech">반도체 · 빅테크</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="heatmap" data-nav-sub="kr">한국 대표 업종</button>
+            <div class="mega-title">🧭 히트맵 · 주도주</div>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="sector" data-nav-sub="heatmap">시장·섹터 히트맵</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="sector" data-nav-sub="movers">오늘의 주도주</button>
           </div>
           <div class="mega-col">
             <div class="mega-title">🔍 스크리너 · 비교</div>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="screener" data-nav-sub="screener">종목 스크리너</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="screener" data-nav-sub="scatter">리스크-수익률 산점도</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="compare" data-nav-sub="compare">종목 비교</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="sector" data-nav-sub="screener">종목 스크리너</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="sector" data-nav-sub="scatter">리스크-수익률 산점도</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="sector" data-nav-sub="compare">종목 비교</button>
           </div>
         </div>
       </div>
       <div class="nav-menu" data-menu="macro">
-        <button type="button" class="top-link nav-trigger" data-menu-trigger="macro" data-tab="macro" data-menu-label="🌍 거시·금리·환율" aria-haspopup="true" aria-expanded="false">🌍 거시·금리·환율<span class="caret" aria-hidden="true">▾</span></button>
-        <div class="nav-dropdown" role="menu" aria-label="거시·금리·환율 하위 메뉴">
+        <button type="button" class="top-link nav-trigger" data-menu-trigger="macro" data-tab="macro" data-menu-label="🌍 거시경제" aria-haspopup="true" aria-expanded="false">🌍 거시경제<span class="caret" aria-hidden="true">▾</span></button>
+        <div class="nav-dropdown" role="menu" aria-label="거시경제 하위 메뉴">
           <div class="nav-list">
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="macro" data-nav-sub="rates">금리 · 변동성(VIX/MOVE) · 빚투</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="macro" data-nav-sub="assets">원자재 · 환율 · 종합위험 추이</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="macro" data-nav-sub="table">전체 지표 요약 표</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="macro" data-nav-sub="table">📋 전체 지표 요약</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="macro" data-nav-sub="rates">📈 금리 · 변동성(VIX/MOVE) · 빚투</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="macro" data-nav-sub="assets">🛢️ 원자재 · 환율 · 종합위험 추이</button>
           </div>
         </div>
       </div>
@@ -93,7 +91,7 @@
       <div class="all-menu-head">
         <div>
           <b class="all-menu-title">📌 전체 메뉴</b>
-          <p class="all-menu-sub note">오늘의 브리핑 · 시장·섹터 히트맵 · 종목 스크리너 · 종목 비교 · 거시·금리·환율 · 리서치·일정 · 관심·포트폴리오 — 모든 하위 메뉴로 1클릭 이동</p>
+          <p class="all-menu-sub note">오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치·일정 · 포트폴리오 — 5개 메뉴의 모든 하위 뷰로 1클릭 이동</p>
         </div>
         <button type="button" class="btn btn-sm" data-action="close-all-menu" aria-label="전체 메뉴 닫기">✕ 닫기</button>
       </div>
@@ -112,12 +110,10 @@
   <div class="live-strip" id="live-strip" aria-label="실시간 보조 지표" hidden></div>
 
   <section class="tab-section active" id="tab-briefing" aria-label="오늘의 브리핑"><div class="loading-box"><span class="spin"></span> 데이터 불러오는 중…</div></section>
-  <section class="tab-section" id="tab-heatmap" aria-label="시장·섹터 히트맵"></section>
-  <section class="tab-section" id="tab-screener" aria-label="종목 스크리너·랭킹"></section>
-  <section class="tab-section" id="tab-compare" aria-label="종목 비교"></section>
-  <section class="tab-section" id="tab-macro" aria-label="거시·금리·환율"></section>
+  <section class="tab-section" id="tab-sector" aria-label="섹터·종목"></section>
+  <section class="tab-section" id="tab-macro" aria-label="거시경제"></section>
   <section class="tab-section" id="tab-research" aria-label="리서치·일정"></section>
-  <section class="tab-section" id="tab-portfolio" aria-label="관심종목·포트폴리오"></section>
+  <section class="tab-section" id="tab-portfolio" aria-label="포트폴리오"></section>
 
   <footer class="site-footer">
     <p id="footer-line">데이터 기준시각과 출처는 각 섹션에 표시했습니다. · 매수·매도 권유가 아닌 참고용 정보입니다.</p>
@@ -126,10 +122,8 @@
 
 <nav class="bottom-nav" id="bottom-nav" aria-label="하단 탭 메뉴">
   <a class="bottom-tab" href="#tab-briefing" data-tab="briefing"><span class="ic" aria-hidden="true">📰</span><span>브리핑</span></a>
-  <a class="bottom-tab" href="#tab-heatmap" data-tab="heatmap"><span class="ic" aria-hidden="true">🧭</span><span>히트맵</span></a>
-  <a class="bottom-tab" href="#tab-screener" data-tab="screener"><span class="ic" aria-hidden="true">🔍</span><span>스크리너</span></a>
-  <a class="bottom-tab" href="#tab-compare" data-tab="compare"><span class="ic" aria-hidden="true">⚖️</span><span>비교</span></a>
-  <a class="bottom-tab" href="#tab-macro" data-tab="macro"><span class="ic" aria-hidden="true">🌐</span><span>거시</span></a>
+  <a class="bottom-tab" href="#tab-sector" data-tab="sector"><span class="ic" aria-hidden="true">🔥</span><span>섹터·종목</span></a>
+  <a class="bottom-tab" href="#tab-macro" data-tab="macro"><span class="ic" aria-hidden="true">🌍</span><span>거시경제</span></a>
   <a class="bottom-tab" href="#tab-research" data-tab="research"><span class="ic" aria-hidden="true">📑</span><span>리서치</span></a>
   <a class="bottom-tab" href="#tab-portfolio" data-tab="portfolio"><span class="ic" aria-hidden="true">💼</span><span>포트폴리오</span></a>
 </nav>
