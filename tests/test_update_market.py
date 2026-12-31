@@ -3069,8 +3069,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20261231-17"' in html
-    assert 'src="assets/app.js?v=20261231-17"' in html
+    assert 'href="assets/style.css?v=20261231-18"' in html
+    assert 'src="assets/app.js?v=20261231-18"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3144,7 +3144,7 @@ def test_frontend_macro_quadrant_map_and_allocation():
                   "q-fox", "q-trail", "qPoint(", "qShift(", "qShiftMonths(", "Math.tanh", "궤적"):
         assert token in app, token
     # briefing 홈(risk 서브뷰)에 차트 카드가 들어간다 — hero 바로 뒤
-    assert "quadrantCardHtml() +\n    alertCardHtml(r) +" in app
+    assert "quadrantCardHtml() +\n    liquidityCardHtml() +\n    alertCardHtml(r) +" in app
     for token in (".quad-card", ".quad-grid", ".q-map", ".q-fox", ".q-alloc-bar", ".q-comps", "@media (max-width: 640px)"):
         assert token in css, token
     for token in ("14차 업그레이드", "4사분면", "tanh", "구리/금", "±60bp", "참고 배분"):
@@ -3554,8 +3554,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-17"' in html
-    assert 'src="assets/app.js?v=20261231-17"' in html
+    assert 'href="assets/style.css?v=20261231-18"' in html
+    assert 'src="assets/app.js?v=20261231-18"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3684,12 +3684,370 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-17"' in html
-    assert 'src="assets/app.js?v=20261231-17"' in html
+    assert 'href="assets/style.css?v=20261231-18"' in html
+    assert 'src="assets/app.js?v=20261231-18"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("17차 업그레이드", "꼬리 없음", "점·라벨", "4주 전", "8주 전", "12주 전",
                   "시점", "선택한 섹터", "20261231-17"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 18차: 📉 증시 지수 × 핵심 지표 겹쳐보기 + 💧 한·미 유동성(M1/M2·스테이블코인·MVRV)
+# ---------------------------------------------------------------------------
+def _ym(y, m, v):
+    return {"d": f"{y:04d}-{m:02d}-01", "v": v}
+
+
+def _monthly_growth(n, base=100.0, growth=1.0, start=(2024, 1)):
+    rows = []
+    y, m = start
+    for i in range(n):
+        rows.append(_ym(y, m, round(base * ((1 + growth / 100.0) ** i), 4)))
+        m += 1
+        if m > 12:
+            m, y = 1, y + 1
+    return rows
+
+
+def test_epoch_day_and_compact_series_roundtrip():
+    assert um.epoch_day("1970-01-01") == 0
+    assert um.epoch_day("2026-12-31") > 20000
+    assert um.epoch_day("not-a-date") is None
+    now = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    pts = [{"d": (datetime(2025, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d"), "v": 100 + i} for i in range(60)]
+    c = um.compact_series(pts, now=now, daily_years=3)
+    # 최근 3년 안의 데이터는 일간 그대로 유지
+    assert len(c["t"]) == len(c["v"]) == 60
+    back = um.expand_compact(c)
+    assert back[0] == {"d": "2025-01-01", "v": 100.0} and back[-1]["d"] == pts[-1]["d"]
+    # 빈 입력은 빈 압축 시리즈
+    assert um.compact_series([], now=now) == {"t": [], "v": []}
+
+
+def test_compact_series_downsample_old_part_to_weekly():
+    now = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    # 2015~2016년(2년) 일간 730개 → 최근 3년 밖이라 주간(약 104개)으로 압축돼야 한다
+    pts = [{"d": (datetime(2015, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d"), "v": 1000 + i} for i in range(730)]
+    c = um.compact_series(pts, now=now, daily_years=3)
+    assert 90 <= len(c["t"]) <= 120
+    assert len(c["t"]) == len(c["v"])
+    assert c["t"] == sorted(c["t"])
+    # 주별 마지막 값이 남는다(그 주 마지막 날짜의 값)
+    exp = um.expand_compact(c)
+    by_d = {p["d"]: p["v"] for p in pts}
+    assert all(by_d[p["d"]] == p["v"] for p in exp)
+
+
+def test_monthly_yoy_computes_12_month_change():
+    rows = _monthly_growth(30, base=100.0, growth=1.0, start=(2024, 1))
+    yoy, last, d = um.monthly_yoy(rows)
+    assert len(yoy) == 18
+    assert yoy[0]["d"] == "2025-01-01"
+    assert last == pytest.approx(((1.01 ** 12) - 1) * 100, abs=0.01)
+    assert d == "2026-06-01"
+    # 12개월이 안 되면 YoY 없음
+    assert um.monthly_yoy(rows[:12]) == ([], None, None)
+
+
+def test_compute_mvrv_z_matches_formula():
+    mc = {"2020-01-01": 100.0, "2020-01-02": 110.0, "2020-01-03": 121.0}
+    mv = {"2020-01-01": 1.0, "2020-01-02": 1.1, "2020-01-03": 1.1}  # 실현시총액 = 100, 100, 110
+    z = um.compute_mvrv_z(mc, mv)
+    # 첫날은 표본이 1개라 표준편차 0 → 계산하지 않는다(값을 지어내지 않음)
+    assert [p["d"] for p in z] == ["2020-01-02", "2020-01-03"]
+    # 2일차: (110-100)/표준편차(100,110) = 10/5 = 2
+    assert z[0]["v"] == pytest.approx(2.0)
+    # 3일차: (121-110)/표준편차(100,110,121)
+    import statistics
+    sd = statistics.pstdev([100.0, 110.0, 121.0])
+    assert z[1]["v"] == pytest.approx((121.0 - 110.0) / sd, abs=0.01)
+    # MVRV 비율이 0 이하인 날은 건너뛴다
+    assert um.compute_mvrv_z({"2020-01-01": 100.0, "2020-01-02": 120.0}, {"2020-01-01": 0, "2020-01-02": 0}) == []
+
+
+def test_build_recession_bands_merges_nber_and_sp500_crash():
+    # 2020-02~04 NBER 침체와 -33% 급락이 겹치는 경우 → 한 띠로 합쳐 NBER 라벨
+    rows = []
+    d = datetime(2019, 12, 1)
+    for i in range(40):
+        rows.append({"d": (d + timedelta(days=i)).strftime("%Y-%m-%d"), "v": 100.0})
+    crash = [100, 95, 88, 80, 72, 66, 70, 78, 85, 92, 98, 101, 102]
+    base = datetime(2020, 2, 1)
+    for i, v in enumerate(crash):
+        rows.append({"d": (base + timedelta(days=i)).strftime("%Y-%m-%d"), "v": float(v)})
+    bands = um.build_recession_bands(rows, nber=[{"start": "2020-02-01", "end": "2020-04-30", "label": "코로나 쇼크"}])
+    assert len(bands) == 1
+    b = bands[0]
+    assert b["nber"] is True and b["label"] == "코로나 쇼크"
+    assert b["start"] <= "2020-02-01" and b["end"] >= "2020-04-30"
+    assert b["dd"] is not None and b["dd"] <= -30
+    # 급락이 없으면 NBER 띠만 그대로
+    flat = [{"d": (datetime(2020, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d"), "v": 100.0 + i} for i in range(60)]
+    only = um.build_recession_bands(flat, nber=[{"start": "2020-02-01", "end": "2020-04-30", "label": "코로나 쇼크"}])
+    assert len(only) == 1 and only[0]["nber"] is True
+    # NBER 밖의 15% 이상 급락은 별도 급락 띠(라벨 규칙)로 추가
+    rows2 = [{"d": (datetime(2022, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d"), "v": 100.0} for i in range(5)]
+    rows2 += [{"d": (datetime(2022, 1, 6) + timedelta(days=i)).strftime("%Y-%m-%d"), "v": 100.0 - i * 2.0} for i in range(16)]
+    bands2 = um.build_recession_bands(rows2, nber=[])
+    assert len(bands2) == 1 and bands2[0]["label"] == "2022 급락" and bands2[0]["nber"] is False
+
+
+def test_build_overlay_uses_sources_and_keeps_previous_on_failure(monkeypatch):
+    days = [(datetime(2024, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(80)]
+    price = [{"d": d, "v": 100.0 + i} for i, d in enumerate(days)]
+    monthly = _monthly_growth(30, base=100.0, growth=0.5, start=(2024, 1))
+    calls = {"dbnomics": []}
+
+    def fake_yahoo(symbol, session=None, start_year=1990, now=None):
+        if symbol in ("^GSPC", "^NDX", "^DJI", "^VIX", "^MOVE", "SPY", "EEM"):
+            return copy.deepcopy(price)
+        raise RuntimeError("no")
+
+    def fake_dbnomics(provider, dataset, series_code, session=None, timeout=25):
+        calls["dbnomics"].append((provider, dataset, series_code))
+        if series_code in ("M2.M", "M.KR.FDSB_XDC"):
+            return copy.deepcopy(monthly)
+        if series_code == "RESPPMA_N.WW":
+            return [{"d": (datetime(2024, 1, 3) + timedelta(days=7 * i)).strftime("%Y-%m-%d"), "v": 7000000.0 + i} for i in range(20)]
+        if series_code == "RIFSPFF_N.D":
+            return [{"d": d, "v": 4.0} for d in days]
+        if dataset == "DSD_STES@DF_CLI":
+            return [{"d": p["d"], "v": 100.0 + i * 0.1} for i, p in enumerate(monthly)]
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(um, "fetch_yahoo_long", fake_yahoo)
+    monkeypatch.setattr(um, "fetch_dbnomics", fake_dbnomics)
+    monkeypatch.setattr(um, "fetch_treasury_spreads", lambda session=None, start_year=1990, end_year=None: {
+        "y10": copy.deepcopy(price), "y2": copy.deepcopy(price), "spread": [{"d": p["d"], "v": 0.5} for p in price]})
+    monkeypatch.setattr(um, "fetch_bls_unemployment", lambda session=None, start_year=1990, end_year=None: copy.deepcopy(monthly))
+    monkeypatch.setattr(um, "fetch_stablecoin_series", lambda session=None: [{"d": p["d"], "v": 1e11 + i} for i, p in enumerate(price)])
+    monkeypatch.setattr(um, "fetch_coinmetrics_mvrv", lambda session=None, start="2010-07-18": [{"d": p["d"], "v": 1.5} for p in price])
+    data = {"series": {"hy": copy.deepcopy(price), "cnn": copy.deepcopy(price)}, "risk": {"relation": {"risk": copy.deepcopy(price)}}}
+    status = {}
+    ov = um.build_overlay(data, session=object(), status=status, now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    assert set(ov["indices"]) == {"spx", "ndx", "dji"}
+    for key in ("vix", "move", "spread", "spread_ff", "cli_yoy", "unemployment", "us_m2_yoy", "kr_m2_yoy",
+                "stablecoin", "walcl", "spy_eem", "mvrv_z", "hy", "cnn", "risk"):
+        assert key in ov["indicators"] and len(ov["indicators"][key]["t"]) == len(ov["indicators"][key]["v"]) >= 18, key
+    assert all(v == "ok" for v in status.values()), status
+    assert "overlay:^GSPC" in status and "overlay:treasury_curve" in status
+    # WALCL 은 백만 달러 → 달러로 환산해 저장
+    assert ov["indicators"]["walcl"]["v"][0] == pytest.approx(7e12)
+    # 월간 YoY 지표가 계산됐다
+    assert ov["indicators"]["us_m2_yoy"]["v"][-1] == pytest.approx(((1.005 ** 12) - 1) * 100, abs=0.01)
+    assert isinstance(ov["recessions"], list) and ov["meta"]["spans"]["spx"]["end"] == days[-1]
+
+    # 일부 소스가 실패하면 직전 저장 시리즈를 유지하고 상태를 fallback 으로 남긴다
+    def boom(*a, **k):
+        raise RuntimeError("blocked")
+    monkeypatch.setattr(um, "fetch_yahoo_long", boom)
+    monkeypatch.setattr(um, "fetch_dbnomics", boom)
+    monkeypatch.setattr(um, "fetch_treasury_spreads", boom)
+    monkeypatch.setattr(um, "fetch_stablecoin_series", boom)
+    monkeypatch.setattr(um, "fetch_coinmetrics_mvrv", boom)
+    monkeypatch.setattr(um, "fetch_bls_unemployment", boom)
+    prev_spx = list(ov["indices"]["spx"]["t"])
+    ov2 = um.build_overlay(data, session=object(), status=status, now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    assert ov2["indices"]["spx"]["t"] == prev_spx
+    assert status["overlay:^GSPC"].startswith("fallback")
+
+
+def _liq_fixture(monkeypatch):
+    days = [(datetime(2026, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(420)]
+    monthly = _monthly_growth(30, base=100.0, growth=0.5, start=(2024, 1))
+
+    def fake_dbnomics(provider, dataset, series_code, session=None, timeout=25):
+        if series_code == "M1.M":
+            return copy.deepcopy(monthly)
+        if series_code == "M2.M":
+            return copy.deepcopy([{"d": p["d"], "v": p["v"] * 2} for p in monthly])
+        if series_code == "M.KR.FDSB_XDC":
+            return copy.deepcopy(monthly)
+        if series_code == "RESPPMA_N.WW":
+            # 20주 연속 감소 → QT
+            return [{"d": (datetime(2026, 1, 7) + timedelta(days=7 * i)).strftime("%Y-%m-%d"), "v": 7000000.0 - i * 2000} for i in range(20)]
+        if series_code == "RIFSPFF_N.D":
+            return [{"d": d, "v": 4.5 - i * 0.004} for i, d in enumerate(days)]  # 6개월 사이 -0.5%p → 인하 기조
+        raise RuntimeError("no " + series_code)
+
+    monkeypatch.setattr(um, "fetch_dbnomics", fake_dbnomics)
+    monkeypatch.setattr(um, "fetch_ecos_key_stats", lambda session=None: {
+        "fetched": [],
+        "m1": {"KEYSTAT_NAME": "M1(협의통화, 평잔)", "DATA_VALUE": "1345912", "CYCLE": "202610"},
+        "m2": {"KEYSTAT_NAME": "M2(광의통화, 평잔)", "DATA_VALUE": "4286535.7", "CYCLE": "202610"},
+    })
+    monkeypatch.setattr(um, "fetch_stablecoin_series", lambda session=None: [{"d": d, "v": 1e11 + i * 1e8} for i, d in enumerate(days)])
+    monkeypatch.setattr(um, "fetch_coinmetrics_mvrv", lambda session=None, start="2010-07-18": [{"d": d, "v": 7.5} for d in days])
+
+
+def test_build_liquidity_collects_m1_m2_fed_stablecoin_mvrv(monkeypatch):
+    _liq_fixture(monkeypatch)
+    data = {}
+    status = {}
+    liq = um.build_liquidity(data, session=object(), status=status, now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    ids = [it["id"] for it in liq["items"]]
+    assert ids == ["us_m1", "us_m2", "kr_m1", "kr_m2", "stablecoin"]
+    us_m2 = liq["items"][1]
+    assert us_m2["ok"] and us_m2["state"] == "expand" and us_m2["yoy"] > 0
+    assert us_m2["display"].startswith("$") and us_m2["display"].endswith(("B", "T"))
+    assert len(us_m2["series"]["t"]) == len(us_m2["series"]["v"]) == 18  # 12개월 이후 YoY 18개월
+    kr_m1, kr_m2 = liq["items"][2], liq["items"][3]
+    assert kr_m1["display"] == "1,345.9조원" and kr_m1["yoy"] is None and kr_m1["partial"] is True
+    assert kr_m2["display"] == "4,286.5조원" and kr_m2["yoy"] is not None
+    assert liq["items"][4]["id"] == "stablecoin" and liq["items"][4]["yoy"] is not None
+    fed = liq["fed"]
+    assert fed["walcl"]["ok"] and fed["walcl"]["change_13w"] < 0
+    assert fed["policy_rate"]["direction"] == "cut" and fed["policy_rate"]["direction_label"] == "인하 기조"
+    assert fed["stance"] == "qt" and "QT" in fed["stance_label"] and "연준 스탠스" in fed["summary"]
+    assert liq["mvrv"]["ok"] and liq["mvrv"]["zone"] == "danger" and "7" in liq["mvrv"]["zone_label"]
+    assert liq["mvrv"]["link"].startswith("https://")
+    assert all(v == "ok" for v in status.values()), status
+    assert data["liquidity"] is liq
+
+
+def test_build_liquidity_fallback_marks_stale_and_keeps_previous(monkeypatch):
+    _liq_fixture(monkeypatch)
+    data = {}
+    um.build_liquidity(data, session=object(), status={}, now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    prev = copy.deepcopy(data["liquidity"])
+
+    def boom(*a, **k):
+        raise RuntimeError("blocked")
+    monkeypatch.setattr(um, "fetch_dbnomics", boom)
+    monkeypatch.setattr(um, "fetch_ecos_key_stats", boom)
+    monkeypatch.setattr(um, "fetch_stablecoin_series", boom)
+    monkeypatch.setattr(um, "fetch_coinmetrics_mvrv", boom)
+    status = {}
+    liq = um.build_liquidity(data, session=object(), status=status, now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    # 직전 값 유지 + stale 표시, 새 수치는 지어내지 않는다
+    assert [it["id"] for it in liq["items"]] == [it["id"] for it in prev["items"]]
+    assert all(it.get("stale") for it in liq["items"])
+    assert liq["items"][1]["display"] == prev["items"][1]["display"]
+    assert liq["mvrv"].get("stale") is True and liq["mvrv"]["value"] == prev["mvrv"]["value"]
+    assert status["liquidity:us_M2"].startswith("fallback") and status["liquidity:ecos_keystat"].startswith("fallback")
+
+
+def test_fetch_ecos_key_stats_parses_m1_m2_from_sample_rows():
+    class Sess:
+        calls = []
+
+        def get(self, url, timeout=None):
+            Sess.calls.append(url)
+
+            class R:
+                status_code = 200
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self_inner):
+                    if "/1/10/" in url:
+                        return {"KeyStatisticList": {"row": [
+                            {"KEYSTAT_NAME": "M1(협의통화, 평잔)", "DATA_VALUE": "1345912", "CYCLE": "202610"},
+                            {"KEYSTAT_NAME": "M2(광의통화, 평잔)", "DATA_VALUE": "4286535.7", "CYCLE": "202610"},
+                        ]}}
+                    return {"KeyStatisticList": {"row": [{"KEYSTAT_NAME": "Lf(평잔)", "DATA_VALUE": "6419748", "CYCLE": "202610"}]}}
+            return R()
+
+    out = um.fetch_ecos_key_stats(session=Sess())
+    assert len(Sess.calls) == 2 and "KeyStatisticList/sample" in Sess.calls[0]
+    assert out["m1"]["DATA_VALUE"] == "1345912" and out["m2"]["DATA_VALUE"] == "4286535.7"
+
+
+def test_repository_data_has_eighteenth_upgrade_overlay_and_liquidity():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    ov, liq = data.get("overlay") or {}, data.get("liquidity") or {}
+    assert set(ov.get("indices") or {}) >= {"spx", "ndx", "dji"}
+    for k in ("spx", "ndx", "dji"):
+        s = ov["indices"][k]
+        assert len(s["t"]) == len(s["v"]) >= 1000 and s["t"] == sorted(s["t"])
+    for k in ("vix", "move", "spread", "spread_ff", "cli_yoy", "unemployment", "us_m2_yoy", "kr_m2_yoy",
+              "stablecoin", "walcl", "spy_eem", "mvrv_z", "hy", "cnn", "risk"):
+        assert k in ov["indicators"], k
+        assert len(ov["indicators"][k]["t"]) == len(ov["indicators"][k]["v"]) >= 50, k
+    # S&P 500 장기 시계열은 1990년대부터 (전체 최대 구간)
+    assert um.expand_compact(ov["indices"]["spx"])[0]["d"] <= "1992-01-01"
+    bands = ov["recessions"]
+    assert len(bands) >= 5
+    assert any(b["nber"] for b in bands) and any("2008" in b["label"] for b in bands)
+    assert all(b["start"] < b["end"] and b["label"] for b in bands)
+    # 유동성 카드
+    ids = [it["id"] for it in liq["items"]]
+    assert ids == ["us_m1", "us_m2", "kr_m1", "kr_m2", "stablecoin"]
+    us2 = liq["items"][1]
+    assert us2["ok"] and us2["yoy"] is not None and len(us2["series"]["t"]) >= 12
+    assert liq["fed"].get("walcl", {}).get("ok") and liq["fed"].get("policy_rate", {}).get("ok")
+    assert liq["fed"].get("stance") in ("qt", "qe", "neutral") and liq["fed"].get("summary")
+    assert liq["mvrv"].get("ok") and len(liq["mvrv"]["series"]["t"]) >= 50 and liq["mvrv"].get("link")
+    # 파일 크기 상한(3MB) 유지
+    assert DATA_PATH.stat().st_size <= int(3 * 1024 * 1024)
+
+
+def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    # 1) 선택지: 지수 3종 · 기간 5종 · 지표 15종(매수/매도/유동성/추세 태그)
+    for token in ('overlay: { index: "spx", indicator: "vix", period: "10y" }',
+                  'const OV_INDICES = [', '{ id: "spx", label: "S&P 500"', '{ id: "ndx", label: "나스닥 100"', '{ id: "dji", label: "다우존스"',
+                  'const OV_PERIODS = [', '{ key: "1y", label: "1년"', '{ key: "3y", label: "3년"', '{ key: "5y", label: "5년"',
+                  '{ key: "10y", label: "10년"', '{ key: "all", label: "전체(최대)"',
+                  "🟢 매수 타이밍 참고", "🔴 매도/과열 경계 참고", "💧 유동성", "🌐 추세·참고",
+                  'id: "vix", label: "공포지수 (VIX)"', 'id: "risk", label: "종합위험도 지수 (1년 전=100)"',
+                  'id: "hy", label: "하이일드 스프레드 (HY OAS)"', 'id: "spread", label: "장단기 금리차 (10Y−2Y)"',
+                  'id: "spread_ff", label: "장기채 vs 기준금리 (10Y−연방기금)"', 'id: "cli_yoy", label: "경기선행지표 YoY (OECD CLI)"',
+                  'id: "move", label: "MOVE 지수 (채권 변동성)"', 'id: "unemployment", label: "미국 실업률"',
+                  'id: "us_m2_yoy", label: "미국 M2 YoY"', 'id: "kr_m2_yoy", label: "한국 M2 YoY"',
+                  'id: "stablecoin", label: "달러 스테이블코인 시총"', 'id: "walcl", label: "연준 대차대조표 (WALCL)"',
+                  'id: "spy_eem", label: "미국 vs 신흥국 (SPY÷EEM)"', 'id: "mvrv_z", label: "비트코인 MVRV Z-스코어"'):
+        assert token in app, token
+    # 2) 기준선(점선)과 위험 구간 띠
+    for token in ('refLines: [{ value: 20, label: "20 주의" }, { value: 30, label: "30 공포"',
+                  'refLines: [{ value: 0, label: "0 역전", color: "#dc2626" }]',
+                  'refLines: [{ value: -5, label: "−5% 위험", color: "#dc2626" }',
+                  'refLines: [{ value: 7, label: "7 과열 위험"', 'shades: [{ when: "below", value: 0, color: "#dc2626" }]'):
+        assert token in app, token
+    # 3) FRED 스타일 회색 침체 음영 + 라벨 + 범례
+    for token in ('fill="rgba(148,163,184,0.22)"', 'class="ov-band"', 'class="ov-band-label"', 'class="ov-refline"', 'class="ov-shade"',
+                  "회색 영역: 경기침체·주요 급락기", "NBER 공식 침체 + S&amp;P 500 15% 이상 급락", "ov-sw-gray"):
+        assert token in app, token
+    # 4) 선택·기간 버튼과 이벤트 처리
+    for token in ('data-action="overlay-index"', 'data-action="overlay-ind"', 'data-action="overlay-period"',
+                  'action === "overlay-index"', 'action === "overlay-ind"', 'action === "overlay-period"',
+                  "function ovControlHtml(", "function ovChartSvg(", "function ovModel(", "function ovSeries(",
+                  "function ovShowAt(", "function bindOverlayChart(", 'action === "overlay-period"'):
+        assert token in app, token
+    # 5) 호버/터치 툴팁: 날짜 · 지수 · 지표 · 기준 대비 상태 · 침체 여부
+    for token in ('id="ov-tip"', 'id="ov-cross"', 'id="ov-dot-idx"', 'id="ov-dot-ind"', "ov-tip-row", "ov-tip-sub",
+                  "ov-tip-note", 'band.nber ? "침체" : "급락"', "지표 기준일 ", 'svg.addEventListener("pointermove"', 'addEventListener("pointerdown"'):
+        assert token in app, token
+    # 6) 유동성 카드 · 연표 행 · MVRV 가이드/링크
+    for token in ("function liquidityCardHtml(", "function liqItemHtml(", "function liqMvrvHtml(", "function liquidityRowsHtml(",
+                  "💧 한·미 유동성(통화량) 한눈에 보기", "🏦 연준 스탠스", "연준 스탠스", "한·미 유동성(통화량)", "liq-row",
+                  "LookIntoBitcoin MVRV Z-Score 차트(무료)", "유동성 확대", "유동성 수축", "전년비",
+                  "quadrantCardHtml() +\n    liquidityCardHtml() +\n    alertCardHtml(r) +", "liquidityRowsHtml() + '</tbody></table></div>'",
+                  "bindOverlayChart();"):
+        assert token in app, token
+    # 7) 반응형 CSS
+    for token in (".overlay-card .ov-ctl", ".overlay-card .ov-ind-groups", ".overlay-card .ov-btn.active", ".ov-chart-wrap",
+                  ".ov-tip", ".ov-tip-row", ".ov-read", ".liq-card .liq-grid", ".liq-card .liq-item", ".liq-card .liq-fed",
+                  ".liq-card .liq-mvrv", ".ind-table tr.liq-row", "@media (max-width: 640px)", "grid-template-columns: repeat(5, minmax(0, 1fr))",
+                  "grid-template-columns: repeat(2, minmax(0, 1fr))"):
+        assert token in css, token
+    # 8) 캐시 방지 쿼리 18차
+    assert 'href="assets/style.css?v=20261231-18"' in html
+    assert 'src="assets/app.js?v=20261231-18"' in html
+    # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
+    assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
+
+
+def test_readme_documents_eighteenth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("18차 업그레이드", "증시 지수 × 핵심 지표 겹쳐보기", "회색", "NBER", "M1", "M2",
+                  "스테이블코인", "MVRV", "DBnomics", "ECOS", "OECD CLI", "DefiLlama", "Coin Metrics",
+                  "20261231-18"):
         assert token in readme, token

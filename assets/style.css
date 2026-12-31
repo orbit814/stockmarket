@@ -1338,3 +1338,92 @@ table.rot-tl tbody tr:last-child th, table.rot-tl tbody tr:last-child td { borde
   .rt-cell .rt-rank { font-size: 11px; }
   .rt-cell.top .rt-rank::before { content: ""; }
 }
+
+/* ==========================================================================
+   18차: 📉 증시 지수 × 핵심 지표 겹쳐보기 (기존 종합위험도와 증시 관계 자리)
+   ========================================================================== */
+.overlay-card .ov-ctl { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.overlay-card .ov-ctl-row { display: flex; align-items: flex-start; gap: 8px 10px; flex-wrap: wrap; }
+.overlay-card .ov-ctl-label { flex: 0 0 104px; font-size: 12px; font-weight: 800; color: #334155; padding-top: 5px; white-space: nowrap; }
+.overlay-card .ov-seg { flex-wrap: wrap; }
+.overlay-card .ov-btn { border: 1px solid #e2e8f0; background: #fff; color: #475569; border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 800; cursor: pointer; line-height: 1.1; }
+.overlay-card .ov-btn:hover { border-color: #a5b4fc; color: #4338ca; }
+.overlay-card .ov-btn.active { background: #4f46e5; border-color: #4f46e5; color: #fff; box-shadow: 0 1px 3px rgba(79, 70, 229, .3); }
+.overlay-card .seg.ov-seg .ov-btn { border: 0; border-radius: 8px; background: transparent; box-shadow: none; }
+.overlay-card .seg.ov-seg .ov-btn.active { background: #fff; color: var(--brand); box-shadow: 0 1px 2px rgba(15, 23, 42, .1); }
+.overlay-card .ov-ind-groups { display: flex; flex-direction: column; gap: 5px; flex: 1 1 420px; min-width: 0; }
+.overlay-card .ov-ind-group { display: flex; align-items: flex-start; gap: 6px 8px; flex-wrap: wrap; }
+.overlay-card .ov-ind-tag { flex: 0 0 128px; font-size: 11.5px; font-weight: 800; color: #475569; padding-top: 5px; }
+.overlay-card .ov-ind-btns { display: flex; flex-wrap: wrap; gap: 5px; flex: 1 1 240px; min-width: 0; }
+.overlay-card .ov-ind-btn { font-size: 11.5px; padding: 4px 10px; }
+.overlay-card .ov-ind-btn.active { background: #eef2ff; box-shadow: none; }
+.overlay-card .ov-sw-gray { width: 14px; height: 10px; border-radius: 2px; display: inline-block; background: rgba(148, 163, 184, .45); }
+.ov-chart-wrap { position: relative; width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 4px 4px 0; background: #fff; }
+.ov-chart-wrap .ov-svg { width: 100%; height: auto; display: block; touch-action: pan-y; cursor: crosshair; }
+.ov-tip { position: absolute; z-index: 6; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; box-shadow: 0 8px 22px rgba(15, 23, 42, .18); padding: 7px 10px 8px; font-size: 12px; line-height: 1.45; pointer-events: none; max-width: 250px; }
+.ov-tip-date { font-weight: 800; color: var(--ink); margin-bottom: 3px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ov-tip-row { display: flex; align-items: center; gap: 5px; font-weight: 700; color: #334155; }
+.ov-tip-row i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: 0 0 9px; }
+.ov-tip-row b { margin-left: auto; font-weight: 800; color: var(--ink); }
+.ov-tip-sub { font-size: 11.5px; font-weight: 700; color: #475569; margin: 1px 0 0 14px; }
+.ov-tip-note { font-size: 10.5px; color: var(--muted); margin-top: 3px; }
+.ov-read { margin: 10px 0 0; font-size: 13px; font-weight: 700; color: #1e293b; line-height: 1.55; }
+.ov-read .note { font-weight: 500; }
+
+/* 18차: 💧 한·미 유동성(통화량) 한눈에 보기 */
+.liq-card .liq-fed { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; margin-bottom: 10px; background: #f8fafc; }
+.liq-card .liq-fed-qe { background: #f0fdf4; border-color: #bbf7d0; }
+.liq-card .liq-fed-qt { background: #fff7ed; border-color: #fed7aa; }
+.liq-card .liq-fed-main { flex: 1 1 320px; min-width: 0; font-size: 12.5px; line-height: 1.55; }
+.liq-card .liq-fed-text { font-weight: 700; color: #1e293b; }
+.liq-card .liq-fed-subs { margin-top: 1px; }
+.liq-card .liq-fed-spark { flex: 0 0 120px; }
+.liq-card .liq-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.liq-card .liq-item { border: 1px solid var(--line); border-radius: 12px; padding: 9px 10px 8px; background: #fff; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.liq-card .liq-item.liq-expand { border-top: 3px solid #16a34a; }
+.liq-card .liq-item.liq-contract { border-top: 3px solid #dc2626; }
+.liq-card .liq-item.liq-flat, .liq-card .liq-item.liq-unknown { border-top: 3px solid #94a3b8; }
+.liq-card .liq-h { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.liq-card .liq-flag { font-size: 13px; }
+.liq-card .liq-region { font-size: 11.5px; font-weight: 800; color: #475569; }
+.liq-card .liq-name { font-size: 13px; font-weight: 800; color: var(--ink); }
+.liq-card .liq-h .badge { margin-left: auto; font-size: 10.5px; padding: 1px 6px; }
+.liq-card .liq-subname { font-size: 10.5px; line-height: 1.35; }
+.liq-card .liq-v { font-size: 19px; font-weight: 800; color: var(--ink); letter-spacing: -.02em; line-height: 1.25; }
+.liq-card .liq-meta { display: flex; align-items: baseline; gap: 4px; font-size: 13px; }
+.liq-card .liq-yoy { font-weight: 800; }
+.liq-card .liq-yoy.up { color: var(--up); }
+.liq-card .liq-yoy.down { color: var(--down); }
+.liq-card .liq-yoy.flat { color: var(--muted); }
+.liq-card .liq-spark { margin-top: 2px; }
+.liq-card .liq-spark svg { width: 100%; height: 34px; display: block; }
+.liq-card .liq-nospark { font-size: 10.5px; line-height: 1.4; padding: 4px 0; }
+.liq-card .liq-asof { margin-top: auto; }
+.liq-card .liq-src { font-size: 10px; color: var(--muted-2); }
+.liq-card .liq-mvrv { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-top: 10px; border: 1px solid #fed7aa; background: #fff7ed; border-radius: 12px; padding: 9px 12px; }
+.liq-card .liq-mvrv-main { flex: 1 1 320px; min-width: 0; font-size: 12.5px; line-height: 1.55; }
+.liq-card .liq-mvrv-main .note { display: block; }
+.liq-card .liq-mvrv-spark { flex: 0 0 140px; }
+.liq-card .liq-mvrv-spark svg { width: 100%; height: 34px; display: block; }
+.liq-card .liq-notes { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.ind-table tr.liq-row td { background: #f8fafc; }
+.ind-table tr.liq-row .ind-name-cell { border-left: 3px solid #0ea5e9; }
+
+@media (max-width: 1100px) { .liq-card .liq-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .liq-card .liq-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .overlay-card .ov-ctl-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .overlay-card .ov-ctl-label { flex: none; padding-top: 0; }
+  .overlay-card .ov-ind-group { flex-direction: column; gap: 3px; }
+  .overlay-card .ov-ind-tag { flex: none; padding-top: 0; }
+  .overlay-card .ov-ind-btns { flex: none; }
+  .overlay-card .ov-btn { font-size: 11.5px; padding: 5px 9px; }
+  .ov-chart-wrap { padding: 2px 0 0; }
+  .ov-tip { font-size: 11.5px; max-width: 210px; }
+  .liq-card .liq-v { font-size: 17px; }
+  .liq-card .liq-fed-spark, .liq-card .liq-mvrv-spark { flex: 0 0 100px; }
+}
+@media (max-width: 640px) {
+  .overlay-card .ov-ind-groups { flex: none; }
+  .overlay-card .ov-seg { flex: none; }
+}

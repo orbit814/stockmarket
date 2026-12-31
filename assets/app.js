@@ -87,6 +87,7 @@ const state = {
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
   quadPeriod: "1y", // 15차: 4사분면 궤적 표시 기간 (3m / 6m / 1y)
+  overlay: { index: "spx", indicator: "vix", period: "10y" }, // 18차: 증시 지수 × 핵심 지표 겹쳐보기 선택
   rotMarket: "US", // 16차: 섹터 로테이션(RRG) 시장 (US / KR)
   rotTail: "none", // 17차: RRG 꼬리 기간 — 기본은 없음(점·라벨만 깔끔하게) · 4w / 8w / 12w
   rotSnap: "now", // 17차: RRG 시점 스냅샷 — now(지금·기본) / 4w / 8w / 12w 전
@@ -1021,48 +1022,467 @@ function signalsCardHtml(r) {
     '</section>';
 }
 
+/* ==========================================================================
+   18차: 📉 증시 지수 × 핵심 지표 겹쳐보기
+   - 왼쪽 축: 시장 지수(S&P 500 · 나스닥 100 · 다우존스), 오른쪽 축: 선택한 핵심 지표
+   - 회색 세로 띠: NBER 공식 미국 경기침체 + S&P 500 고점 대비 15% 이상 급락기(차트 범위에 걸치는 구간만)
+   - 지표별 기준선(점선) · 위험/기회 구간 띠 · 마우스/터치 툴팁(날짜 · 지수 · 지표 · 기준 대비 상태 · 침체 여부)
+   ※ 기존 '종합위험도와 증시 관계' 차트 자리를 업그레이드했습니다.
+   ========================================================================== */
+const OV_INDICES = [
+  { id: "spx", label: "S&P 500", color: "#2563eb" },
+  { id: "ndx", label: "나스닥 100", color: "#7c3aed" },
+  { id: "dji", label: "다우존스", color: "#0f766e" },
+];
+const OV_PERIODS = [
+  { key: "1y", label: "1년", days: 365 },
+  { key: "3y", label: "3년", days: 1095 },
+  { key: "5y", label: "5년", days: 1826 },
+  { key: "10y", label: "10년", days: 3652 },
+  { key: "all", label: "전체(최대)", days: 0 },
+];
+const OV_TAGS = [
+  { key: "buy", label: "🟢 매수 타이밍 참고" },
+  { key: "sell", label: "🔴 매도/과열 경계 참고" },
+  { key: "liq", label: "💧 유동성" },
+  { key: "trend", label: "🌐 추세·참고" },
+];
+function ovUsd(v) {
+  if (!isNum(v)) return "—";
+  if (Math.abs(v) >= 1e12) return "$" + (v / 1e12).toFixed(2) + "T";
+  if (Math.abs(v) >= 1e9) return "$" + (v / 1e9).toFixed(1) + "B";
+  if (Math.abs(v) >= 1e6) return "$" + (v / 1e6).toFixed(1) + "M";
+  return "$" + v.toFixed(0);
+}
+const OV_INDICATORS = [
+  { id: "vix", label: "공포지수 (VIX)", tag: "buy", color: "#0ea5e9", tick: v => v.toFixed(0), fmt: v => v.toFixed(2),
+    refLines: [{ value: 20, label: "20 주의" }, { value: 30, label: "30 공포", color: "#dc2626" }],
+    shades: [{ when: "above", value: 30, color: "#dc2626" }],
+    zones: [{ lt: 15, label: "평온 (15 미만)" }, { lt: 20, label: "보통 (15~20)" }, { lt: 30, label: "주의 (20~30)" }, { label: "공포 (30 이상)" }],
+    note: "VIX 가 30 위로 치솟는 구간이 역사적으로 공포 매수 기회였습니다." },
+  { id: "risk", label: "종합위험도 지수 (1년 전=100)", tag: "buy", color: "#b91c1c", tick: v => v.toFixed(0), fmt: v => v.toFixed(1),
+    refLines: [{ value: 150, label: "150 경계" }, { value: 200, label: "200 위험", color: "#dc2626" }],
+    shades: [{ when: "above", value: 200, color: "#dc2626" }],
+    zones: [{ lt: 110, label: "안정 (110 미만)" }, { lt: 150, label: "보통 (110~150)" }, { lt: 200, label: "경계 (150~200)" }, { label: "위험 (200 이상)" }],
+    note: "대시보드의 종합위험도(0~100점)를 1년 전=100으로 지수화한 보유 시계열입니다(최근 1년 일간). 지금 점수는 홈 상단의 종합위험도 카드에서 봅니다." },
+  { id: "cnn", label: "CNN 공포·탐욕지수", tag: "buy", color: "#8b5cf6", tick: v => v.toFixed(0), fmt: v => v.toFixed(1),
+    refLines: [{ value: 25, label: "25 공포" }, { value: 75, label: "75 탐욕", color: "#dc2626" }],
+    shades: [{ when: "below", value: 25, color: "#16a34a" }],
+    zones: [{ lt: 25, label: "극단 공포" }, { lt: 45, label: "공포" }, { lt: 56, label: "중립" }, { lt: 76, label: "탐욕" }, { label: "극단 탐욕" }],
+    note: "25 아래 극단 공포는 역발상 매수 관점, 75 위는 과열 주의 구간입니다. 최근 1년만 보유합니다." },
+  { id: "hy", label: "하이일드 스프레드 (HY OAS)", tag: "buy", color: "#0d9488", tick: v => v.toFixed(1) + "%", fmt: v => v.toFixed(2) + "%",
+    refLines: [{ value: 4, label: "4% 주의" }, { value: 5, label: "5% 경계", color: "#dc2626" }],
+    shades: [{ when: "above", value: 5, color: "#dc2626" }],
+    zones: [{ lt: 4, label: "안정 (4% 미만)" }, { lt: 5, label: "주의 (4~5%)" }, { label: "경계 (5% 이상)" }],
+    note: "신용 스프레드가 벌어질 때가 위험 — 좁을 때가 매수에 유리한 환경입니다." },
+  { id: "spread", label: "장단기 금리차 (10Y−2Y)", tag: "sell", color: "#7c3aed", tick: v => v.toFixed(1), fmt: v => (v > 0 ? "+" : "") + v.toFixed(2) + "%p",
+    refLines: [{ value: 0, label: "0 역전", color: "#dc2626" }],
+    shades: [{ when: "below", value: 0, color: "#dc2626" }],
+    zones: [{ lt: 0, label: "역전 (0 미만) — 경기 둔화 경고" }, { label: "정상 곡선 (0 이상)" }],
+    note: "10년물이 2년물보다 낮아지는 역전(빨간 띠)은 역사적으로 침체 전조였습니다." },
+  { id: "spread_ff", label: "장기채 vs 기준금리 (10Y−연방기금)", tag: "sell", color: "#c026d3", tick: v => v.toFixed(1), fmt: v => (v > 0 ? "+" : "") + v.toFixed(2) + "%p",
+    refLines: [{ value: 0, label: "0 역전", color: "#dc2626" }],
+    shades: [{ when: "below", value: 0, color: "#dc2626" }],
+    zones: [{ lt: 0, label: "역전 (10년물 < 기준금리) — 매도 경계" }, { label: "정상 (10년물 > 기준금리)" }],
+    note: "장기채 금리가 기준금리(연방기금 실효금리)보다 낮아지는 역전은 긴축의 끝자락을 알립니다." },
+  { id: "cli_yoy", label: "경기선행지표 YoY (OECD CLI)", tag: "sell", color: "#ea580c", tick: v => v.toFixed(0) + "%", fmt: v => (v > 0 ? "+" : "") + v.toFixed(1) + "%",
+    refLines: [{ value: -5, label: "−5% 위험", color: "#dc2626" }, { value: 0, label: "0%" }],
+    shades: [{ when: "below", value: -5, color: "#dc2626" }],
+    zones: [{ lt: -5, label: "−5% 아래 — 경기 둔화 위험" }, { lt: 0, label: "둔화 (0% 아래)" }, { label: "개선 (0% 이상)" }],
+    note: "Conference Board 경기선행지수(LEI)는 유료라, 무료 공개되는 OECD 경기선행지표(CLI) 전년비로 대신합니다. −5%는 LEI 기준선을 참고한 값입니다." },
+  { id: "move", label: "MOVE 지수 (채권 변동성)", tag: "sell", color: "#0891b2", tick: v => v.toFixed(0), fmt: v => v.toFixed(1),
+    refLines: [{ value: 80, label: "80 주의" }, { value: 110, label: "110 경계", color: "#dc2626" }],
+    shades: [{ when: "above", value: 110, color: "#dc2626" }],
+    zones: [{ lt: 80, label: "안정 (80 미만)" }, { lt: 110, label: "주의 (80~110)" }, { label: "경계 (110 이상)" }],
+    note: "채권시장 변동성이 커지면 주식에도 부담이 옵니다." },
+  { id: "unemployment", label: "미국 실업률", tag: "sell", color: "#b45309", tick: v => v.toFixed(1) + "%", fmt: v => v.toFixed(1) + "%",
+    refLines: [{ value: 5, label: "5% 경기둔화 참고", color: "#dc2626" }], shades: [],
+    zones: [{ lt: 4, label: "낮음 (4% 미만)" }, { lt: 5, label: "보통 (4~5%)" }, { label: "높음 (5% 이상) — 경기 둔화 신호" }],
+    note: "실업률이 오르기 시작하면 경기 둔화·매도 경계 신호로 봅니다." },
+  { id: "us_m2_yoy", label: "미국 M2 YoY", tag: "liq", color: "#16a34a", tick: v => v.toFixed(0) + "%", fmt: v => (v > 0 ? "+" : "") + v.toFixed(1) + "%",
+    refLines: [{ value: 0, label: "0% 수축 경계", color: "#dc2626" }],
+    shades: [{ when: "below", value: 0, color: "#dc2626" }],
+    zones: [{ lt: 0, label: "수축 (0% 미만)" }, { lt: 2, label: "완만한 증가" }, { label: "확대 (2% 이상)" }],
+    note: "통화량이 줄면 유동성 수축 — 위험자산에 불리한 환경입니다." },
+  { id: "kr_m2_yoy", label: "한국 M2 YoY", tag: "liq", color: "#059669", tick: v => v.toFixed(0) + "%", fmt: v => (v > 0 ? "+" : "") + v.toFixed(1) + "%",
+    refLines: [{ value: 0, label: "0% 수축 경계", color: "#dc2626" }],
+    shades: [{ when: "below", value: 0, color: "#dc2626" }],
+    zones: [{ lt: 0, label: "수축 (0% 미만)" }, { lt: 2, label: "완만한 증가" }, { label: "확대 (2% 이상)" }],
+    note: "한국은행 광의통화(M2) 전년비 — IMF IFS 공개 이력 기준(약 1년 시차)." },
+  { id: "stablecoin", label: "달러 스테이블코인 시총", tag: "liq", color: "#0d9488", tick: v => ovUsd(v), fmt: v => ovUsd(v),
+    refLines: [], shades: [], zones: [],
+    note: "USDT·USDC 등 달러 페그 스테이블코인 총 시가총액 — 민간 달러 유동성의 확장을 보여줍니다." },
+  { id: "walcl", label: "연준 대차대조표 (WALCL)", tag: "liq", color: "#4f46e5", tick: v => ovUsd(v), fmt: v => ovUsd(v),
+    refLines: [], shades: [], zones: [],
+    note: "연준 총자산(H.4.1) — 늘면 QE(완화), 줄면 QT(긴축)입니다." },
+  { id: "spy_eem", label: "미국 vs 신흥국 (SPY÷EEM)", tag: "trend", color: "#d97706", tick: v => v.toFixed(1), fmt: v => v.toFixed(3),
+    refLines: [], shades: [], zones: [],
+    note: "선이 오르면 미국(S&P 500)이 신흥국(EEM)보다 강한 장세, 내리면 신흥국이 더 강한 장세입니다." },
+  { id: "mvrv_z", label: "비트코인 MVRV Z-스코어", tag: "trend", color: "#f97316", tick: v => v.toFixed(0), fmt: v => v.toFixed(2),
+    refLines: [{ value: 7, label: "7 과열 위험", color: "#dc2626" }, { value: 0, label: "0 과매도", color: "#16a34a" }],
+    shades: [{ when: "above", value: 7, color: "#dc2626" }, { when: "below", value: 0, color: "#16a34a" }],
+    zones: [{ lt: 0, label: "과매도 구간 (0 미만)" }, { lt: 7, label: "중립 구간 (0~7)" }, { label: "과열 위험 구간 (7 이상)" }],
+    note: "시가총액이 실현시가총액보다 얼마나 높은지를 표준편차로 나눈 값 — 7 이상 과열 위험, 0 미만 과매도." },
+];
+
+function ovIdxCfg(id) { return OV_INDICES.filter(x => x.id === id)[0] || OV_INDICES[0]; }
+function ovIndCfg(id) { return OV_INDICATORS.filter(x => x.id === id)[0] || OV_INDICATORS[0]; }
+function ovPeriodCfg(key) { return OV_PERIODS.filter(x => x.key === key)[0] || OV_PERIODS[3]; }
+function ovExpand(compact) {
+  const out = [];
+  if (!compact || !compact.t || !compact.v) return out;
+  const n = Math.min(compact.t.length, compact.v.length);
+  for (let i = 0; i < n; i++) out.push({ t: Number(compact.t[i]), v: Number(compact.v[i]) });
+  return out;
+}
+function ovSeries(id) {
+  const ov = (DATA && DATA.overlay) || {};
+  if (OV_INDICES.some(x => x.id === id)) return ovExpand((ov.indices || {})[id]);
+  return ovExpand((ov.indicators || {})[id]);
+}
+function ovDay(t) { return new Date(t * 86400000).toISOString().slice(0, 10); }
+function ovZone(cfg, v) {
+  if (!cfg || !cfg.zones || !cfg.zones.length || !isNum(v)) return "";
+  for (let i = 0; i < cfg.zones.length; i++) { const z = cfg.zones[i]; if (z.lt == null || v < z.lt) return z.label; }
+  return "";
+}
+function ovSliceTail(rows, cutT) {
+  if (!rows.length || cutT == null) return rows.slice();
+  let i = 0; while (i < rows.length && rows[i].t < cutT) i++;
+  return rows.slice(Math.max(0, i - 1));
+}
+function ovModel() {
+  const st = state.overlay || {};
+  const idxCfg = ovIdxCfg(st.index), indCfg = ovIndCfg(st.indicator), per = ovPeriodCfg(st.period);
+  const idxAll = ovSeries(idxCfg.id), indAll = ovSeries(indCfg.id);
+  if (idxAll.length < 2) return null;
+  const endT = Math.max(idxAll[idxAll.length - 1].t, indAll.length ? indAll[indAll.length - 1].t : -Infinity);
+  const cutT = per.days ? endT - per.days : null;
+  const idxRows = ovSliceTail(idxAll, cutT);
+  const indRows = ovSliceTail(indAll, cutT);
+  const startT = cutT != null ? cutT : Math.min(idxRows[0].t, indRows.length ? indRows[0].t : idxRows[0].t);
+  const bands = (((DATA.overlay || {}).recessions) || []).map(b => ({
+    s: Math.round(Date.parse(b.start + "T00:00:00Z") / 86400000),
+    e: Math.round(Date.parse(b.end + "T00:00:00Z") / 86400000),
+    label: b.label || "", nber: !!b.nber, dd: b.dd,
+  })).filter(b => isFinite(b.s) && isFinite(b.e));
+  return { idxCfg: idxCfg, indCfg: indCfg, per: per, idxRows: idxRows, indRows: indRows,
+           startT: startT, endT: endT, bands: bands,
+           lastIdx: idxRows[idxRows.length - 1], lastInd: indRows.length ? indRows[indRows.length - 1] : null };
+}
+
+let ovGeom = null;
+function ovChartSvg(m) {
+  const narrow = typeof window !== "undefined" && window.innerWidth <= 640;
+  const W = narrow ? 430 : 860, H = narrow ? 300 : 340;
+  const padL = narrow ? 42 : 58, padR = narrow ? 46 : 66, padT = narrow ? 36 : 40, padB = narrow ? 26 : 30;
+  const fs = narrow ? 11 : 10.5, fsBand = narrow ? 11 : 10;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  let mn = Infinity, mx = -Infinity;
+  m.idxRows.forEach(p => { if (p.v < mn) mn = p.v; if (p.v > mx) mx = p.v; });
+  if (!isFinite(mn) || !isFinite(mx)) return '<div class="chart-empty">차트를 그릴 데이터가 부족합니다.</div>';
+  if (mn === mx) { mn -= 1; mx += 1; }
+  let dr0 = mx - mn; mn -= dr0 * 0.06; mx += dr0 * 0.08;
+  if (mn < 0 && m.idxRows.every(p => p.v >= 0)) mn = 0;
+  let jn = Infinity, jx = -Infinity;
+  m.indRows.forEach(p => { if (p.v < jn) jn = p.v; if (p.v > jx) jx = p.v; });
+  const hasInd = m.indRows.length >= 2 && isFinite(jn);
+  (m.indCfg.refLines || []).forEach(r => { if (isNum(r.value)) { if (r.value < jn) jn = r.value; if (r.value > jx) jx = r.value; } });
+  if (!isFinite(jn) || !isFinite(jx)) { jn = 0; jx = 1; }
+  if (jn === jx) { jn -= 1; jx += 1; }
+  let jd0 = jx - jn; jn -= jd0 * 0.09; jx += jd0 * 0.09;
+  const g = { W: W, H: H, padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH,
+              startT: m.startT, endT: m.endT, minIdx: mn, maxIdx: mx, minInd: jn, maxInd: jx,
+              idxCfg: m.idxCfg, indCfg: m.indCfg, idxRows: m.idxRows, indRows: m.indRows,
+              bands: m.bands, hasInd: hasInd };
+  ovGeom = g;
+  const X = t => padL + (Math.max(m.startT, Math.min(m.endT, t)) - m.startT) / Math.max(1, m.endT - m.startT) * plotW;
+  const YI = v => padT + (1 - (v - mn) / (mx - mn)) * plotH;
+  const YJ = v => padT + (1 - (v - jn) / (jx - jn)) * plotH;
+  let s = '<svg class="ov-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(m.idxCfg.label + " × " + m.indCfg.label + " 겹쳐보기 차트") + '">';
+  s += '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="#ffffff"/>';
+  // 회색 침체·급락 음영 — 차트 X축 범위에 실제로 걸치는 구간만
+  const vis = [];
+  m.bands.forEach(b => {
+    if (b.e < m.startT || b.s > m.endT) return;
+    const bs = Math.max(b.s, m.startT), be = Math.min(b.e, m.endT);
+    const x0 = X(bs), x1 = Math.max(x0 + 1.5, X(be));
+    s += '<rect class="ov-band" x="' + x0.toFixed(1) + '" y="' + padT + '" width="' + (x1 - x0).toFixed(1) + '" height="' + plotH + '" fill="rgba(148,163,184,0.22)" rx="2"><title>' + esc(b.label) + (b.dd != null ? " (" + b.dd + "%)" : "") + '</title></rect>';
+    vis.push({ x0: x0, x1: x1, label: b.label });
+  });
+  // 지표 위험/기회 구간 — 연속 구간을 옅은 세로 띠로
+  (m.indCfg.shades || []).forEach(sh => {
+    if (!hasInd) return;
+    let runStart = null, prevT = null;
+    const closeRun = endT => {
+      if (runStart == null) return;
+      const x0 = X(runStart), x1 = Math.max(x0 + 1, X(endT));
+      s += '<rect class="ov-shade" x="' + x0.toFixed(1) + '" y="' + padT + '" width="' + (x1 - x0).toFixed(1) + '" height="' + plotH + '" fill="' + sh.color + '" opacity="0.10"/>';
+      runStart = null;
+    };
+    m.indRows.forEach(p => {
+      const hit = sh.when === "above" ? p.v > sh.value : p.v < sh.value;
+      if (hit && runStart == null) runStart = p.t;
+      if (!hit && runStart != null) closeRun(prevT != null ? prevT : p.t);
+      prevT = p.t;
+    });
+    if (runStart != null) closeRun(prevT);
+  });
+  // 가로 그리드 + 왼쪽(지수)·오른쪽(지표) 눈금
+  const fmtYTick = v => (Math.abs(v) >= 1000 ? fmtNum(v, 0) : (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)));
+  for (let k = 0; k <= 4; k++) {
+    const v = mn + (mx - mn) * (k / 4);
+    const y = YI(v);
+    s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="#e2e8f0" stroke-width="1"/>';
+    s += '<text x="' + (padL - 7) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" font-size="' + fs + '" font-weight="700" fill="' + m.idxCfg.color + '">' + esc(fmtYTick(v)) + '</text>';
+  }
+  if (hasInd) {
+    for (let k = 0; k <= 4; k++) {
+      const v = jn + (jx - jn) * (k / 4);
+      const y = YJ(v);
+      const txt = m.indCfg.tick ? m.indCfg.tick(v) : v.toFixed(1);
+      s += '<text x="' + (W - padR + 7) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="start" font-size="' + fs + '" font-weight="700" fill="' + m.indCfg.color + '">' + esc(txt) + '</text>';
+    }
+  }
+  // X축 눈금
+  const spanD = m.endT - m.startT;
+  const fmtX = t => { const d = ovDay(Math.round(t)); return spanD > 730 ? d.slice(0, 4) : d.slice(0, 7).replace("-", "."); };
+  const xticks = narrow ? 3 : 5;
+  for (let k = 0; k <= xticks; k++) {
+    const t = m.startT + spanD * (k / xticks);
+    const x = X(t);
+    const anchor = k === 0 ? "start" : (k === xticks ? "end" : "middle");
+    s += '<text x="' + x.toFixed(1) + '" y="' + (H - 9) + '" text-anchor="' + anchor + '" font-size="' + fs + '" fill="#94a3b8">' + esc(fmtX(t)) + '</text>';
+  }
+  // 기준선(점선) — 라벨은 선·점 위에 다시 그려 가리지 않게 한다
+  let refLabels = "";
+  (m.indCfg.refLines || []).forEach(r => {
+    if (!isNum(r.value)) return;
+    const y = YJ(r.value);
+    if (y < padT - 1 || y > H - padB + 1) return;
+    s += '<line class="ov-refline" x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="' + (r.color || "#64748b") + '" stroke-width="1.2" stroke-dasharray="5 4" opacity=".8"/>';
+    if (r.label) refLabels += '<text class="ov-refline-label" x="' + (W - padR - 4) + '" y="' + (y - 4).toFixed(1) + '" text-anchor="end" font-size="' + fs + '" font-weight="800" fill="' + (r.color || "#64748b") + '" paint-order="stroke" stroke="#ffffff" stroke-width="2.5">' + esc(r.label) + '</text>';
+  });
+  // 선 — 지표(오른쪽 축) 먼저, 지수(왼쪽 축) 나중
+  const pathOf = (rows, Y) => rows.map((p, i) => (i ? "L" : "M") + X(p.t).toFixed(1) + " " + Y(p.v).toFixed(1)).join(" ");
+  if (hasInd) {
+    s += '<path d="' + pathOf(m.indRows, YJ) + '" fill="none" stroke="' + m.indCfg.color + '" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"' + (m.indCfg.id === "risk" ? ' stroke-dasharray="5 3"' : '') + '/>';
+  }
+  s += '<path d="' + pathOf(m.idxRows, YI) + '" fill="none" stroke="' + m.idxCfg.color + '" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>';
+  if (hasInd && m.lastInd) s += '<circle cx="' + X(m.lastInd.t).toFixed(1) + '" cy="' + YJ(m.lastInd.v).toFixed(1) + '" r="3.4" fill="#fff" stroke="' + m.indCfg.color + '" stroke-width="2"/>';
+  if (m.lastIdx) s += '<circle cx="' + X(m.lastIdx.t).toFixed(1) + '" cy="' + YI(m.lastIdx.v).toFixed(1) + '" r="3.8" fill="#fff" stroke="' + m.idxCfg.color + '" stroke-width="2.2"/>';
+  s += refLabels;
+  // 회색 띠 라벨 — 위쪽 두 줄에 배치, 겹치면 건너뜀
+  const rowsY = [14, 27];
+  const placed = [[], []];
+  vis.forEach(v => {
+    const wTxt = (v.label.length * (narrow ? 10.5 : 9.6)) + 8;
+    const cx = Math.max(padL + wTxt / 2, Math.min(W - padR - wTxt / 2, (v.x0 + v.x1) / 2));
+    for (let r = 0; r < 2; r++) {
+      const clash = placed[r].some(iv => cx - wTxt / 2 < iv[1] && cx + wTxt / 2 > iv[0]);
+      if (!clash) {
+        placed[r].push([cx - wTxt / 2, cx + wTxt / 2]);
+        s += '<text class="ov-band-label" x="' + cx.toFixed(1) + '" y="' + rowsY[r] + '" text-anchor="middle" font-size="' + fsBand + '" font-weight="700" fill="#64748b">' + esc(v.label) + '</text>';
+        break;
+      }
+    }
+  });
+  // 크로스헤어·점 (툴팁용, 처음엔 숨김)
+  s += '<line id="ov-cross" x1="0" x2="0" y1="' + padT + '" y2="' + (H - padB) + '" stroke="#64748b" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>';
+  s += '<circle id="ov-dot-idx" cx="0" cy="0" r="4.6" fill="#fff" stroke="' + m.idxCfg.color + '" stroke-width="2.2" opacity="0"/>';
+  if (hasInd) s += '<circle id="ov-dot-ind" cx="0" cy="0" r="4.6" fill="#fff" stroke="' + m.indCfg.color + '" stroke-width="2.2" opacity="0"/>';
+  s += '<rect class="ov-hit" x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="transparent"/>';
+  s += '</svg>';
+  return s;
+}
+
+let ovTouchPinned = false, ovDocBound = false;
+function ovHideTip() {
+  const wrap = $("#ov-chart-wrap");
+  if (!wrap) return;
+  const tip = wrap.querySelector(".ov-tip");
+  if (tip) tip.hidden = true;
+  const c = wrap.querySelector("#ov-cross"); if (c) c.setAttribute("opacity", "0");
+  const di = wrap.querySelector("#ov-dot-idx"); if (di) di.setAttribute("opacity", "0");
+  const dj = wrap.querySelector("#ov-dot-ind"); if (dj) dj.setAttribute("opacity", "0");
+}
+function ovShowAt(ev) {
+  const wrap = $("#ov-chart-wrap"), g = ovGeom;
+  if (!wrap || !g) return;
+  const svg = wrap.querySelector(".ov-svg");
+  const tip = wrap.querySelector(".ov-tip");
+  if (!svg || !tip || !g.idxRows.length) return;
+  const rect = svg.getBoundingClientRect();
+  const scale = rect.width / g.W;
+  const vx = (ev.clientX - rect.left) / scale;
+  let t = g.startT + ((vx - g.padL) / Math.max(1, g.plotW)) * (g.endT - g.startT);
+  t = Math.max(g.startT, Math.min(g.endT, t));
+  // 지수: 가장 가까운 날짜
+  let lo = 0, hi = g.idxRows.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (g.idxRows[mid].t < t) lo = mid + 1; else hi = mid; }
+  let i = lo;
+  if (i > 0 && Math.abs(g.idxRows[i - 1].t - t) <= Math.abs(g.idxRows[i].t - t)) i -= 1;
+  const ip = g.idxRows[i];
+  // 지표: 그 날짜 이전의 가장 최근 값(월간·주간 지표도 자연스럽게)
+  let ind = null;
+  if (g.hasInd) {
+    let a = 0, b = g.indRows.length - 1, ans = -1;
+    while (a <= b) { const mid2 = (a + b) >> 1; if (g.indRows[mid2].t <= ip.t) { ans = mid2; a = mid2 + 1; } else b = mid2 - 1; }
+    if (ans < 0) ans = 0;
+    ind = g.indRows[ans];
+  }
+  const X = tt => g.padL + (Math.max(g.startT, Math.min(g.endT, tt)) - g.startT) / Math.max(1, g.endT - g.startT) * g.plotW;
+  const YI = v => g.padT + (1 - (v - g.minIdx) / (g.maxIdx - g.minIdx)) * g.plotH;
+  const YJ = v => g.padT + (1 - (v - g.minInd) / (g.maxInd - g.minInd)) * g.plotH;
+  const x = X(ip.t);
+  const cross = wrap.querySelector("#ov-cross"); if (cross) { cross.setAttribute("x1", x.toFixed(1)); cross.setAttribute("x2", x.toFixed(1)); cross.setAttribute("opacity", "1"); }
+  const dIdx = wrap.querySelector("#ov-dot-idx"); if (dIdx) { dIdx.setAttribute("cx", x.toFixed(1)); dIdx.setAttribute("cy", YI(ip.v).toFixed(1)); dIdx.setAttribute("opacity", "1"); }
+  const dInd = wrap.querySelector("#ov-dot-ind");
+  if (dInd && ind) { dInd.setAttribute("cx", X(ind.t).toFixed(1)); dInd.setAttribute("cy", YJ(ind.v).toFixed(1)); dInd.setAttribute("opacity", "1"); }
+  const day = ovDay(ip.t);
+  const band = g.bands.filter(b => ip.t >= b.s && ip.t <= b.e)[0];
+  let html = '<div class="ov-tip-date num"><b>' + esc(day) + '</b>' + (band ? ' <span class="badge badge-slate">' + (band.nber ? "침체" : "급락") + ' · ' + esc(band.label) + '</span>' : '') + '</div>';
+  html += '<div class="ov-tip-row"><i style="background:' + g.idxCfg.color + '"></i><span>' + esc(g.idxCfg.label) + '</span><b class="num">' + esc(fmtNum(ip.v, 2)) + '</b></div>';
+  if (ind) {
+    const zone = ovZone(g.indCfg, ind.v);
+    html += '<div class="ov-tip-row"><i style="background:' + g.indCfg.color + '"></i><span>' + esc(g.indCfg.label) + '</span><b class="num">' + esc(g.indCfg.fmt(ind.v)) + '</b></div>';
+    if (zone) html += '<div class="ov-tip-sub">' + esc(zone) + '</div>';
+    if (ovDay(ind.t) !== day) html += '<div class="ov-tip-note">지표 기준일 ' + esc(ovDay(ind.t)) + ' (그 날짜 이전의 가장 최근 값)</div>';
+  } else {
+    html += '<div class="ov-tip-note">이 지표는 아직 시계열이 없습니다.</div>';
+  }
+  tip.innerHTML = html;
+  tip.hidden = false;
+  const wrapRect = wrap.getBoundingClientRect();
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let left = ev.clientX - wrapRect.left + 14;
+  if (left + tw > wrapRect.width - 4) left = ev.clientX - wrapRect.left - tw - 14;
+  left = Math.max(4, Math.min(wrapRect.width - tw - 4, left));
+  let top = ev.clientY - wrapRect.top - th - 12;
+  if (top < 4) top = ev.clientY - wrapRect.top + 16;
+  tip.style.left = left.toFixed(1) + "px";
+  tip.style.top = top.toFixed(1) + "px";
+}
+function bindOverlayChart() {
+  const wrap = $("#ov-chart-wrap");
+  if (!wrap) return;
+  const svg = wrap.querySelector(".ov-svg");
+  if (!svg) return;
+  const at = ev => ovShowAt(ev);
+  const leave = ev => { if (ev && ev.pointerType === "touch" && ovTouchPinned) return; ovHideTip(); };
+  svg.addEventListener("pointermove", at);
+  svg.addEventListener("pointerdown", ev => { if (ev.pointerType === "touch") ovTouchPinned = true; at(ev); });
+  svg.addEventListener("pointerleave", leave);
+  if (!ovDocBound) {
+    ovDocBound = true;
+    document.addEventListener("pointerdown", ev => {
+      if (!(ev.target instanceof Element) || !ev.target.closest("#ov-chart-wrap")) { ovTouchPinned = false; ovHideTip(); }
+    }, true);
+  }
+}
+
+function ovControlHtml(m) {
+  const idxBtns = OV_INDICES.map(x => '<button type="button" class="ov-btn' + (x.id === m.idxCfg.id ? " active" : "") + '" data-action="overlay-index" data-val="' + x.id + '" aria-pressed="' + (x.id === m.idxCfg.id ? "true" : "false") + '">' + esc(x.label) + '</button>').join("");
+  const indGroups = OV_TAGS.map(tg => {
+    const list = OV_INDICATORS.filter(x => x.tag === tg.key);
+    if (!list.length) return "";
+    return '<div class="ov-ind-group"><span class="ov-ind-tag">' + esc(tg.label) + '</span><div class="ov-ind-btns">' +
+      list.map(x => '<button type="button" class="ov-btn ov-ind-btn' + (x.id === m.indCfg.id ? " active" : "") + '" data-action="overlay-ind" data-val="' + x.id + '" aria-pressed="' + (x.id === m.indCfg.id ? "true" : "false") + '"' + (x.id === m.indCfg.id ? ' style="border-color:' + x.color + ';color:' + x.color + ';background:' + x.color + '14"' : "") + '>' + esc(x.label) + '</button>').join("") +
+      '</div></div>';
+  }).join("");
+  const perBtns = OV_PERIODS.map(p => '<button type="button" class="ov-btn' + (p.key === m.per.key ? " active" : "") + '" data-action="overlay-period" data-val="' + p.key + '" aria-pressed="' + (p.key === m.per.key ? "true" : "false") + '">' + esc(p.label) + '</button>').join("");
+  return '<div class="ov-ctl">' +
+    '<div class="ov-ctl-row"><span class="ov-ctl-label">📈 시장 지수 <span class="note">왼쪽 축</span></span><div class="seg ov-seg" role="tablist" aria-label="시장 지수 선택">' + idxBtns + '</div></div>' +
+    '<div class="ov-ctl-row"><span class="ov-ctl-label">📊 겹쳐볼 지표 <span class="note">오른쪽 축</span></span><div class="ov-ind-groups">' + indGroups + '</div></div>' +
+    '<div class="ov-ctl-row"><span class="ov-ctl-label">🗓️ 기간</span><div class="seg ov-seg" role="tablist" aria-label="겹쳐보기 기간">' + perBtns + '</div></div>' +
+    '</div>';
+}
+
 function relationCardHtml(r) {
-  const rel = (r && r.relation) || {};
-  const spx = seriesById("spx"), ndx = seriesById("ndx");
-  const riskPts = (rel.risk || []).slice(-251);
-  if (riskPts.length < 2 && spx.length < 2 && ndx.length < 2) return "";
-  function normTo100(arr) {
-    const a = arr.slice(-251);
-    if (a.length < 2 || !a[0].v) return [];
-    const base = a[0].v;
-    return a.map(p => ({ d: p.d, v: Math.round((p.v / base) * 10000) / 100 }));
+  const m = ovModel();
+  const head = '<div class="card-head"><div><h2 class="card-title">📉 증시 지수 × 핵심 지표 겹쳐보기</h2>' +
+    '<p class="card-sub">기존 <b>종합위험도와 증시 관계</b> 차트를 업그레이드 — 왼쪽에서 시장 지수(S&amp;P 500 · 나스닥 100 · 다우존스)를, 아래에서 겹쳐 볼 지표를 골라 보세요. 회색 세로 영역은 경기침체·주요 급락기입니다.</p></div></div>';
+  if (!m) return '<section class="card card-pad overlay-card" id="brief-relation" aria-label="증시 지수 × 핵심 지표 겹쳐보기">' + head + '<div class="empty-state">겹쳐보기용 장기 시계열이 아직 없습니다. 다음 데이터 갱신 후 표시됩니다.</div></section>';
+  const idxLast = m.lastIdx, indLast = m.lastInd;
+  const zone = indLast ? ovZone(m.indCfg, indLast.v) : "";
+  const legend = '<div class="rel-legend ov-legend">' +
+    '<span class="lg"><span class="sw" style="background:' + m.idxCfg.color + '"></span>' + esc(m.idxCfg.label) + ' <span class="note">(왼쪽 축)</span> <b class="num">' + esc(idxLast ? fmtNum(idxLast.v, 2) : "—") + '</b> <span class="note">' + (idxLast ? ovDay(idxLast.t) : "") + '</span></span>' +
+    '<span class="lg"><span class="sw" style="background:' + m.indCfg.color + '"></span>' + esc(m.indCfg.label) + ' <span class="note">(오른쪽 축)</span> <b class="num">' + (indLast ? esc(m.indCfg.fmt(indLast.v)) : "—") + '</b> <span class="note">' + (indLast ? ovDay(indLast.t) : "") + '</span></span>' +
+    '<span class="lg"><span class="sw ov-sw-gray"></span>회색 영역: 경기침체·주요 급락기 <span class="note">(NBER 공식 침체 + S&amp;P 500 15% 이상 급락)</span></span>' +
+    '</div>';
+  const readLine = indLast ? '<p class="ov-read"><b>' + esc(m.indCfg.label) + ' ' + esc(m.indCfg.fmt(indLast.v)) + '</b>' + (zone ? ' — ' + esc(zone) : '') + (m.indCfg.note ? ' · <span class="note">' + esc(m.indCfg.note) + '</span>' : '') + '</p>' : "";
+  const spanTxt = ovDay(m.startT) + " ~ " + ovDay(m.endT);
+  const note = '<p class="note mt-8">표시 구간 ' + esc(spanTxt) + ' (' + esc(m.per.label) + ') · 최근 3년은 일간, 그 이전은 주간 종가로 압축 · 출처: 지수·VIX·MOVE = Yahoo Finance, 금리차 = US Treasury 일간 금리, 경기선행지표 = OECD CLI YoY, 실업률 = US BLS, 통화량 = FRED H.6(DBnomics 경유) · IMF IFS, 스테이블코인 = DefiLlama, MVRV Z = Coin Metrics 자체 계산 · 회색 영역은 NBER 공식 경기침체와 S&amp;P 500 고점 대비 15% 이상 하락 구간만 실제 차트 범위에 맞춰 표시합니다 · 참고용이며 투자 권유가 아닙니다.</p>';
+  return '<section class="card card-pad overlay-card" id="brief-relation" aria-label="증시 지수 × 핵심 지표 겹쳐보기">' + head + ovControlHtml(m) + legend +
+    '<div class="ov-chart-wrap chart-box" id="ov-chart-wrap"><div class="ov-tip" id="ov-tip" hidden></div>' + ovChartSvg(m) + '</div>' +
+    readLine + note + '</section>';
+}
+
+/* ==========================================================================
+   18차: 💧 한·미 유동성(통화량) 한눈에 보기 — 오늘의 브리핑
+   미국·한국 M1/M2 전년비 · 달러 스테이블코인 시총 · 비트코인 MVRV Z · 연준 스탠스
+   ========================================================================== */
+function liqVals(compact) { return ((compact && compact.v) || []).map(Number).filter(isFinite); }
+function liqBadge(it) {
+  if (it.state === "expand") return '<span class="badge badge-good">유동성 확대</span>';
+  if (it.state === "contract") return '<span class="badge badge-warn">유동성 수축</span>';
+  if (it.state === "flat") return '<span class="badge badge-slate">보합</span>';
+  return '<span class="badge badge-slate">' + (it.partial ? "최신 잔액만" : "전년비 미제공") + '</span>';
+}
+function liqItemHtml(it) {
+  const yoyCls = pctCls(it.yoy);
+  const vals = liqVals(it.series);
+  const color = it.state === "expand" ? "#16a34a" : it.state === "contract" ? "#dc2626" : "#6366f1";
+  const spark = vals.length >= 3 ? sparkSvg(vals.slice(-48), { w: 130, h: 34, color: color, area: true }) : "";
+  const yoyTxt = it.yoy != null ? it.yoy_display : "—";
+  const asOf = '기준 ' + esc(it.as_of_label || "—") + (it.yoy_as_of_label && it.yoy_as_of_label !== it.as_of_label ? ' · 전년비 ' + esc(it.yoy_as_of_label) : '');
+  return '<div class="liq-item liq-' + esc(it.state || "unknown") + (it.stale ? " stale" : "") + '" data-liq="' + esc(it.id) + '">' +
+    '<div class="liq-h"><span class="liq-region">' + esc(it.region || "") + '</span><b class="liq-name">' + esc(it.short || "") + '</b>' + liqBadge(it) + '</div>' +
+    '<div class="liq-subname note">' + esc(it.name || "") + '</div>' +
+    '<div class="liq-v num">' + esc(it.display || "—") + '</div>' +
+    '<div class="liq-meta"><span class="liq-yoy num ' + yoyCls + '">' + esc(yoyTxt) + '</span><span class="note">전년비</span></div>' +
+    (spark ? '<div class="liq-spark">' + spark + '</div>' : '<div class="liq-nospark note">' + esc(it.note || "추이 데이터 준비 중") + '</div>') +
+    '<div class="note liq-asof">' + asOf + '</div>' +
+    '<div class="note liq-src">' + esc(it.source || "") + '</div>' +
+    (it.stale ? '<span class="badge badge-warn">지연</span>' : "") +
+    '</div>';
+}
+function liqMvrvHtml(mv) {
+  if (!mv) return "";
+  const link = mv.link || "https://www.lookintobitcoin.com/charts/mvrv-zscore/";
+  const linkLabel = mv.link_label || "LookIntoBitcoin MVRV Z-Score 차트(무료)";
+  if (!mv.ok) {
+    return '<div class="liq-mvrv"><div class="liq-mvrv-main"><b>🟠 비트코인 MVRV Z-스코어</b> <span class="badge badge-slate">데이터 준비 중</span> <span class="note">무료 공개 소스에서 받지 못했습니다 — 공식 무료 차트에서 직접 확인하세요.</span></div>' +
+      '<a class="btn btn-sm btn-soft" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">' + esc(linkLabel) + ' ↗</a></div>';
   }
-  const lastOf = arr => (arr && arr.length ? arr[arr.length - 1].v : null);
-  const lines = [], legend = [];
-  const crisis = rel.crisis || [];
-  if (crisis.length >= 2) {
-    lines.push({ name: "과거 위기 비교 점수", color: "#92400e", values: crisis, width: 1.8, dashed: true });
-    legend.push('<span class="lg"><span class="sw dashed"></span>과거 위기 비교 점수 (2000년~) <b class="num">' + esc((rel.legend || {}).crisis || "") + '</b></span>');
-  }
-  if (riskPts.length >= 2) {
-    lines.push({ name: "현재 종합위험도", color: "#b91c1c", values: riskPts, width: 2.2 });
-    legend.push('<span class="lg"><span class="sw" style="background:#b91c1c"></span>현재 종합위험도 <b class="num">' + esc(String(r.score != null ? r.score : "—")) + '점 (' + esc(r.zone || "—") + ')</b></span>');
-  }
-  if (spx.length >= 2) {
-    const s = normTo100(spx);
-    if (s.length >= 2) {
-      lines.push({ name: "S&P 500", color: "#2563eb", values: s, width: 2 });
-      legend.push('<span class="lg"><span class="sw" style="background:#2563eb"></span>S&amp;P 500 <b class="num">' + esc(IND("spx") ? IND("spx").display : "") + ' (' + fmtPct(lastOf(s) - 100, 1) + ')</b></span>');
-    }
-  }
-  if (ndx.length >= 2) {
-    const s = normTo100(ndx);
-    if (s.length >= 2) {
-      lines.push({ name: "나스닥100", color: "#0b6e63", values: s, width: 2 });
-      legend.push('<span class="lg"><span class="sw" style="background:#0b6e63"></span>나스닥100 <b class="num">' + esc(IND("ndx") ? IND("ndx").display : "") + ' (' + fmtPct(lastOf(s) - 100, 1) + ')</b></span>');
-    }
-  }
-  return '<section class="card card-pad" aria-label="종합위험도와 증시 관계" id="brief-relation">' +
-    '<div class="card-head"><div><h2 class="card-title">📉 종합위험도와 증시 관계 (최근 1년, 시작=100)</h2>' +
-    '<p class="card-sub">위험 점수가 오를 때 주가가 어떻게 움직였는지 같은 기간에 겹쳐 봅니다. 과거 위기 비교 점수(주황 점선)와 현재 종합위험도(빨간 실선)는 재료가 달라 한 선으로 이어 붙이지 않았어요.</p></div></div>' +
-    '<div class="rel-legend">' + legend.join("") + '</div>' +
-    '<div class="chart-box">' + lineChartSvg(lines, { height: 280, label: "종합위험도와 S&P 500, 나스닥100 관계 그래프 (최근 1년, 시작=100)", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d), watermark: "normal", highlightLast: true }) + '</div>' +
-    '<p class="note mt-8">' + esc(rel.note || "") + ' · 위기 비교 점수는 스냅샷에서 복원한 참고 지수이며 S&P 500·나스닥100은 시계열 시작값을 100으로 정규화했습니다.</p></section>';
+  const cls = mv.zone === "danger" ? "badge-bad" : (mv.zone === "low" || mv.zone === "near_low") ? "badge-good" : "badge-slate";
+  const vals = liqVals(mv.series);
+  const spark = vals.length >= 3 ? sparkSvg(vals.slice(-120), { w: 140, h: 34, color: "#f97316", area: true }) : "";
+  return '<div class="liq-mvrv"><div class="liq-mvrv-main"><b>🟠 비트코인 MVRV Z-스코어 <span class="num">' + esc(mv.display || "—") + '</span></b> <span class="badge ' + cls + '">' + esc(mv.zone_label || "") + '</span>' +
+    '<span class="note">기준 ' + esc(mv.as_of_label || mv.as_of || "") + ' · 7 이상 과열 위험 / 0 미만 과매도 · ' + esc(mv.source || "") + ' · ' + esc(mv.formula || "") + '</span></div>' +
+    (spark ? '<div class="liq-mvrv-spark">' + spark + '</div>' : "") +
+    '<a class="btn btn-sm btn-soft" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">' + esc(linkLabel) + ' ↗</a></div>';
+}
+function liquidityCardHtml() {
+  const L = DATA && DATA.liquidity;
+  if (!L) return "";
+  const fed = L.fed || {};
+  const items = L.items || [];
+  const mv = L.mvrv || {};
+  const fedCls = fed.stance === "qt" ? "liq-fed-qt" : fed.stance === "qe" ? "liq-fed-qe" : "liq-fed-neutral";
+  const walSpark = sparkSvg(liqVals((fed.walcl || {}).series).slice(-60), { w: 120, h: 30, color: "#4f46e5", area: true });
+  const fedBadge = fed.stance === "qe" ? "badge-good" : fed.stance === "qt" ? "badge-warn" : "badge-slate";
+  return '<section class="card card-pad liq-card" id="liquidity-card" aria-label="한·미 유동성(통화량) 한눈에 보기">' +
+    '<div class="card-head"><div><h2 class="card-title">💧 한·미 유동성(통화량) 한눈에 보기</h2>' +
+    '<p class="card-sub">미국·한국 M1(협의통화)·M2(광의통화) 전년비 · 달러 스테이블코인 시총 · 비트코인 MVRV Z-스코어 — 지금 돈이 늘고 있는지 줄고 있는지 한 화면에서 봅니다.</p></div>' +
+    '<span class="badge ' + fedBadge + '">🏦 ' + esc(fed.stance_label || "연준 스탠스 —") + '</span></div>' +
+    (fed.summary ? '<div class="liq-fed ' + fedCls + '"><div class="liq-fed-main"><b>🏦 연준 스탠스</b> <span class="liq-fed-text">' + esc(String(fed.summary).replace(/^연준 스탠스:\s*/, "")) + '</span>' +
+      '<div class="liq-fed-subs"><span class="note">대차대조표 13주 변화율이 −0.3% 이하면 QT, +0.3% 이상이면 QE, 그 사이는 중립으로 판정합니다.</span></div></div>' +
+      (walSpark ? '<div class="liq-fed-spark" title="연준 대차대조표 (최근 주간)">' + walSpark + '</div>' : "") + '</div>' : "") +
+    '<div class="liq-grid">' + items.map(liqItemHtml).join("") + '</div>' +
+    liqMvrvHtml(mv) +
+    '<div class="liq-notes">' + (L.notes || []).map(n => '<span class="note">· ' + esc(n) + '</span>').join("") + '</div>' +
+    '</section>';
 }
 
 /* ==========================================================================
@@ -1437,6 +1857,7 @@ function renderBriefing() {
     "</section>" +
 
     quadrantCardHtml() +
+    liquidityCardHtml() +
     alertCardHtml(r) +
     signalsCardHtml(r) +
     relationCardHtml(r) +
@@ -1457,6 +1878,7 @@ function renderBriefing() {
     '<section class="card card-pad" aria-label="다가오는 경제 일정"><div class="card-head"><div><h2 class="card-title">🗓️ 다가오는 경제 일정</h2><p class="card-sub">한국 시간(KST) 기준 · 공식 발표 일정 위주 · 전체 ' + (DATA.calendar || []).length + '건</p></div>' +
     '<a class="btn btn-sm btn-soft" href="#tab-research" data-tab="research" data-action="research-jump" data-val="research-calendar">전체 캘린더 보기 →</a></div><div class="cal-list">' + calHtml + "</div></section>" +
     "</div>";
+  bindOverlayChart();
 }
 
 /* ------------------------------ ①-C 오늘의 주도주 (11차: 섹터·종목으로 이동) ------------------------------ */
@@ -2915,6 +3337,19 @@ function indStatusBadge(ind) {
   return { label: "정상", cls: "badge-good", title: "최신 수집" };
 }
 
+function liquidityRowsHtml() {
+  const items = (DATA && DATA.liquidity && DATA.liquidity.items) || [];
+  if (!items.length) return "";
+  return items.map(it => {
+    const st = it.state === "expand" ? { label: "확대", cls: "badge-good" } : it.state === "contract" ? { label: "수축", cls: "badge-warn" } : it.state === "flat" ? { label: "보합", cls: "badge-slate" } : { label: it.partial ? "잔액만" : "—", cls: "badge-slate" };
+    const yoyCell = it.yoy != null ? '<span class="num ' + pctCls(it.yoy) + '">' + esc(it.yoy_display) + "</span> <span class=\"note\">YoY</span>" : '<span class="note">—</span>';
+    return '<tr class="liq-row"><td class="ind-name-cell"><b>💧 ' + esc(it.name) + ' <span class="note">' + esc(it.region) + '</span></b><span class="ind-sub">' + esc(it.source || "") + '</span></td>' +
+      '<td class="r num"><b>' + esc(it.display || "—") + '</b></td>' +
+      '<td class="r num">' + yoyCell + '</td><td class="r num">—</td><td class="r num">—</td>' +
+      '<td class="c"><span class="badge ' + st.cls + '">' + st.label + '</span></td><td>' + esc(it.as_of_label || "—") + '</td></tr>';
+  }).join("");
+}
+
 function indicatorTableHtml() {
   const inds = DATA.indicators || [];
   if (!inds.length) return "";
@@ -2931,9 +3366,9 @@ function indicatorTableHtml() {
       '<td class="c"><span class="badge ' + st.cls + '" title="' + esc(st.title) + '">' + esc(st.label) + '</span></td>' +
       '<td>' + esc(ind.as_of_label || "—") + '</td></tr>';
   }).join("");
-  return '<section class="card card-pad" aria-label="전체 지표 요약 표" id="indicator-table"><div class="card-head"><div><h2 class="card-title">📋 전체 지표 요약 표 <span class="badge badge-slate num">' + inds.length + '개</span></h2>' +
-    '<p class="card-sub">16개 핵심 지표를 한눈에 비교 — 현재값·전일 대비·상태 배지·기준시각입니다. 표는 옆으로 밀어 볼 수 있습니다.</p></div></div>' +
-    '<div class="table-wrap"><table class="tbl ind-table"><thead><tr><th>지표명</th><th class="r">현재값</th><th class="r">전일대비</th><th class="r">1주</th><th class="r">1개월</th><th class="c">상태</th><th>기준시각</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+  return '<section class="card card-pad" aria-label="전체 지표 요약 표" id="indicator-table"><div class="card-head"><div><h2 class="card-title">📋 전체 지표 요약 표 <span class="badge badge-slate num">' + inds.length + '개</span>' + ((DATA.liquidity && (DATA.liquidity.items || []).length) ? ' <span class="badge badge-slate num">💧 통화량 ' + DATA.liquidity.items.length + '개</span>' : '') + '</h2>' +
+    '<p class="card-sub">16개 핵심 지표 + 💧 한·미 통화량(M1·M2·스테이블코인) 행을 한눈에 비교 — 현재값·전일 대비·상태 배지·기준시각입니다. 통화량 행은 전년비(YoY) 기준이며 표는 옆으로 밀어 볼 수 있습니다.</p></div></div>' +
+    '<div class="table-wrap"><table class="tbl ind-table"><thead><tr><th>지표명</th><th class="r">현재값</th><th class="r">전일대비</th><th class="r">1주</th><th class="r">1개월</th><th class="c">상태</th><th>기준시각</th></tr></thead><tbody>' + rows + liquidityRowsHtml() + '</tbody></table></div>' +
     '<p class="note mt-8">상태 배지: 정상(최신 수집) / 지연(일시 수집 실패로 이전 값 유지) / 일간 공표(실시간 아님) / 지표 등급. 기준시각·출처는 각 지표 카드 상세에도 표시됩니다.</p></section>';
 }
 
@@ -5051,6 +5486,27 @@ document.addEventListener("click", function (ev) {
     const v = el.getAttribute("data-val") || "1y";
     if (!QUAD_PERIODS.some(p => p.key === v)) return;
     state.quadPeriod = v;
+    if (DATA) renderBriefing();
+    return;
+  }
+  if (action === "overlay-index") {
+    const v = el.getAttribute("data-val") || "spx";
+    if (!OV_INDICES.some(x => x.id === v)) return;
+    state.overlay.index = v;
+    if (DATA) renderBriefing();
+    return;
+  }
+  if (action === "overlay-ind") {
+    const v = el.getAttribute("data-val") || "vix";
+    if (!OV_INDICATORS.some(x => x.id === v)) return;
+    state.overlay.indicator = v;
+    if (DATA) renderBriefing();
+    return;
+  }
+  if (action === "overlay-period") {
+    const v = el.getAttribute("data-val") || "10y";
+    if (!OV_PERIODS.some(x => x.key === v)) return;
+    state.overlay.period = v;
     if (DATA) renderBriefing();
     return;
   }

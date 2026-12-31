@@ -3262,6 +3262,960 @@ def update_margin_debt(data: dict, session: requests.Session | None = None,
     return status
 
 
+# ---------------------------------------------------------------------------
+# 18차: 증시 지수 × 핵심 지표 겹쳐보기(장기 시계열) · 한·미 유동성(M1/M2·스테이블코인·MVRV)
+#   - 겹쳐보기: S&P500·나스닥100·다우존스 + 15개 지표의 장기 시계열을 압축 저장({"t":[epochDay],"v":[...]})
+#       · 최근 3년은 일간, 그 이전은 주간 마지막 값으로 압축해 파일 크기를 3MB 이하로 유지한다.
+#   - 유동성: 미국 M1/M2(FRED H.6, DBnomics 경유) · 한국 M1/M2(한국은행 ECOS 키통계) ·
+#             달러 스테이블코인 시총(DefiLlama) · 비트코인 MVRV Z-스코어(Coin Metrics 로 자체 계산) ·
+#             연준 대차대조표(H.4.1)·기준금리(H.15)
+#   - FRED 원사이트(fred.stlouisfed.org)는 이 환경에서 타임아웃이라 DBnomics 미러 등 접근 가능한
+#     공개 소스만 사용한다. 받지 못한 값은 지어내지 않고 비워 두거나 직전 저장값을 유지한다.
+# ---------------------------------------------------------------------------
+OVERLAY_START_YEAR = 1990
+OVERLAY_DAILY_YEARS = 3          # 최근 3년 일간 · 이전 구간은 주간 종가로 압축
+DBNOMICS_SERIES_URL = "https://api.db.nomics.world/v22/series/{provider}/{dataset}/{series}"
+DBNOMICS_TIMEOUT = 25
+ECOS_SAMPLE_KEY = "sample"       # 한국은행 ECOS 공개 샘플키(1회 10건 이내 조회)
+ECOS_KEYSTAT_URL = "https://ecos.bok.or.kr/api/KeyStatisticList/{key}/json/kr/{start}/{end}/"
+DEFILLAMA_STABLECOIN_URL = "https://stablecoins.llama.fi/stablecoincharts/all"
+COINMETRICS_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
+MVRV_LINK = "https://www.lookintobitcoin.com/charts/mvrv-zscore/"
+
+OVERLAY_INDEX_CONFIG = [
+    {"id": "spx", "name": "S&P 500", "symbol": "^GSPC"},
+    {"id": "ndx", "name": "나스닥 100", "symbol": "^NDX"},
+    {"id": "dji", "name": "다우존스", "symbol": "^DJI"},
+]
+
+# NBER 공식 미국 경기침체(월 단위 시작·종료일) — 1990년 이후. 출처: NBER Business Cycle Dating Committee
+NBER_RECESSIONS = [
+    {"start": "1990-07-01", "end": "1991-03-31", "label": "1990 침체"},
+    {"start": "2001-03-01", "end": "2001-11-30", "label": "IT버블·2001 침체"},
+    {"start": "2007-12-01", "end": "2009-06-30", "label": "2008 금융위기"},
+    {"start": "2020-02-01", "end": "2020-04-30", "label": "코로나 쇼크"},
+]
+# S&P 500 고점 대비 15% 이상 하락 구간에 붙일 이름(없으면 "{연도} 급락 -x%"로 자동 생성)
+CRASH_LABELS = {
+    1998: "1998 러시아·LTCM 위기",
+    2010: "2010 유럽 재정위기",
+    2011: "2011 미국 신용등급 강등",
+    2015: "2015 중국 위안화 쇼크",
+    2018: "2018 금리 인상 급락",
+    2022: "2022 급락",
+    2025: "2025 급락",
+    2026: "2026 급락",
+}
+
+
+def _parse_day(s: str) -> datetime | None:
+    try:
+        return datetime.strptime(str(s)[:10], "%Y-%m-%d")
+    except Exception:
+        return None
+
+
+def epoch_day(date_str: str) -> int | None:
+    """'YYYY-MM-DD' → 1970-01-01 기준 일수(정수)."""
+    d = _parse_day(date_str)
+    if d is None:
+        return None
+    return (d - datetime(1970, 1, 1)).days
+
+
+def compact_series(points: list[dict], now: datetime | None = None,
+                   daily_years: float = OVERLAY_DAILY_YEARS) -> dict:
+    """[{d,v}] → {"t":[epochDay...], "v":[...]}.
+
+    최근 daily_years 년은 일간 그대로, 그 이전 구간은 주(ISO week)별 마지막 값만 남겨
+    파일 크기를 줄인다(차트 '전체' 구간은 주간 해상도 · 숫자를 지어내지 않음).
+    """
+    rows = []
+    for p in points or []:
+        d = _parse_day(p.get("d"))
+        try:
+            v = float(p.get("v"))
+        except Exception:
+            continue
+        if d is None or not math.isfinite(v):
+            continue
+        rows.append((d, round(v, 4)))
+    if not rows:
+        return {"t": [], "v": []}
+    rows.sort(key=lambda x: x[0])
+    cutoff = (now or now_utc()).replace(tzinfo=None) - timedelta(days=int(365.25 * daily_years))
+    out_t: list[int] = []
+    out_v: list[float] = []
+    last_week = None
+    for d, v in rows:
+        ed = int((d - datetime(1970, 1, 1)).days)
+        if d >= cutoff:
+            out_t.append(ed)
+            out_v.append(v)
+            continue
+        iso = d.isocalendar()
+        wk = (iso[0], iso[1])
+        if wk == last_week:
+            out_t[-1] = ed
+            out_v[-1] = v
+        else:
+            out_t.append(ed)
+            out_v.append(v)
+            last_week = wk
+    return {"t": out_t, "v": out_v}
+
+
+def expand_compact(series: dict | None) -> list[dict]:
+    """{"t":[...],"v":[...]} → [{d,v}] (테스트·검증용)."""
+    if not isinstance(series, dict):
+        return []
+    out = []
+    for t, v in zip(series.get("t") or [], series.get("v") or []):
+        try:
+            d = datetime(1970, 1, 1) + timedelta(days=int(t))
+        except Exception:
+            continue
+        out.append({"d": d.strftime("%Y-%m-%d"), "v": float(v)})
+    return out
+
+
+def _yahoo_range_points(symbol: str, p1: int, p2: int, interval: str,
+                        session: requests.Session | None = None) -> list[dict]:
+    """Yahoo chart API 기간 지정(period1~period2) 종가 목록."""
+    s = session or default_session()
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(symbol, safe='')}"
+    r = s.get(url, params={"period1": int(p1), "period2": int(p2), "interval": interval,
+                           "includePrePost": "false"}, timeout=TIMEOUT)
+    r.raise_for_status()
+    result = ((r.json().get("chart") or {}).get("result") or [None])[0]
+    if not result:
+        raise ValueError(f"Yahoo chart empty result for {symbol}")
+    meta = result.get("meta") or {}
+    tzname = meta.get("exchangeTimezoneName") or "America/New_York"
+    try:
+        tz = ZoneInfo(tzname)
+    except Exception:
+        tz = timezone.utc
+    ts = result.get("timestamp") or []
+    closes = (((result.get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+    seen: dict[str, float] = {}
+    for t, c in zip(ts, closes):
+        if c is None:
+            continue
+        try:
+            cf = float(c)
+        except Exception:
+            continue
+        if math.isfinite(cf):
+            seen[datetime.fromtimestamp(int(t), tz).strftime("%Y-%m-%d")] = cf
+    return [{"d": d, "v": seen[d]} for d in sorted(seen)]
+
+
+def fetch_yahoo_long(symbol: str, session: requests.Session | None = None,
+                     start_year: int = OVERLAY_START_YEAR,
+                     now: datetime | None = None) -> list[dict]:
+    """Yahoo 장기 종가 — 최근 25년은 일간, 그 이전(1990~)은 주간."""
+    now = now or now_utc()
+    p2 = int(now.timestamp()) + 86400
+    p1_daily = int((now - timedelta(days=365 * 25)).timestamp())
+    p1_start = int(datetime(start_year, 1, 1, tzinfo=timezone.utc).timestamp())
+    merged: dict[str, float] = {}
+    older: list[dict] = []
+    if p1_start < p1_daily - 86400:
+        try:
+            older = _yahoo_range_points(symbol, p1_start, p1_daily, "1wk", session)
+        except Exception:
+            older = []
+    daily = _yahoo_range_points(symbol, p1_daily, p2, "1d", session)
+    for p in older:
+        merged[p["d"]] = p["v"]
+    for p in daily:
+        merged[p["d"]] = p["v"]
+    series = [{"d": d, "v": merged[d]} for d in sorted(merged)]
+    if len(series) < 30:
+        raise ValueError(f"Yahoo long {symbol}: not enough data ({len(series)})")
+    return series
+
+
+def fetch_dbnomics(provider: str, dataset: str, series_code: str,
+                   session: requests.Session | None = None,
+                   timeout: int = DBNOMICS_TIMEOUT) -> list[dict]:
+    """DBnomics 공개 API(v22)에서 시계열 하나를 받아 [{d,v}]로 돌려준다.
+
+    FRED 원사이트가 막힌 환경에서 FRED H.6/H.15/H.41, IMF IFS, OECD CLI 의 공개 미러로 쓴다.
+    월간('YYYY-MM')은 'YYYY-MM-01'로 맞춘다.
+    """
+    s = session or default_session()
+    url = DBNOMICS_SERIES_URL.format(provider=provider, dataset=dataset, series=series_code)
+    r = s.get(url, params={"observations": "1"}, timeout=timeout)
+    r.raise_for_status()
+    docs = ((r.json().get("series") or {}).get("docs") or [])
+    if not docs:
+        raise ValueError(f"DBnomics {provider}/{dataset}/{series_code}: no series")
+    doc = docs[0]
+    rows = []
+    for p, v in zip(doc.get("period") or [], doc.get("value") or []):
+        if v is None:
+            continue
+        try:
+            fv = float(v)
+        except Exception:
+            continue
+        if not math.isfinite(fv):
+            continue
+        p = str(p)
+        if len(p) == 7:
+            d = p + "-01"
+        elif len(p) >= 10:
+            d = p[:10]
+        else:
+            continue
+        rows.append({"d": d, "v": fv})
+    if len(rows) < 2:
+        raise ValueError(f"DBnomics {provider}/{dataset}/{series_code}: not enough rows")
+    return rows
+
+
+def monthly_yoy(rows: list[dict]) -> tuple[list[dict], float | None, str | None]:
+    """월간 [{d,v}] → 전년동월비(%) 시계열, 최신 YoY, 기준월."""
+    by_month = {}
+    for p in rows or []:
+        d = str(p.get("d") or "")[:7]
+        if len(d) == 7:
+            by_month[d] = float(p["v"])
+    months = sorted(by_month)
+    out = []
+    for m in months:
+        y, mm = int(m[:4]), m[5:7]
+        prev = f"{y - 1:04d}-{mm}"
+        if prev in by_month and by_month[prev]:
+            out.append({"d": m + "-01", "v": round((by_month[m] / by_month[prev] - 1) * 100.0, 4)})
+    if not out:
+        return [], None, None
+    return out, out[-1]["v"], out[-1]["d"]
+
+
+def fetch_treasury_spreads(session: requests.Session | None = None,
+                           start_year: int = OVERLAY_START_YEAR,
+                           end_year: int | None = None) -> dict:
+    """미 재무부 일간 금리 CSV(연도별) → 10Y·2Y·10Y-2Y 금리차 일간 시계열."""
+    s = session or default_session()
+    end_year = end_year or now_utc().year
+    y10: dict[str, float] = {}
+    y2: dict[str, float] = {}
+    for year in range(start_year, end_year + 1):
+        url = TREASURY_YIELD_URL.format(year=year)
+        r = s.get(url, timeout=TIMEOUT)
+        r.raise_for_status()
+        reader = csv.reader(str(r.text).splitlines())
+        header = next(reader, None)
+        if not header:
+            continue
+        cols = {c.strip(): i for i, c in enumerate(header)}
+        i10, i2 = cols.get("10 Yr"), cols.get("2 Yr")
+        if i10 is None or i2 is None:
+            continue
+        for row in reader:
+            if len(row) <= max(i10, i2):
+                continue
+            raw_date = row[0].strip()
+            try:
+                d = datetime.strptime(raw_date, "%m/%d/%Y").strftime("%Y-%m-%d")
+                v10 = float(row[i10])
+                v2 = float(row[i2])
+            except ValueError:
+                continue
+            if math.isfinite(v10) and math.isfinite(v2):
+                y10[d], y2[d] = v10, v2
+    spread = [{"d": d, "v": round(y10[d] - y2[d], 4)} for d in sorted(y10) if d in y2]
+    if len(spread) < 30:
+        raise ValueError("US Treasury yield curve: not enough rows")
+    return {
+        "y10": [{"d": d, "v": y10[d]} for d in sorted(y10)],
+        "y2": [{"d": d, "v": y2[d]} for d in sorted(y2)],
+        "spread": spread,
+    }
+
+
+def fetch_bls_unemployment(session: requests.Session | None = None,
+                           start_year: int = 1990, end_year: int | None = None) -> list[dict]:
+    """BLS 실업률(LNS14000000) 월간 — API 가 1회 10년까지만 허용해 10년씩 나눠 받는다."""
+    end_year = end_year or now_utc().year
+    merged: dict[str, float] = {}
+    y = start_year
+    while y <= end_year:
+        ey = min(y + 9, end_year)
+        part = fetch_bls_series("LNS14000000", list(range(y, ey + 1)), session=session)
+        merged.update(part)
+        y = ey + 1
+    rows = [{"d": m + "-01", "v": v} for m, v in sorted(merged.items())]
+    if len(rows) < 24:
+        raise ValueError("BLS unemployment: not enough rows")
+    return rows
+
+
+def fetch_ecos_key_stats(session: requests.Session | None = None) -> dict:
+    """한국은행 ECOS 키통계(KeyStatisticList, 샘플키) → 최신 M1·M2 등 주요 통계.
+
+    샘플키는 1회 10건까지만 조회된다. 통화량(M1·M2)은 목록 맨 앞 1~20번 안에 있어 2번 호출로 받는다.
+    """
+    s = session or default_session()
+    rows: list[dict] = []
+    for start in (1, 11):
+        url = ECOS_KEYSTAT_URL.format(key=ECOS_SAMPLE_KEY, start=start, end=start + 9)
+        r = s.get(url, timeout=TIMEOUT)
+        r.raise_for_status()
+        payload = r.json()
+        block = payload.get("KeyStatisticList") or {}
+        part = block.get("row") or []
+        if not part:
+            if payload.get("RESULT"):
+                raise ValueError(f"ECOS: {payload['RESULT'].get('CODE')} {payload['RESULT'].get('MESSAGE', '')[:60]}")
+            break
+        rows.extend(part)
+    if not rows:
+        raise ValueError("ECOS KeyStatisticList: empty")
+    out = {"fetched": rows, "m1": None, "m2": None}
+    for row in rows:
+        name = str(row.get("KEYSTAT_NAME") or "")
+        if name.startswith("M1") and out["m1"] is None:
+            out["m1"] = row
+        elif name.startswith("M2") and out["m2"] is None:
+            out["m2"] = row
+    return out
+
+
+def fetch_stablecoin_series(session: requests.Session | None = None) -> list[dict]:
+    """DefiLlama → 달러 표시 스테이블코인 총 시가총액(일간, USD)."""
+    s = session or default_session()
+    r = s.get(DEFILLAMA_STABLECOIN_URL, timeout=TIMEOUT)
+    r.raise_for_status()
+    rows: dict[str, float] = {}
+    for p in r.json():
+        try:
+            ts = int(p.get("date"))
+            circ = p.get("totalCirculatingUSD") or p.get("totalCirculating") or {}
+            v = float(circ.get("peggedUSD"))
+        except Exception:
+            continue
+        if not math.isfinite(v) or v <= 0:
+            continue
+        d = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+        rows[d] = v
+    series = [{"d": d, "v": rows[d]} for d in sorted(rows)]
+    if len(series) < 30:
+        raise ValueError("DefiLlama stablecoins: not enough rows")
+    return series
+
+
+def compute_mvrv_z(market_caps: dict[str, float], mvrv: dict[str, float]) -> list[dict]:
+    """비트코인 MVRV Z-스코어 = (시가총액 − 실현시가총액) ÷ 시가총액 표준편차(2010년 이후 누적).
+
+    실현시가총액 = 시가총액 ÷ MVRV 비율(CapMVRVCur). 표준편차는 그 시점까지의 누적(expanding) 값.
+    (LookIntoBitcoin 등의 표준 정의와 같은 식 — 같은 날짜 값이 거의 일치함을 확인)
+    """
+    days = sorted(set(market_caps) & set(mvrv))
+    out = []
+    n = 0
+    s1 = 0.0
+    s2 = 0.0
+    for d in days:
+        m = float(market_caps[d])
+        ratio = float(mvrv[d])
+        if not (math.isfinite(m) and math.isfinite(ratio)) or ratio <= 0 or m <= 0:
+            continue
+        rc = m / ratio
+        n += 1
+        s1 += m
+        s2 += m * m
+        mean = s1 / n
+        var = max(s2 / n - mean * mean, 0.0)
+        sd = math.sqrt(var)
+        if sd <= 0:
+            continue
+        out.append({"d": d, "v": round((m - rc) / sd, 4)})
+    return out
+
+
+def fetch_coinmetrics_mvrv(session: requests.Session | None = None,
+                           start: str = "2010-07-18") -> list[dict]:
+    """Coin Metrics Community API(무료·키 불필요) → BTC 시가총액·MVRV 비율로 Z-스코어를 계산."""
+    s = session or default_session()
+
+    def metric(name: str) -> dict[str, float]:
+        r = s.get(COINMETRICS_URL, params={"assets": "btc", "metrics": name, "frequency": "1d",
+                                           "page_size": 10000, "start_time": start}, timeout=TIMEOUT)
+        r.raise_for_status()
+        data = (r.json() or {}).get("data") or []
+        out = {}
+        for row in data:
+            try:
+                out[str(row["time"])[:10]] = float(row[name])
+            except Exception:
+                continue
+        if len(out) < 30:
+            raise ValueError(f"CoinMetrics {name}: not enough rows")
+        return out
+
+    mc = metric("CapMrktCurUSD")
+    mv = metric("CapMVRVCur")
+    series = compute_mvrv_z(mc, mv)
+    if len(series) < 30:
+        raise ValueError("MVRV Z: not enough rows")
+    return series
+
+
+def build_recession_bands(spx_rows: list[dict], nber: list[dict] | None = None) -> list[dict]:
+    """NBER 공식 경기침체 + S&P 500 고점 대비 15% 이상 하락 구간을 합쳐 회색 음영 띠 목록으로.
+
+    - NBER 침체: 공식 시작·종료일(월 단위).
+    - 급락 구간: 실제 S&P 500 일간 종가에서 고점→저점 하락률이 15% 이상인 구간(회복 전까지의 저점).
+    - 서로 겹치거나 45일 이내로 붙어 있으면 한 띠로 합친다(예: 2020-02~04 코로나).
+    """
+    nber = nber if nber is not None else NBER_RECESSIONS
+    bands = []
+    for b in nber:
+        s, e = _parse_day(b["start"]), _parse_day(b["end"])
+        if s and e:
+            bands.append({"start": b["start"], "end": b["end"], "label": b["label"],
+                          "nber": True, "dd": None, "_s": s, "_e": e})
+    # S&P 500 고점 대비 15% 이상 하락 에피소드
+    rows = []
+    for p in spx_rows or []:
+        d = _parse_day(p.get("d"))
+        try:
+            v = float(p.get("v"))
+        except Exception:
+            continue
+        if d is not None and math.isfinite(v) and v > 0:
+            rows.append((d, v))
+    rows.sort(key=lambda x: x[0])
+    episodes = []
+    peak_v, peak_d = None, None
+    in_ep = False
+    trough_v, trough_d = None, None
+    for d, v in rows:
+        if peak_v is None or v > peak_v:
+            if in_ep and trough_d is not None:
+                episodes.append({"start": peak_d, "end": trough_d, "dd": (trough_v / peak_v - 1) * 100})
+                in_ep = False
+            peak_v, peak_d = v, d
+            continue
+        dd = (v / peak_v - 1) * 100
+        if dd <= -15.0:
+            if not in_ep:
+                in_ep = True
+                trough_v, trough_d = v, d
+            elif v < trough_v:
+                trough_v, trough_d = v, d
+    if in_ep and trough_d is not None:
+        episodes.append({"start": peak_d, "end": trough_d, "dd": (trough_v / peak_v - 1) * 100})
+
+    for ep in episodes:
+        s, e = ep["start"], ep["end"]
+        merged = None
+        for b in bands:
+            if s <= b["_e"] + timedelta(days=45) and e >= b["_s"] - timedelta(days=45):
+                merged = b
+                break
+        if merged:
+            merged["_s"] = min(merged["_s"], s)
+            merged["_e"] = max(merged["_e"], e)
+            if merged.get("dd") is None or abs(ep["dd"]) > abs(merged["dd"]):
+                merged["dd"] = round(ep["dd"], 1)
+        else:
+            year = s.year
+            label = CRASH_LABELS.get(year) or f"{year} 급락 {abs(ep['dd']):.0f}%"
+            bands.append({"start": s.strftime("%Y-%m-%d"), "end": e.strftime("%Y-%m-%d"),
+                          "label": label, "nber": False, "dd": round(ep["dd"], 1), "_s": s, "_e": e})
+
+    out = []
+    for b in sorted(bands, key=lambda x: x["_s"]):
+        item = {"start": b["_s"].strftime("%Y-%m-%d"), "end": b["_e"].strftime("%Y-%m-%d"),
+                "label": b["label"], "nber": bool(b["nber"])}
+        if b.get("dd") is not None:
+            item["dd"] = b["dd"]
+        out.append(item)
+    return out
+
+
+def build_overlay(data: dict, session: requests.Session | None = None,
+                  status: dict | None = None, now: datetime | None = None) -> dict:
+    """겹쳐보기 차트용 장기 시계열(data['overlay'])을 갱신한다. 실패한 시리즈는 직전 저장값 유지."""
+    session = session or default_session()
+    status = status if status is not None else {}
+    now = now or now_utc()
+    prev = data.get("overlay") if isinstance(data.get("overlay"), dict) else {}
+    prev_idx = prev.get("indices") or {}
+    prev_ind = prev.get("indicators") or {}
+    indices: dict = {}
+    indicators: dict = {}
+    meta: dict = {}
+
+    def mark(name: str, ok: bool, err: str = "") -> None:
+        status[f"overlay:{name}"] = "ok" if ok else f"fallback: {str(err)[:120]}"
+
+    def grab(name: str, fn):
+        try:
+            rows = fn()
+            if not rows or len(rows) < 2:
+                raise ValueError("empty")
+            mark(name, True)
+            return rows
+        except Exception as exc:  # noqa: BLE001 - 소스별 실패는 기록하고 계속
+            mark(name, False, exc)
+            return None
+
+    def put(target: dict, prev_map: dict, key: str, rows: list[dict] | None) -> None:
+        if rows:
+            target[key] = compact_series(rows, now=now)
+        elif prev_map.get(key):
+            target[key] = prev_map[key]
+
+    # 1) 시장 지수 3종 (Yahoo 장기)
+    spx_rows = None
+    for cfg in OVERLAY_INDEX_CONFIG:
+        rows = grab(cfg["symbol"], lambda c=cfg: fetch_yahoo_long(c["symbol"], session=session, now=now))
+        if cfg["id"] == "spx":
+            spx_rows = rows
+        put(indices, prev_idx, cfg["id"], rows)
+
+    # 2) 변동성 (Yahoo)
+    put(indicators, prev_ind, "vix", grab("^VIX", lambda: fetch_yahoo_long("^VIX", session=session, now=now)))
+    put(indicators, prev_ind, "move", grab("^MOVE", lambda: fetch_yahoo_long("^MOVE", session=session, now=now)))
+
+    # 3) 금리차 2종 (미 재무부 CSV + Fed H.15 연방기금금리)
+    tsy = grab("treasury_curve", lambda: fetch_treasury_spreads(session=session, start_year=OVERLAY_START_YEAR,
+                                                                end_year=now.year))
+    if tsy:
+        put(indicators, prev_ind, "spread", tsy["spread"])
+    ff = grab("fedfunds", lambda: fetch_dbnomics("FED", "H15", "RIFSPFF_N.D", session=session))
+    if tsy and ff:
+        ff_map = {}
+        for p in ff:
+            ff_map[p["d"]] = p["v"]
+        ff_days = sorted(ff_map)
+        import bisect
+        ff_dt = [datetime.strptime(d, "%Y-%m-%d") for d in ff_days]
+        sf = []
+        for p in tsy["y10"]:
+            dt = datetime.strptime(p["d"], "%Y-%m-%d")
+            i = bisect.bisect_right(ff_dt, dt) - 1
+            if i >= 0 and (dt - ff_dt[i]).days <= 7:
+                sf.append({"d": p["d"], "v": round(p["v"] - ff_map[ff_days[i]], 4)})
+        if len(sf) >= 30:
+            put(indicators, prev_ind, "spread_ff", sf)
+
+    # 4) 경기선행지표(OECD CLI) YoY — Conference Board LEI 는 유료라 공개 OECD CLI 로 대체
+    cli = grab("cli", lambda: fetch_dbnomics("OECD", "DSD_STES@DF_CLI", "USA.M.LI.IX._Z.AA.IX._Z.H", session=session))
+    if cli:
+        cli_yoy, _, _ = monthly_yoy(cli)
+        cli_yoy = [p for p in cli_yoy if p["d"] >= f"{OVERLAY_START_YEAR}-01-01"]
+        put(indicators, prev_ind, "cli_yoy", cli_yoy)
+
+    # 5) 실업률 (BLS)
+    unemp = grab("unemployment", lambda: fetch_bls_unemployment(session=session, start_year=OVERLAY_START_YEAR,
+                                                                 end_year=now.year))
+    if unemp:
+        put(indicators, prev_ind, "unemployment", [p for p in unemp if p["d"] >= f"{OVERLAY_START_YEAR}-01-01"])
+
+    # 6) 통화량 YoY (미국 FRED H.6 · 한국 IMF IFS) — 유동성 카드와 같은 원자료를 쓴다
+    us_m2 = grab("us_m2", lambda: fetch_dbnomics("FED", "H6_H6_M2", "M2.M", session=session))
+    if us_m2:
+        yoy, _, _ = monthly_yoy(us_m2)
+        put(indicators, prev_ind, "us_m2_yoy", [p for p in yoy if p["d"] >= f"{OVERLAY_START_YEAR}-01-01"])
+    kr_m2 = grab("kr_m2", lambda: fetch_dbnomics("IMF", "IFS", "M.KR.FDSB_XDC", session=session))
+    if kr_m2:
+        yoy, _, _ = monthly_yoy(kr_m2)
+        put(indicators, prev_ind, "kr_m2_yoy", yoy)
+
+    # 7) 달러 스테이블코인 시총 (DefiLlama)
+    put(indicators, prev_ind, "stablecoin",
+        grab("stablecoin", lambda: fetch_stablecoin_series(session=session)))
+
+    # 8) 연준 대차대조표 (H.4.1, 총자산 − 연결제거)
+    walcl_rows = grab("walcl", lambda: fetch_dbnomics("FED", "H41", "RESPPMA_N.WW", session=session))
+    if walcl_rows:
+        # H.4.1 원자료는 백만 달러 단위 → 차트 눈금($T)에 맞게 달러로 환산해 저장
+        put(indicators, prev_ind, "walcl", [{"d": p["d"], "v": p["v"] * 1e6} for p in walcl_rows])
+
+    # 9) 미국 vs 신흥국 (SPY ÷ EEM)
+    spy = grab("SPY", lambda: fetch_yahoo_long("SPY", session=session, now=now, start_year=2003))
+    eem = grab("EEM", lambda: fetch_yahoo_long("EEM", session=session, now=now, start_year=2003))
+    if spy and eem:
+        import bisect
+        e_days = [p["d"] for p in eem]
+        ratios = []
+        for p in spy:
+            i = bisect.bisect_right(e_days, p["d"]) - 1
+            if i >= 0 and eem[i]["v"]:
+                ratios.append({"d": p["d"], "v": round(p["v"] / eem[i]["v"], 4)})
+        put(indicators, prev_ind, "spy_eem", ratios)
+
+    # 10) 비트코인 MVRV Z-스코어 (Coin Metrics 로 자체 계산)
+    put(indicators, prev_ind, "mvrv_z", grab("mvrv_z", lambda: fetch_coinmetrics_mvrv(session=session)))
+
+    # 11) 보유 시리즈 재사용: HY 스프레드 · CNN 공포탐욕 · 종합위험도(주간)
+    hy_rows = data.get("series", {}).get("hy") or []
+    if hy_rows:
+        put(indicators, prev_ind, "hy", hy_rows)
+    cnn_rows = data.get("series", {}).get("cnn") or []
+    if cnn_rows:
+        put(indicators, prev_ind, "cnn", cnn_rows)
+    risk_rows = ((data.get("risk") or {}).get("relation") or {}).get("risk") or []
+    if risk_rows:
+        put(indicators, prev_ind, "risk", risk_rows)
+
+    # 12) 회색 음영 띠 (NBER 공식 침체 + S&P 500 15% 이상 급락)
+    prev_bands = prev.get("recessions") or []
+    bands = prev_bands
+    if spx_rows:
+        try:
+            bands = build_recession_bands(spx_rows)
+            mark("recessions", True)
+        except Exception as exc:  # noqa: BLE001
+            bands = prev_bands
+            mark("recessions", False, exc)
+
+    def span(series: dict) -> dict:
+        ts_ = (series or {}).get("t") or []
+        if not ts_:
+            return {}
+        d0 = (datetime(1970, 1, 1) + timedelta(days=int(ts_[0]))).strftime("%Y-%m-%d")
+        d1 = (datetime(1970, 1, 1) + timedelta(days=int(ts_[-1]))).strftime("%Y-%m-%d")
+        return {"start": d0, "end": d1, "n": len(ts_)}
+
+    meta = {
+        "generated_at": iso_utc(now),
+        "compression": f"최근 {OVERLAY_DAILY_YEARS}년 일간 · 이전 구간 주간 종가",
+        "source_notes": {
+            "indices": "Yahoo Finance (^GSPC · ^NDX · ^DJI)",
+            "vix_move": "Yahoo Finance (^VIX · ^MOVE)",
+            "spread": "US Treasury 일간 금리 CSV (10Y − 2Y)",
+            "spread_ff": "US Treasury 10Y − Fed H.15 연방기금 실효금리 (DBnomics 경유)",
+            "cli_yoy": "OECD Composite Leading Indicator (미국, DBnomics 경유) YoY",
+            "unemployment": "US BLS LNS14000000 (월간)",
+            "us_m2_yoy": "FRED H.6 M2 (DBnomics 경유) YoY",
+            "kr_m2_yoy": "IMF IFS 한국 광의통화(M.KR.FDSB_XDC) YoY",
+            "stablecoin": "DefiLlama 스테이블코인 시가총액(USD)",
+            "walcl": "FRED H.4.1 총자산 (DBnomics 경유)",
+            "spy_eem": "Yahoo Finance SPY ÷ EEM",
+            "mvrv_z": "Coin Metrics Community API 시가총액·MVRV 로 자체 계산",
+            "hy": "FRED BAMLH0A0HYM2 (보유 시리즈)",
+            "cnn": "CNN Fear & Greed (보유 시리즈)",
+            "risk": "종합위험도 주간 시계열 (보유)",
+        },
+        "spans": {k: span(v) for k, v in list(indices.items()) + list(indicators.items())},
+    }
+    overlay = {"indices": indices, "indicators": indicators, "recessions": bands, "meta": meta}
+    data["overlay"] = overlay
+    return overlay
+
+
+def _fmt_usd_short(v_usd: float) -> str:
+    """큰 달러 금액을 $6.74T / $310.5B 형태로."""
+    if v_usd is None:
+        return "—"
+    if abs(v_usd) >= 1e12:
+        return f"${v_usd / 1e12:.2f}T"
+    if abs(v_usd) >= 1e9:
+        return f"${v_usd / 1e9:.1f}B"
+    if abs(v_usd) >= 1e6:
+        return f"${v_usd / 1e6:.1f}M"
+    return f"${v_usd:,.0f}"
+
+
+def _kr_trillion(v_billion_krw: float) -> str:
+    """십억원 → 조원 표기 (예: 4,286,535.7 십억원 = 4,286.5조원)."""
+    if v_billion_krw is None:
+        return "—"
+    jo = v_billion_krw / 1000.0
+    return f"{jo:,.1f}조원"
+
+
+def _state_of_yoy(yoy: float | None, neutral: float = 0.5) -> tuple[str, str]:
+    if yoy is None:
+        return "unknown", "—"
+    if yoy > neutral:
+        return "expand", "확대"
+    if yoy < -neutral:
+        return "contract", "수축"
+    return "flat", "보합"
+
+
+def build_liquidity(data: dict, session: requests.Session | None = None,
+                    status: dict | None = None, now: datetime | None = None) -> dict:
+    """한·미 유동성 카드(data['liquidity']) — M1/M2 · 스테이블코인 시총 · MVRV Z · 연준 스탠스."""
+    session = session or default_session()
+    status = status if status is not None else {}
+    now = now or now_utc()
+    prev = data.get("liquidity") if isinstance(data.get("liquidity"), dict) else {}
+    prev_items = {it.get("id"): it for it in (prev.get("items") or []) if isinstance(it, dict)}
+
+    def mark(name: str, ok: bool, err: str = "") -> None:
+        status[f"liquidity:{name}"] = "ok" if ok else f"fallback: {str(err)[:120]}"
+
+    def grab(name: str, fn):
+        try:
+            rows = fn()
+            if not rows:
+                raise ValueError("empty")
+            mark(name, True)
+            return rows
+        except Exception as exc:  # noqa: BLE001
+            mark(name, False, exc)
+            return None
+
+    items: dict[str, dict] = {}
+
+    # --- 미국 M1/M2 (FRED H.6 via DBnomics) ---
+    us_defs = [("us_m1", "M1", "M1 (협의통화)", "FED", "H6_H6_M1", "M1.M"),
+               ("us_m2", "M2", "M2 (광의통화)", "FED", "H6_H6_M2", "M2.M")]
+    for item_id, short, name, prov, dset, code in us_defs:
+        rows = grab(f"us_{short}", lambda p=prov, d=dset, c=code: fetch_dbnomics(p, d, c, session=session))
+        if not rows:
+            continue
+        yoy_rows, yoy_val, yoy_date = monthly_yoy(rows)
+        last = rows[-1]
+        state, state_label = _state_of_yoy(yoy_val)
+        items[item_id] = {
+            "id": item_id, "region": "미국", "flag": "🇺🇸", "name": name, "short": short,
+            "value": round(last["v"], 2), "unit": "USD billions",
+            "display": _fmt_usd_short(last["v"] * 1e9),
+            "as_of": last["d"], "as_of_label": f"{last['d'][:4]}년 {int(last['d'][5:7])}월",
+            "yoy": round(yoy_val, 2) if yoy_val is not None else None,
+            "yoy_display": (f"{yoy_val:+.1f}%" if yoy_val is not None else "—"),
+            "yoy_as_of": yoy_date,
+            "state": state, "state_label": state_label,
+            "series": compact_series(yoy_rows[-60:], now=now, daily_years=99),
+            "balance_series": compact_series(rows[-60:], now=now, daily_years=99),
+            "source": f"FRED H.6 {short} (DBnomics 경유) · 월간 계절조정",
+            "ok": True, "partial": False,
+        }
+
+    # --- 한국 M1/M2: 최신 잔액은 한국은행 ECOS 키통계, M2 이력·YoY 는 IMF IFS ---
+    ecos = grab("ecos_keystat", lambda: [fetch_ecos_key_stats(session=session)])
+    ecos_stats = ecos[0] if ecos else None
+    kr_prev = (prev.get("items") or [])
+    kr_prev_by_region = {it.get("region"): it for it in kr_prev if it.get("region") == "한국"}
+    if ecos_stats:
+        for key, item_id, short, name in (("m1", "kr_m1", "M1", "M1 (협의통화, 평잔)"),
+                                           ("m2", "kr_m2", "M2", "M2 (광의통화, 평잔)")):
+            row = ecos_stats.get(key)
+            if not row:
+                continue
+            try:
+                v_bil = float(row.get("DATA_VALUE"))
+            except Exception:
+                continue
+            cycle = str(row.get("CYCLE") or "")
+            as_of = f"{cycle[:4]}-{cycle[4:6]}-01" if len(cycle) == 6 else ""
+            item = {
+                "id": item_id, "region": "한국", "flag": "🇰🇷", "name": name, "short": short,
+                "value": round(v_bil, 1), "unit": "KRW billions",
+                "display": _kr_trillion(v_bil),
+                "as_of": as_of,
+                "as_of_label": (f"{cycle[:4]}년 {int(cycle[4:6])}월" if len(cycle) == 6 else cycle),
+                "yoy": None, "yoy_display": "—", "yoy_as_of": None,
+                "state": "unknown", "state_label": "—",
+                "series": {"t": [], "v": []}, "balance_series": {"t": [], "v": []},
+                "source": "한국은행 ECOS 키통계(KeyStatisticList 샘플키) · 월간 평잔",
+                "ok": True, "partial": True,
+                "note": "최신 잔액만 공개 샘플키로 조회됩니다 — 전년비·이력은 한국은행 ECOS 인증키가 필요해요.",
+            }
+            items[item_id] = item
+
+    # 한국 M2 이력·YoY (IMF IFS)
+    kr_hist = grab("kr_m2", lambda: fetch_dbnomics("IMF", "IFS", "M.KR.FDSB_XDC", session=session))
+    if kr_hist:
+        yoy_rows, yoy_val, yoy_date = monthly_yoy(kr_hist)
+        state, state_label = _state_of_yoy(yoy_val)
+        if "kr_m2" in items:
+            it = items["kr_m2"]
+            it["yoy"] = round(yoy_val, 2) if yoy_val is not None else None
+            it["yoy_display"] = (f"{yoy_val:+.1f}%" if yoy_val is not None else "—")
+            it["yoy_as_of"] = yoy_date
+            it["yoy_as_of_label"] = (f"{yoy_date[:4]}년 {int(yoy_date[5:7])}월" if yoy_date else None)
+            it["state"] = state
+            it["state_label"] = state_label
+            it["series"] = compact_series(yoy_rows[-60:], now=now, daily_years=99)
+            it["balance_series"] = compact_series(kr_hist[-60:], now=now, daily_years=99)
+            it["source"] = "한국은행 ECOS 키통계(최신 잔액) · IMF IFS 한국 광의통화(이력·전년비)"
+            it["note"] = ("전년비·추이는 IMF IFS 공개 이력 기준(" + (it.get("yoy_as_of_label") or "—") +
+                          "까지)이라 최신 잔액 기준월과 시차가 있어요.")
+            it["partial"] = True
+        elif prev_items.get("kr_m2"):
+            fallback = dict(prev_items["kr_m2"])
+            fallback["stale"] = True
+            items["kr_m2"] = fallback
+
+    # --- 달러 스테이블코인 시총 (DefiLlama) ---
+    sc = grab("stablecoin", lambda: fetch_stablecoin_series(session=session))
+    if sc:
+        last = sc[-1]
+        year_ago = last["v"]
+        # 전년 동일(가장 가까운 이전 날짜) 대비 YoY
+        target = _parse_day(last["d"]) - timedelta(days=365)
+        yoy_val = None
+        for p in reversed(sc):
+            pd = _parse_day(p["d"])
+            if pd and pd <= target:
+                if p["v"]:
+                    yoy_val = (last["v"] / p["v"] - 1) * 100.0
+                break
+        state, state_label = _state_of_yoy(yoy_val)
+        items["stablecoin"] = {
+            "id": "stablecoin", "region": "글로벌", "flag": "🌐", "name": "달러 스테이블코인 시총", "short": "스테이블코인",
+            "value": round(last["v"], 0), "unit": "USD",
+            "display": _fmt_usd_short(last["v"]),
+            "as_of": last["d"], "as_of_label": last["d"],
+            "yoy": round(yoy_val, 2) if yoy_val is not None else None,
+            "yoy_display": (f"{yoy_val:+.1f}%" if yoy_val is not None else "—"),
+            "yoy_as_of": last["d"], "yoy_as_of_label": f"{last['d']} (1년 전 대비)",
+            "state": state, "state_label": state_label,
+            "series": compact_series(sc, now=now),
+            "balance_series": {"t": [], "v": []},
+            "source": "DefiLlama 스테이블코인 시가총액 (달러 페그 합산, 일간)",
+            "ok": True, "partial": False,
+            "note": "USDT·USDC 등 달러 연동 스테이블코인의 총 시가총액 — 달러 유동성의 민간 확장을 보여줘요.",
+        }
+    elif prev_items.get("stablecoin"):
+        items["stablecoin"] = dict(prev_items["stablecoin"], stale=True)
+
+    # --- 연준 스탠스: 대차대조표(H.4.1) + 기준금리(연방기금 실효금리 H.15) ---
+    walcl_rows = grab("walcl", lambda: fetch_dbnomics("FED", "H41", "RESPPMA_N.WW", session=session))
+    ff_rows = grab("fedfunds", lambda: fetch_dbnomics("FED", "H15", "RIFSPFF_N.D", session=session))
+    fed = dict(prev.get("fed") or {})
+    if walcl_rows and len(walcl_rows) >= 14:
+        last = walcl_rows[-1]
+        val = last["v"] * 1e6  # millions USD → USD
+        w13 = walcl_rows[-14]["v"] * 1e6
+        chg13 = val - w13
+        chg13_pct = (chg13 / w13 * 100.0) if w13 else None
+        # 1년 전(약 52주) 대비
+        yoy_val = None
+        target = _parse_day(last["d"]) - timedelta(days=365)
+        for p in reversed(walcl_rows):
+            pd = _parse_day(p["d"])
+            if pd and pd <= target:
+                yoy_val = (val / (p["v"] * 1e6) - 1) * 100.0 if p["v"] else None
+                break
+        fed["walcl"] = {
+            "value": round(val, 0), "display": _fmt_usd_short(val),
+            "as_of": last["d"], "as_of_label": f"{last['d']} (주간 수요일 기준)",
+            "change_13w": round(chg13, 0), "change_13w_display": _fmt_usd_short(abs(chg13)).replace("$", ("−$" if chg13 < 0 else "+$")),
+            "change_13w_pct": round(chg13_pct, 2) if chg13_pct is not None else None,
+            "yoy": round(yoy_val, 2) if yoy_val is not None else None,
+            "yoy_display": (f"{yoy_val:+.1f}%" if yoy_val is not None else "—"),
+            "series": compact_series(walcl_rows[-320:], now=now, daily_years=99),
+            "source": "Federal Reserve H.4.1 총자산(연결제거) · 주간 · DBnomics 경유",
+            "ok": True,
+        }
+    if ff_rows and len(ff_rows) >= 30:
+        last = ff_rows[-1]
+        # 최근 6개월(약 126 영업일) 변화
+        base = ff_rows[-min(len(ff_rows), 127)]
+        diff6 = last["v"] - base["v"]
+        if diff6 <= -0.24:
+            direction, direction_label = "cut", "인하 기조"
+        elif diff6 >= 0.24:
+            direction, direction_label = "hike", "인상 기조"
+        else:
+            direction, direction_label = "hold", "동결 기조"
+        fed["policy_rate"] = {
+            "value": round(last["v"], 2), "display": f"{last['v']:.2f}%",
+            "as_of": last["d"], "as_of_label": f"{last['d']} (일간)",
+            "change_6m": round(diff6, 2), "change_6m_display": f"{diff6:+.2f}%p",
+            "direction": direction, "direction_label": direction_label,
+            "series": compact_series(ff_rows[-1800:], now=now),
+            "source": "Federal Reserve H.15 연방기금 실효금리 · 일간 · DBnomics 경유",
+            "ok": True,
+        }
+    # 스탠스 판정: 대차대조표 13주 변화 + 기준금리 방향
+    stance = "unknown"
+    stance_label = "판단 보류"
+    w13p = (fed.get("walcl") or {}).get("change_13w_pct")
+    if w13p is not None:
+        if w13p <= -0.3:
+            stance, stance_label = "qt", "QT(양적긴축)"
+        elif w13p >= 0.3:
+            stance, stance_label = "qe", "QE(양적완화)"
+        else:
+            stance, stance_label = "neutral", "중립(대차대조표 유지)"
+    fed["stance"] = stance
+    fed["stance_label"] = stance_label
+    parts = []
+    if fed.get("walcl"):
+        w = fed["walcl"]
+        parts.append(f"대차대조표 {w['display']} ({w['as_of_label'][:10]}, 최근 13주 {w['change_13w_display']})")
+    if fed.get("policy_rate"):
+        p = fed["policy_rate"]
+        parts.append(f"기준금리 {p['display']} ({p['as_of']}, 최근 6개월 {p['change_6m_display']} · {p['direction_label']})")
+    fed["summary"] = (f"연준 스탠스: {stance_label}" + ((" — " + " · ".join(parts)) if parts else ""))
+    fed["generated_at"] = iso_utc(now)
+
+    # --- 비트코인 MVRV Z-스코어 ---
+    mvrv_prev = prev.get("mvrv") if isinstance(prev.get("mvrv"), dict) else None
+    mvrv_rows = grab("mvrv_z", lambda: fetch_coinmetrics_mvrv(session=session))
+    if mvrv_rows:
+        last = mvrv_rows[-1]
+        z = last["v"]
+        if z >= 7:
+            zone_key, zone_label = "danger", "과열 위험 구간 (7 이상)"
+        elif z < 0:
+            zone_key, zone_label = "low", "과매도 구간 (0 미만)"
+        elif z < 0.5:
+            zone_key, zone_label = "near_low", "과매도 경계 (0 부근)"
+        else:
+            zone_key, zone_label = "neutral", "중립 구간 (0.5 ~ 7)"
+        mvrv = {
+            "ok": True, "value": round(z, 4), "display": f"{z:.2f}",
+            "as_of": last["d"], "as_of_label": f"{last['d']} 기준",
+            "zone": zone_key, "zone_label": zone_label,
+            "series": compact_series(mvrv_rows[-1500:], now=now),
+            "source": "Coin Metrics Community API (BTC 시가총액 · MVRV 비율) 로 자체 계산",
+            "formula": "MVRV Z = (시가총액 − 실현시가총액) ÷ 시가총액 표준편차(2010년 이후 누적)",
+            "link": MVRV_LINK,
+            "link_label": "LookIntoBitcoin MVRV Z-Score 차트(무료)",
+        }
+    elif mvrv_prev:
+        mvrv = dict(mvrv_prev, stale=True)
+    else:
+        mvrv = {"ok": False, "zone": "unknown", "zone_label": "데이터 준비 중", "link": MVRV_LINK,
+                "link_label": "LookIntoBitcoin MVRV Z-Score 차트(무료)"}
+
+    ordered_ids = ["us_m1", "us_m2", "kr_m1", "kr_m2", "stablecoin"]
+    ordered = []
+    for item_id in ordered_ids:
+        if item_id in items:
+            ordered.append(items[item_id])
+        elif item_id in prev_items:
+            ordered.append(dict(prev_items[item_id], stale=True))
+    liquidity = {
+        "generated_at": iso_utc(now),
+        "fed": fed,
+        "items": ordered,
+        "mvrv": mvrv,
+        "notes": [
+            "M1(협의통화)·M2(광의통화)는 각국 중앙은행이 발표하는 월간 평잔 기준이며, 전년동월비(YoY)가 플러스면 유동성 확대, 마이너스면 수축으로 표시합니다.",
+            "미국 수치는 FRED H.6 를 DBnomics 공개 미러로 받았습니다(FRED 원사이트는 이 환경에서 응답 시간 초과).",
+            "한국은행 ECOS 는 공개 샘플키로 키통계(최신 잔액)만 조회되어, 한국 M1 은 전년비·이력이 비어 있습니다. 한국 M2 이력·전년비는 IMF IFS 공개 시리즈로 보강했습니다.",
+            "스테이블코인 시총은 DefiLlama 달러 페그 합산이며, MVRV Z-스코어는 Coin Metrics 무료 공개 데이터로 표준식을 계산한 값입니다(투자 판단 참고용).",
+        ],
+    }
+    data["liquidity"] = liquidity
+    return liquidity
+
+
+def update_overlay_liquidity(data: dict, session: requests.Session | None = None,
+                             status: dict | None = None, now: datetime | None = None) -> dict:
+    """18차 겹쳐보기 장기 시계열 + 한·미 유동성 데이터를 갱신한다."""
+    status = status if status is not None else {}
+    build_overlay(data, session=session, status=status, now=now)
+    build_liquidity(data, session=session, status=status, now=now)
+    return status
+
+
 def _ytd_view(items: list[dict], name_fn, sector_fn, total: int, note_prefix: str,
               as_of: str | None, as_of_label: str, extra: str = "") -> dict | None:
     """추적 중인 종목 목록에서 실제 YTD 수익률 순위(위·아래)를 계산한다."""
@@ -3703,6 +4657,7 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
     update_indicators(data, session=session, status=status, sleep=sleep)
     update_macro(data, session=session, status=status, sleep=sleep)
     update_margin_debt(data, session=session, status=status)
+    update_overlay_liquidity(data, session=session, status=status, now=now)
     if not skip_leaders:
         update_leaders(data, session=session, status=status, sleep=sleep)
         update_fundamentals(data, session=session, status=status, sleep=sleep)
