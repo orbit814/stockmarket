@@ -3068,9 +3068,9 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert "function navItems()" in app and '$$("#top-nav [data-nav-tab][data-nav-sub]")' in app
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
-    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-16 (16차)
-    assert 'href="assets/style.css?v=20261231-16"' in html
-    assert 'src="assets/app.js?v=20261231-16"' in html
+    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
+    assert 'href="assets/style.css?v=20261231-17"' in html
+    assert 'src="assets/app.js?v=20261231-17"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3553,13 +3553,143 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
                   ".rot-group.dim", "table-layout: fixed", ".rt-cell.top", "@media (max-width: 700px)", ".rt-mw { display: none; }"):
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
-    # 8) 캐시 방지 쿼리 16차
-    assert 'href="assets/style.css?v=20261231-16"' in html
-    assert 'src="assets/app.js?v=20261231-16"' in html
+    # 8) 캐시 방지 쿼리 17차
+    assert 'href="assets/style.css?v=20261231-17"' in html
+    assert 'src="assets/app.js?v=20261231-17"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("16차 업그레이드", "섹터 로테이션", "RRG", "RS-Ratio", "RS-Momentum", "4국면",
                   "바통 터치", "4주 / 8주 / 12주", "6개월 / 1년", "사이버보안"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 17차: 🔄 RRG 지도 깔끔하게 개편 — 기본은 점·라벨만, 선택 섹터 1개 궤적, 과거 시점 스냅샷
+# ---------------------------------------------------------------------------
+def test_rotation_snapshot_points_on_real_daily_data():
+    """17차: 과거 시점 스냅샷(4·8·12주 전 = 20·40·60거래일 전)의 좌표·국면·수익률이
+    미국 20개·한국 9개 모두 유효하고, 지금과 다른 국면 구성을 보인다(시점 전환이 실제로 점을 옮긴다)."""
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    closes = data["daily"]["closes"]
+    dates = data["daily"]["dates"]
+    assert "const ROT_SNAP_WEEK_STEP = 5;" in app
+    us = _parse_rot_groups(app, "ROT_GROUPS_US")
+    kr = _parse_rot_groups(app, "ROT_GROUPS_KR")
+    for groups, market, bench in ((us, "US", "SPY"), (kr, "KR", "069500.KS")):
+        axis = dates[market]
+        before = after = None
+        for g in groups:
+            comp = _rot_composite(closes, axis, g["symbols"])
+            ratio, mom, last = _rot_rrg(comp, closes[bench])
+            for w in (0, 4, 8, 12):
+                t = last - 5 * w
+                assert ratio[t] is not None and mom[t] is not None, (market, g["key"], w)
+                assert 60 < ratio[t] < 160 and 60 < mom[t] < 140, (market, g["key"], w, ratio[t], mom[t])
+                # 그 시점의 1개월·3개월 수익률 기준점이 존재한다
+                assert comp[t - 21] and comp[t - 63], (market, g["key"], w)
+                if w == 0:
+                    before = before or []
+                    before.append(_rot_quad(ratio[t], mom[t]))
+                if w == 12:
+                    after = after or []
+                    after.append(_rot_quad(ratio[t], mom[t]))
+        # 지금과 12주 전의 국면 배치가 달라진다 — 스냅샷 전환이 의미 있는 비교가 된다
+        assert before != after, market
+        assert any(a != b for a, b in zip(before, after)), market
+    # 미국: 12주 전 '쉬는 중'이던 사이버보안이 지금 '주도', 12주 전 '주도'던 반도체가 지금 '소외'
+    us_axis = dates["US"]
+    def _quad_at(group_key, w):
+        g = [x for x in us if x["key"] == group_key][0]
+        comp = _rot_composite(closes, us_axis, g["symbols"])
+        ratio, mom, last = _rot_rrg(comp, closes["SPY"])
+        return _rot_quad(ratio[last - 5 * w], mom[last - 5 * w])
+    assert _quad_at("cyber", 0) == "leading" and _quad_at("cyber", 12) == "weakening"
+    assert _quad_at("semis", 12) == "leading" and _quad_at("semis", 0) == "improving"
+    # 한국: 8주 전 '주도'던 반도체가 지금 '소외'
+    kr_axis = dates["KR"]
+    kr_semis = [x for x in kr if x["key"] == "kr_semis"][0]
+    comp = _rot_composite(closes, kr_axis, kr_semis["symbols"])
+    ratio, mom, last = _rot_rrg(comp, closes["069500.KS"])
+    assert _rot_quad(ratio[last - 40], mom[last - 40]) == "leading"
+    assert _rot_quad(ratio[last], mom[last]) == "lagging"
+
+
+def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    # 1) 기본값: 꼬리 '없음'(점·라벨만) · 시점 '지금'
+    assert 'rotTail: "none"' in app and 'rotSnap: "now"' in app
+    for token in ('{ key: "none", label: "없음", weeks: 0 }',
+                  'const ROT_SNAPS = [', '{ key: "now", label: "지금", weeks: 0 }',
+                  '{ key: "4w", label: "4주 전", weeks: 4 }', '{ key: "8w", label: "8주 전", weeks: 8 }',
+                  '{ key: "12w", label: "12주 전", weeks: 12 }',
+                  "ROT_FOCUS_TAIL_WEEKS = 12", "ROT_SNAP_WEEK_STEP = 5",
+                  "function rotSnapWeeks(", "function rotSnapOf(", "function rotPointAt(", "function rotTailPoints("):
+        assert token in app, token
+    # 기본 꼬리 '없음'일 때 rotTailWeeks() 가 12주로 폴백하지 않고 0을 돌려준다
+    tail_fn = app[app.index("function rotTailWeeks()"):app.index("function rotSnapWeeks()")]
+    assert "ROT_TAILS[0]" in tail_fn and "ROT_TAILS[2]" not in tail_fn
+    # 2) 모델: 시점 스냅샷 위치(pt) · 꼬리는 전체 길이 또는 선택한 섹터 1개만
+    for token in ("const t = c.last >= 0 ? c.last - ROT_SNAP_WEEK_STEP * snapWeeks : -1;",
+                  "const fw = weeks > 0 ? weeks : (focusKey === g.key ? ROT_FOCUS_TAIL_WEEKS : 0);",
+                  "pt: t, x: pt.x, y: pt.y, quad: pt.quad, m1: pt.m1, m3: pt.m3",
+                  "snapWeeks: snapWeeks, snapLabel: snap.label",
+                  "snapDate: groups.length ? groups[0].date : dates[dates.length - 1]",
+                  "focusWeeks: weeks > 0 ? weeks : ROT_FOCUS_TAIL_WEEKS"):
+        assert token in app, token
+    # 3) 차트: 꼬리 없음·선택 없음이면 점·라벨만(선 0개) — 축도 점 범위만, 점·라벨 여백 확대
+    for token in ("const clean = m.weeks === 0 && !focus;", "const dotR = clean ? 6.4 : 5.2;",
+                  "if (!clean) (g.tail || []).forEach(p => acc(p.x, p.y));",
+                  "function rotLabelLayout(groups, px, py, L, T, W, H, focus, dotR)",
+                  "const R0 = isNum(dotR) ? dotR : 6;", "const radii = [R0 + 5, R0 + 13, R0 + 23, R0 + 35, R0 + 49, R0 + 65, R0 + 83];",
+                  "leader: r > R0 + 8",
+                  "isFocus ? 2.4 : 1.6", "isFocus ? 0.95 : 0.58", "isFocus ? 2.3 : 2",
+                  "const rDot = isFocus ? (clean ? 7.6 : 6.2) : dotR;",
+                  '(clean ? " · 점과 라벨만 표시" : "")'):
+        assert token in app, token
+    # 4) 컨트롤: 시점·꼬리 분리 버튼줄 + 스냅샷 배너 + 안내 문구
+    for token in ('data-action="rot-snap"', 'data-action="rot-tail"', 'data-action="rot-market"',
+                  'aria-label="지도 시점"', 'aria-label="궤적 기간"', 'id="rot-snap-banner"',
+                  "rot-snap-banner", "rot-snap-now", "지금으로 ↩", "모든 점·궤적·요약이 그 시점 기준입니다",
+                  "점·섹터 칩을 클릭/탭하면 그 섹터만 강조", "선택한 섹터만",
+                  "action === \"rot-snap\"", "ROT_SNAPS.some(s => s.key === v)"):
+        assert token in app, token
+    # 기본 꼬리 legend 문구가 없을 때(꼬리 없음)는 '꼬리 = 최근' 줄을 띄우지 않는다
+    body_fn = app[app.index("function rotRrgBodyHtml()"):app.index("/* ------------------------------ 바통 터치 타임라인")]
+    assert "const tailOn = m.weeks > 0 || !!focus;" in body_fn
+    assert "const snapOn = m.snapWeeks > 0;" in body_fn
+    # 5) 4국면 요약 카드도 선택한 시점과 연동 — 기준 배지·문구
+    for token in ("const snapOn = m.snapWeeks > 0;", "rot-sum-when", "그때 주도", "지금 주도",
+                  "시점 기준일 ", "그 시점 기준 1개월 수익률"):
+        assert token in app, token
+    # 툴팁·강조 바도 스냅샷 시점을 밝힌다
+    for token in ("<span>시점</span>", "function rotFocusBarHtml(g)", "rotSnapOf()"):
+        assert token in app, token
+    # 6) 대표 종목 1개월 수익률은 그 시점의 일간 종가로 계산한다(현재 leaders 수익률 고정 아님)
+    reps_fn = app[app.index("function rotReps(g, limit)"):app.index("/* ------------------------------ RRG 차트 (SVG)")]
+    assert "const ret1At = sym =>" in reps_fn and "const a = arr[t - 21], b = arr[t];" in reps_fn
+    assert "it.ret.m1" not in reps_fn
+    # 7) 선택/해제 클릭은 지도를 다시 그려 선택 섹터 1개의 궤적을 붙였다 뗀다
+    for handler in ('action === "rot-snap"', 'action === "rot-focus"', 'action === "rot-focus-clear"'):
+        assert handler in app, handler
+    focus_handler = app[app.index('if (action === "rot-focus") {'):app.index('if (action === "rot-focus-clear") {')]
+    assert "refreshRotation();" in focus_handler
+    # 8) 반응형 CSS — 시점/꼬리 줄 분리 · 모바일에서 한 줄씩 · 스냅샷 배너
+    for token in (".rot-ctl-row", ".rot-seg", ".rot-snap-banner", ".rot-snap-now", ".rot-lg-dot.snap", ".rot-sum-when",
+                  ".rot-seg { width: 100%; }", ".rot-seg > .seg button { flex: 1 1 0;"):
+        assert token in css, token
+    assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
+    # 9) 캐시 방지 쿼리 17차
+    assert 'href="assets/style.css?v=20261231-17"' in html
+    assert 'src="assets/app.js?v=20261231-17"' in html
+
+
+def test_readme_documents_seventeenth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("17차 업그레이드", "꼬리 없음", "점·라벨", "4주 전", "8주 전", "12주 전",
+                  "시점", "선택한 섹터", "20261231-17"):
         assert token in readme, token

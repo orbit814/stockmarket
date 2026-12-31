@@ -1216,8 +1216,15 @@ table.tbl th, table.tbl td { word-break: keep-all; overflow-wrap: break-word; }
 .rot-card, .rot-summary-card, .rot-tl-card { overflow: hidden; }
 .rot-tag { font-size: 10px; font-weight: 800; letter-spacing: .06em; color: var(--brand); background: var(--brand-soft); border-radius: 999px; padding: 2px 7px; }
 .rot-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
-.rot-tail-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.rot-ctl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; max-width: 100%; }
+.rot-seg { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .rot-ctl-note { flex: 1 1 240px; min-width: 0; }
+.rot-snap-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 auto 8px; max-width: 600px; padding: 7px 10px; border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; border-radius: 12px; font-size: 12px; font-weight: 600; line-height: 1.45; }
+.rot-snap-banner b { font-weight: 800; }
+.rot-snap-banner .note { flex: 1 1 160px; min-width: 0; margin: 0; }
+.rot-snap-now { margin-left: auto; white-space: nowrap; }
+.rot-lg-dot.snap { background: #64748b; }
+.rot-sum-when { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 3px; }
 .rot-map-wrap { position: relative; width: 100%; max-width: 600px; margin: 0 auto; }
 .rot-map { width: 100%; }
 .rot-svg { display: block; width: 100%; height: auto; }
@@ -1289,6 +1296,15 @@ table.tbl th, table.tbl td { word-break: keep-all; overflow-wrap: break-word; }
 .rot-sum-note { margin: 8px 0 0; }
 @media (max-width: 980px) { .rot-sum-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .rot-sum-grid { grid-template-columns: minmax(0, 1fr); } }
+/* 17차: 모바일(390px)에서 시점·꼬리 줄을 한 줄씩 꿐고 버튼을 넓게 — 버튼 줄이 어지럽게 감기지 않는다 */
+@media (max-width: 600px) {
+  .rot-ctl { gap: 6px 8px; }
+  .rot-ctl-row { width: 100%; }
+  .rot-seg { width: 100%; }
+  .rot-seg > .seg { flex: 1 1 auto; }
+  .rot-seg > .seg button { flex: 1 1 0; text-align: center; padding-left: 4px; padding-right: 4px; }
+  .rot-snap-banner { font-size: 11.5px; }
+}
 
 /* 바통 터치 타임라인 */
 .rot-tl-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
