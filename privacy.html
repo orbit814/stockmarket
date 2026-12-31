@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#4f46e5">
+<meta name="description" content="마켓 펄스 개인정보처리방침 · 투자 정보 면책 고지 — 회원가입·로그인 없음, 서버 DB에 개인정보 미저장, 브라우저 localStorage 사용 안내, 향후 Google Analytics·AdSense 쿠키 사용 가능 안내와 거부 방법, 데이터 출처, 문의 창구.">
+<title>개인정보처리방침 · 면책 고지 — 마켓 펄스</title>
+<link rel="canonical" href="https://orbit814.github.io/stockmarket/privacy.html">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20261231-22">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20261231-22">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+:root {
+  --brand: #4f46e5;
+  --brand-600: #4338ca;
+  --brand-soft: #eef2ff;
+  --brand-line: #c7d2fe;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --line: #e2e8f0;
+  --line-soft: #f1f5f9;
+  --ink: #0f172a;
+  --ink-2: #1e293b;
+  --muted: #64748b;
+  --muted-2: #94a3b8;
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --warn-line: #fde68a;
+  --good: #16a34a;
+  --good-soft: #dcfce7;
+  --radius: 16px;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .04);
+  --shadow-md: 0 10px 28px -14px rgba(15, 23, 42, .22);
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink-2);
+  font-family: "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--brand-600); text-decoration: none; }
+a:hover { text-decoration: underline; }
+img { max-width: 100%; height: auto; }
+
+.topbar {
+  position: sticky; top: 0; z-index: 10;
+  background: rgba(255, 255, 255, .94);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+}
+.topbar-in {
+  max-width: 900px; margin: 0 auto; min-height: 56px; padding: 8px 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.brand { display: inline-flex; align-items: center; gap: 8px; min-width: 0; text-decoration: none; }
+.brand-icon { width: 34px; height: 34px; border-radius: 11px; flex: 0 0 auto; box-shadow: 0 1px 3px rgba(79, 70, 229, .35); display: block; }
+.brand-text { display: flex; flex-direction: column; line-height: 1.12; min-width: 0; }
+.brand-name { font-size: 15px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); white-space: nowrap; }
+.brand-sub { font-size: 9px; font-weight: 800; letter-spacing: .16em; color: var(--muted-2); white-space: nowrap; }
+.back-btn {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  padding: 7px 12px; border-radius: 999px;
+  background: var(--brand-soft); border: 1px solid var(--brand-line); color: var(--brand);
+  font-size: 12.5px; font-weight: 700; line-height: 1.2; white-space: nowrap;
+  transition: background .15s, border-color .15s;
+}
+.back-btn:hover { background: #e0e7ff; border-color: #a5b4fc; color: var(--brand-600); text-decoration: none; }
+
+.wrap { max-width: 900px; margin: 0 auto; padding: 18px 14px 40px; }
+
+.hero {
+  position: relative; overflow: hidden;
+  background: linear-gradient(135deg, #4f46e5 0%, #6d28d9 55%, #7c3aed 100%);
+  color: #fff; border-radius: 20px; padding: 26px 22px 24px;
+  box-shadow: var(--shadow-md);
+}
+.hero::after {
+  content: ""; position: absolute; right: -60px; top: -60px; width: 220px; height: 220px;
+  background: radial-gradient(circle, rgba(255,255,255,.18) 0%, rgba(255,255,255,0) 70%);
+  pointer-events: none;
+}
+.hero-fox { width: 52px; height: 52px; border-radius: 16px; display: block; margin-bottom: 12px; box-shadow: 0 4px 12px rgba(15, 23, 42, .25); }
+.hero h1 { margin: 0 0 6px; font-size: clamp(21px, 5.2vw, 28px); line-height: 1.28; letter-spacing: -.02em; font-weight: 800; }
+.hero p { margin: 0; color: rgba(255, 255, 255, .88); font-size: 12.5px; }
+.hero-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.hero-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 10px; border-radius: 999px;
+  background: rgba(255, 255, 255, .16); border: 1px solid rgba(255, 255, 255, .3);
+  font-size: 11.5px; font-weight: 700; color: #fff; white-space: nowrap;
+}
+
+.brief {
+  margin-top: 14px; display: grid; grid-template-columns: 1fr; gap: 10px;
+}
+.brief-card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px 16px; box-shadow: var(--shadow);
+}
+.brief-card b { display: block; font-size: 13px; color: var(--ink); margin-bottom: 2px; }
+.brief-card span { font-size: 12.5px; color: var(--muted); }
+
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 20px 18px; box-shadow: var(--shadow); margin-top: 14px;
+}
+.card h2 {
+  margin: 0 0 10px; font-size: 16.5px; line-height: 1.35; letter-spacing: -.01em; color: var(--ink);
+  display: flex; align-items: flex-start; gap: 8px;
+}
+.card h2 .num-badge {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 26px; height: 26px; padding: 0 7px; border-radius: 9px;
+  background: var(--brand-soft); border: 1px solid var(--brand-line); color: var(--brand);
+  font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
+}
+.card h3 { margin: 16px 0 6px; font-size: 13.5px; color: var(--ink); letter-spacing: -.01em; }
+.card p { margin: 6px 0; font-size: 13.5px; color: var(--ink-2); }
+.card ul, .card ol { margin: 6px 0 6px; padding-left: 20px; font-size: 13.5px; }
+.card li { margin: 5px 0; }
+.card li > b { color: var(--ink); }
+.card .note { font-size: 12px; color: var(--muted); }
+
+dl.kv { margin: 8px 0 0; display: grid; grid-template-columns: 1fr; gap: 8px; }
+dl.kv > div {
+  background: var(--bg); border: 1px solid var(--line-soft); border-radius: 12px; padding: 10px 12px;
+}
+dl.kv dt { font-size: 12.5px; font-weight: 800; color: var(--ink); margin-bottom: 2px; }
+dl.kv dd { margin: 0; font-size: 13px; color: var(--ink-2); }
+
+.callout {
+  margin: 10px 0 0; padding: 12px 14px; border-radius: 12px;
+  background: var(--warn-soft); border: 1px solid var(--warn-line); color: #78350f;
+  font-size: 13px; font-weight: 700;
+}
+.callout.good { background: var(--good-soft); border-color: #86efac; color: #14532d; }
+.callout.plain { background: var(--brand-soft); border-color: var(--brand-line); color: #312e81; font-weight: 600; }
+
+.tag {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  background: var(--brand-soft); border: 1px solid var(--brand-line); color: var(--brand);
+  font-size: 11px; font-weight: 800; white-space: nowrap;
+}
+
+.btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.pill-link {
+  display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px; border-radius: 999px;
+  background: var(--brand-soft); border: 1px solid var(--brand-line); color: var(--brand);
+  font-size: 12.5px; font-weight: 700; line-height: 1.2; white-space: nowrap;
+}
+.pill-link:hover { background: #e0e7ff; border-color: #a5b4fc; color: var(--brand-600); text-decoration: none; }
+.pill-link.ghost { background: var(--surface); border-color: var(--line); color: var(--ink-2); }
+.pill-link.ghost:hover { background: var(--bg); border-color: #cbd5e1; }
+
+.site-footer {
+  margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line);
+  font-size: 11.5px; color: var(--muted-2); line-height: 1.6;
+}
+.site-footer p { margin: 0; }
+.site-footer .footer-cta { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.footer-beta { font-size: 11.5px; font-weight: 700; color: var(--muted-2); }
+
+@media (min-width: 720px) {
+  .wrap { padding: 26px 20px 48px; }
+  .hero { padding: 34px 32px 30px; }
+  .brief { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .card { padding: 24px 26px; }
+  dl.kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .brand-sub { display: none; }
+  .back-btn { padding: 7px 10px; font-size: 12px; }
+  .hero { padding: 20px 16px 20px; }
+  .card { padding: 16px 14px; }
+  .card h2 { font-size: 15.5px; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="./" aria-label="마켓 펄스 홈으로">
+      <img class="brand-icon" src="assets/favicon.svg?v=20261231-22" alt="마켓 펄스 · 펄스 폭스" width="34" height="34">
+      <span class="brand-text">
+        <span class="brand-name">마켓 펄스</span>
+        <span class="brand-sub">MARKET PULSE</span>
+      </span>
+    </a>
+    <a class="back-btn" href="./" title="마켓 펄스 메인 화면으로 돌아가기">← 마켓 펄스로 돌아가기</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero" aria-label="개인정보처리방침 · 면책 고지 안내">
+    <img class="hero-fox" src="assets/favicon.svg?v=20261231-22" alt="펄스 폭스" width="52" height="52">
+    <h1>📜 개인정보처리방침 · 면책 고지</h1>
+    <p>시행일 2026년 12월 31일 · 최종 개정 2026년 12월 31일 · 마켓 펄스(orbit814.github.io/stockmarket) 오픈베타</p>
+    <div class="hero-chips">
+      <span class="hero-chip">🙅 회원가입·로그인 없음</span>
+      <span class="hero-chip">🗄️ 서버 DB에 개인정보 미저장</span>
+      <span class="hero-chip">⚠️ 투자 권유 아님</span>
+    </div>
+  </section>
+
+  <section class="brief" aria-label="핵심 요약">
+    <div class="brief-card"><b>🙅 회원가입 · 로그인 없음</b><span>이름·이메일·전화번호 같은 계정 정보를 받지 않습니다.</span></div>
+    <div class="brief-card"><b>🗄️ 서버 DB에 개인정보 미저장</b><span>마켓 펄스는 별도 서버 없이 정적 페이지로만 동작합니다.</span></div>
+    <div class="brief-card"><b>💾 설정은 내 브라우저에만</b><span>관심종목·포트폴리오 설정은 이용자 기기의 localStorage에만 저장됩니다.</span></div>
+  </section>
+
+  <section class="card" id="collect">
+    <h2><span class="num-badge">1</span>수집 항목 및 저장 위치</h2>
+    <p>마켓 펄스는 <b>회원가입·로그인이 없는</b> 무료 정보 대시보드이며, 운영자는 이용자의 개인정보를 <b>수집하거나 서버 DB에 저장하지 않습니다.</b></p>
+    <dl class="kv">
+      <div>
+        <dt>계정 정보 — 수집하지 않음</dt>
+        <dd>회원가입·로그인 절차가 없어 이름, 이메일, 전화번호, 비밀번호 등을 받지 않습니다.</dd>
+      </div>
+      <div>
+        <dt>서버 DB — 저장하지 않음</dt>
+        <dd>운영 서버·데이터베이스가 없고, 기기에 입력한 관심종목·포트폴리오는 서버로 전송되지 않습니다.</dd>
+      </div>
+      <div>
+        <dt>브라우저 저장소(localStorage) — 이용자 기기에만 저장</dt>
+        <dd>관심종목, 포트폴리오·백테스트 설정, 화면 설정 등은 브라우저의 <code>localStorage</code>에만 저장되며 외부로 보내지 않습니다. 브라우저의 '사이트 데이터 삭제'로 언제든 지울 수 있습니다.</dd>
+      </div>
+      <div>
+        <dt>호스팅 접속 기록 — GitHub Pages</dt>
+        <dd>이 사이트는 GitHub Pages로 호스팅됩니다. 페이지를 열 때 접속 IP·브라우저 정보 등이 호스팅 사업자(GitHub, 미국)의 서버 로그에 남을 수 있으며, 이는 GitHub의 개인정보처리방침을 따릅니다.</dd>
+      </div>
+    </dl>
+    <p class="note">※ 데이터 파일(data/market_data.json)은 누구나 같은 공개 파일을 내려받는 방식이라, 이용자별 정보가 담기지 않습니다.</p>
+  </section>
+
+  <section class="card" id="localstorage">
+    <h2><span class="num-badge">2</span>브라우저 저장소(localStorage) 이용 안내</h2>
+    <p>마켓 펄스는 편의 기능(관심종목 · 포트폴리오 · 전략 설정 등)을 위해 이용자 브라우저의 <code>localStorage</code>만 사용합니다.</p>
+    <ul>
+      <li><b>저장 위치</b>: 이용자 기기의 브라우저. 운영자나 제3자에게 전송되지 않습니다.</li>
+      <li><b>저장 항목</b>: 관심종목 목록, 포트폴리오·백테스트 입력값, 화면 설정 등 이용자가 직접 입력한 값.</li>
+      <li><b>삭제 방법</b>: 브라우저 설정 → 개인정보 보호/사이트 데이터 → 이 사이트의 데이터 삭제, 또는 브라우저 시크릿 창 이용. 삭제하면 저장된 관심종목·설정이 초기화됩니다.</li>
+      <li><b>쿠키 아님</b>: localStorage 값은 서버로 전송되지 않으며, 기본 상태에서는 자체 쿠키도 사용하지 않습니다.</li>
+    </ul>
+  </section>
+
+  <section class="card" id="cookies">
+    <h2><span class="num-badge">3</span>쿠키 · 방문 통계 · 광고 (향후 사용 가능)</h2>
+    <p><span class="tag">현재</span> 마켓 펄스는 기본 상태에서 자체 쿠키를 사용하지 않고, 방문자 통계(Google Analytics)나 광고(Google AdSense) 스크립트도 <b>불러오지 않습니다.</b> 설정값이 비어 있으면 관련 요청이 전혀 나가지 않습니다.</p>
+    <h3>향후 Google Analytics · Google AdSense 를 켤 경우</h3>
+    <ul>
+      <li><b>Google Analytics(GA4)</b>: 방문 수·유입 경로 같은 이용 통계를 확인하기 위해 Google 이 쿠키와 기기 식별자를 사용할 수 있습니다.</li>
+      <li><b>Google AdSense</b>: 광고 게재를 위해 Google 및 광고 파트너가 쿠키·기기 식별자를 사용할 수 있으며, 맞춤형 광고를 위해 이전 방문 기록 등 관심 기반 정보가 이용될 수 있습니다.</li>
+      <li>운영자는 해당 도구를 켜는 경우 이 페이지의 내용을 갱신해 알립니다. 도구가 켜지지 않은 상태에서는 Google 의 쿠키·광고 요청이 발생하지 않습니다.</li>
+    </ul>
+    <h3>쿠키 · 맞춤형 광고 거부 방법</h3>
+    <ul>
+      <li><b>브라우저 설정</b>: Chrome 설정 → 개인정보 보호 및 보안 → 서드파티 쿠키 차단(또는 사이트 데이터 삭제), Safari 설정 → 개인정보 보호 → 모든 쿠키 차단 등.</li>
+      <li><b>맞춤형 광고 끄기</b>: Google 광고 설정(<a href="https://adssettings.google.com" target="_blank" rel="noopener noreferrer">adssettings.google.com</a>)에서 맞춤형 광고를 사용 중지.</li>
+      <li><b>분석 도구 차단</b>: Google Analytics 차단 확장 프로그램을 설치하거나 브라우저의 Do Not Track·추적 방지 기능을 켜기.</li>
+    </ul>
+    <p class="note">※ 쿠키를 차단해도 마켓 펄스의 주요 기능(지표·차트·종목 검색)은 그대로 이용할 수 있습니다.</p>
+  </section>
+
+  <section class="card" id="disclaimer">
+    <h2><span class="num-badge">4</span>투자 정보 면책 고지</h2>
+    <div class="callout">⚠️ 마켓 펄스의 모든 정보는 <b>투자 권유가 아닌 참고용</b>이며, 투자 판단과 그 책임은 이용자 본인에게 있습니다.</div>
+    <ul>
+      <li>마켓 펄스가 보여 주는 지표·시그널·위험도·섹터 순환매·재무분석·리포트 요약·뉴스·캘린더는 <b>투자 자문이나 매수·매도 권유가 아닙니다.</b></li>
+      <li>시세·지표는 수집 시점에 따라 <b>지연되거나 오류·누락</b>이 있을 수 있으며, 원 출처의 값과 다를 수 있습니다.</li>
+      <li>종합위험도·시그널·백테스트·배분 제안 등은 공개된 규칙을 코드로 계산한 <b>참고값</b>으로 미래 수익을 보장하지 않습니다.</li>
+      <li>이용자의 투자 판단과 그 결과(수익·손실)에 대한 책임은 <b>이용자 본인</b>에게 있으며, 운영자는 이에 대해 책임을 지지 않습니다.</li>
+      <li>투자 전 반드시 원 출처(거래소·공시·운용사 등)와 투자설명서를 확인하세요.</li>
+    </ul>
+    <div class="callout plain">투자 권유 아님 · 투자 판단 책임은 이용자 본인</div>
+  </section>
+
+  <section class="card" id="sources">
+    <h2><span class="num-badge">5</span>데이터 출처</h2>
+    <p>마켓 펄스는 아래 공개 출처의 데이터를 수집·가공해 보여 줍니다. 각 데이터의 권리와 약관은 원 출처에 따릅니다.</p>
+    <ul>
+      <li><b>FRED</b>(세인트루이스 연방준비은행) · <b>DBnomics</b> 공개 미러 — 연준 금리·유동성·신용 스프레드 등 거시 지표</li>
+      <li><b>Yahoo Finance</b> — 주요 지수·종목 시세, 일간 종가, 재무 요약</li>
+      <li><b>OPEN DART</b>(금융감독원 전자공시) — 국내 종목 공식 재무제표</li>
+      <li><b>한국은행 ECOS</b> · IMF IFS · OECD — 한국 통화량·경기 지표</li>
+      <li><b>CNN</b> 공포·탐욕지수, <b>CNBC</b>, FINRA 신용잔고, DefiLlama, Coin Metrics, Google News RSS, Slickcharts 등 — 각 카드·섹션에 표시된 출처 참고</li>
+    </ul>
+    <p class="note">※ 일부 데이터는 비공개·비공식 공개 엔드포인트에서 수집되며, 사전 예고 없이 형식이 바뀌거나 수집이 중단될 수 있습니다. 이 경우 직전 값을 유지하거나 '지연/일시 수집 실패'로 표시합니다.</p>
+  </section>
+
+  <section class="card" id="contact">
+    <h2><span class="num-badge">6</span>문의 창구</h2>
+    <p>개인정보처리방침·데이터 출처·정정 요청·서비스 문의는 아래 GitHub 저장소의 Issues 창구로 보내 주세요.</p>
+    <ul>
+      <li><b>저장소</b>: <a href="https://github.com/orbit814/stockmarket" target="_blank" rel="noopener noreferrer">github.com/orbit814/stockmarket</a></li>
+      <li><b>문의</b>: <a href="https://github.com/orbit814/stockmarket/issues" target="_blank" rel="noopener noreferrer">orbit814/stockmarket Issues</a> — 의견·지표 요청, 광고·제휴 문의 모두 이곳에서 받습니다.</li>
+    </ul>
+    <div class="btn-row">
+      <a class="pill-link" href="https://github.com/orbit814/stockmarket/issues/new?title=%5B%ED%94%BC%EB%93%9C%EB%B0%B1%5D%20&amp;body=%EC%96%B4%EB%96%A4%20%EC%A7%80%ED%91%9C%EB%82%98%20%EA%B8%B0%EB%8A%A5%EC%9D%B4%20%ED%95%84%EC%9A%94%ED%95%98%EC%8B%A0%EA%B0%80%EC%9A%94%3F" target="_blank" rel="noopener noreferrer">💬 의견·지표 요청</a>
+      <a class="pill-link" href="https://github.com/orbit814/stockmarket/issues/new?title=%5B%EC%A0%9C%ED%9C%B4%C2%B7%EA%B4%91%EA%B3%A0%EB%AC%B8%EC%9D%98%5D%20&amp;body=%EC%96%B4%EB%96%A4%20%EA%B4%91%EA%B3%A0%C2%B7%EC%A0%9C%ED%9C%B4%EB%A5%BC%20%EC%9B%90%ED%95%98%EC%8B%9C%EB%82%98%EC%9A%94%3F%20(%EC%98%88%3A%20%EC%8A%A4%ED%8F%B0%EC%84%9C%20%EB%B0%B0%EB%84%88%2C%20%EC%BD%98%ED%85%90%EC%B8%A0%20%EC%A0%9C%ED%9C%B4%2C%20%EB%89%B4%EC%8A%A4%EB%A0%88%ED%84%B0)%0A%0A%EC%82%AC%EC%9D%B4%ED%8A%B8%C2%B7%ED%9A%8C%EC%82%AC%EB%AA%85%3A%0A%EB%AC%B8%EC%9D%98%20%EB%82%B4%EC%9A%A9%3A" target="_blank" rel="noopener noreferrer">🤝 광고·제휴 문의</a>
+      <a class="pill-link ghost" href="https://github.com/orbit814/stockmarket" target="_blank" rel="noopener noreferrer">GitHub 저장소</a>
+    </div>
+  </section>
+
+  <section class="card" id="changes">
+    <h2><span class="num-badge">7</span>방침 변경 안내</h2>
+    <p>이 방침은 2026년 12월 31일부터 시행합니다. 방문 통계(GA4)·광고(AdSense)·후원 등 수집·이용 내용이 바뀌면 변경 사항을 이 페이지에 반영하고 시행일을 갱신합니다.</p>
+    <div class="btn-row">
+      <a class="back-btn" href="./">← 마켓 펄스로 돌아가기</a>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <p>마켓 펄스 오픈베타 · 개인정보처리방침 및 투자 정보 면책 고지 · 시행일 2026-12-31</p>
+    <p class="footer-cta">
+      <a class="pill-link" href="./">🏠 마켓 펄스 홈</a>
+      <span class="footer-beta">오픈베타 · 참고용 · 투자 권유 아님</span>
+    </p>
+  </footer>
+</main>
+</body>
+</html>

@@ -1477,6 +1477,25 @@ table.rot-tl tbody tr:last-child th, table.rot-tl tbody tr:last-child td { borde
 }
 .footer-feedback:hover { background: #e0e7ff; border-color: #a5b4fc; color: #4338ca; }
 .footer-beta { font-size: 11.5px; font-weight: 700; color: var(--muted-2); letter-spacing: -.01em; }
+/* 22차: 푸터 수익화 링크 — 🤝 광고·제휴 문의 · 개인정보처리방침 · (선택) ☕ 후원 (후원은 meta 값이 비면 hidden 유지) */
+.footer-inquiry, .footer-privacy {
+  display: inline-flex; align-items: center; gap: 4px; padding: 5px 12px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--line); color: #475569;
+  font-size: 12px; font-weight: 700; line-height: 1.2; text-decoration: none; white-space: nowrap;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.footer-inquiry:hover, .footer-privacy:hover { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
+.footer-support {
+  display: inline-flex; align-items: center; gap: 4px; padding: 5px 12px; border-radius: 999px;
+  background: #fff7ed; border: 1px solid #fed7aa; color: #c2410c;
+  font-size: 12px; font-weight: 700; line-height: 1.2; text-decoration: none; white-space: nowrap;
+  transition: background .15s, border-color .15s;
+}
+.footer-support:hover { background: #ffedd5; border-color: #fdba74; color: #9a3412; }
+.footer-support[hidden] { display: none; }
+@media (max-width: 480px) {
+  .footer-inquiry, .footer-privacy, .footer-support { padding: 5px 10px; font-size: 11.5px; }
+}
 /* 모바일: 라벨을 "💬 의견"으로 줄이고 간격을 살짝 좁혀 390px 헤더 넘침 0px 유지 · 430px 이하에선 새로고침을 아이콘(↻)만 */
 @media (max-width: 640px) {
   .fb-long { display: none; }

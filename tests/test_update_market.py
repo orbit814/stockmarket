@@ -3140,8 +3140,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20261231-21"' in html
-    assert 'src="assets/app.js?v=20261231-21"' in html
+    assert 'href="assets/style.css?v=20261231-22"' in html
+    assert 'src="assets/app.js?v=20261231-22"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3625,8 +3625,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-21"' in html
-    assert 'src="assets/app.js?v=20261231-21"' in html
+    assert 'href="assets/style.css?v=20261231-22"' in html
+    assert 'src="assets/app.js?v=20261231-22"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3755,8 +3755,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-21"' in html
-    assert 'src="assets/app.js?v=20261231-21"' in html
+    assert 'href="assets/style.css?v=20261231-22"' in html
+    assert 'src="assets/app.js?v=20261231-22"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -4110,8 +4110,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20261231-21"' in html
-    assert 'src="assets/app.js?v=20261231-21"' in html
+    assert 'href="assets/style.css?v=20261231-22"' in html
+    assert 'src="assets/app.js?v=20261231-22"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4212,8 +4212,8 @@ def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
                   ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
         assert token in css, token
     # 9) 캐시 방지 쿼리 19차
-    assert 'href="assets/style.css?v=20261231-21"' in html
-    assert 'src="assets/app.js?v=20261231-21"' in html
+    assert 'href="assets/style.css?v=20261231-22"' in html
+    assert 'src="assets/app.js?v=20261231-22"' in html
 
 
 def test_readme_documents_nineteenth_upgrade():
@@ -4254,8 +4254,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
     title = "마켓 펄스 — 무료 매크로 · 섹터 순환매 대시보드"
     for token in (
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/">',
-        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20261231-21">',
-        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20261231-21">',
+        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20261231-22">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20261231-22">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="마켓 펄스">',
         '<meta property="og:locale" content="ko_KR">',
@@ -4270,8 +4270,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
         '<meta name="twitter:description" content="%s">' % desc,
         '<meta name="twitter:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
         # 캐시 방지 쿼리 20차
-        'href="assets/style.css?v=20261231-21"',
-        'src="assets/app.js?v=20261231-21"',
+        'href="assets/style.css?v=20261231-22"',
+        'src="assets/app.js?v=20261231-22"',
     ):
         assert token in html, token
     # 헤더 · 푸터 피드백 링크 2곳 — URL 인코딩된 GitHub 이슈 작성창, 새 탭
@@ -4325,7 +4325,7 @@ def test_frontend_contains_twentieth_share_package_and_feedback():
 def test_readme_documents_twentieth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("20차 업그레이드", "og-image.png", "favicon.svg", "apple-touch-icon.png", "1200×630",
-                  "og:image", "twitter:card", "의견·지표 요청", "market-pulse-ga4-id", "GA4", "20261231-21"):
+                  "og:image", "twitter:card", "의견·지표 요청", "market-pulse-ga4-id", "GA4", "20261231-22"):
         assert token in readme, token
 
 
@@ -4462,3 +4462,174 @@ def test_readme_documents_21st_audit_fixes_and_current_state():
     assert "아직 저장소에 워크플로우 파일이 없음" not in readme
     assert "KPI 카드 8개(1년 미니 스파크라인) *(11차에서" not in readme
     assert "종목 상세·겹쳐보기·비교·포트폴리오 차트에는 워터마크가 없습니다" in readme
+
+
+# ---------------------------------------------------------------------------
+# 22차: SEO·애드센스 심사 준비 정적 파일 · 후원/광고·제휴 문의 자리
+# ---------------------------------------------------------------------------
+def test_22nd_seo_static_files_robots_sitemap_and_ads_txt():
+    robots = (ROOT / "robots.txt").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in robots.splitlines() if ln.strip()]
+    assert "User-agent: *" in lines
+    assert "Allow: /" in lines
+    assert "Sitemap: https://orbit814.github.io/stockmarket/sitemap.xml" in lines
+    assert "Disallow: /" not in robots
+
+    import xml.etree.ElementTree as ET
+    sm_raw = (ROOT / "sitemap.xml").read_text(encoding="utf-8")
+    root = ET.fromstring(sm_raw)
+    ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    assert root.tag == "{http://www.sitemaps.org/schemas/sitemap/0.9}urlset"
+    urls = root.findall("sm:url", ns)
+    assert urls
+    locs = [u.findtext("sm:loc", default="", namespaces=ns) for u in urls]
+    assert locs[0] == "https://orbit814.github.io/stockmarket/"
+    main = urls[0]
+    assert main.findtext("sm:lastmod", default="", namespaces=ns) == "2026-12-31"
+    assert main.findtext("sm:changefreq", default="", namespaces=ns) == "daily"
+    assert "https://orbit814.github.io/stockmarket/privacy.html" in locs
+
+    # ads.txt 는 가짜 pub- ID 를 넣지 않는다 — 지금은 파일이 없거나, 있어도 주석뿐이어야 한다
+    ads = ROOT / "ads.txt"
+    if ads.exists():
+        body = ads.read_text(encoding="utf-8")
+        assert "pub-" not in body and "DIRECT" not in body
+        assert all((not ln.strip()) or ln.strip().startswith("#") for ln in body.splitlines())
+
+
+def test_22nd_privacy_html_has_required_sections_and_design():
+    html = (ROOT / "privacy.html").read_text(encoding="utf-8")
+    for token in (
+        '<html lang="ko">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
+        "<title>개인정보처리방침 · 면책 고지 — 마켓 펄스</title>",
+        '<link rel="canonical" href="https://orbit814.github.io/stockmarket/privacy.html">',
+        'href="assets/favicon.svg?v=20261231-22"', "펄스 폭스",
+        # 수집 항목 · 저장 위치
+        "회원가입", "로그인", "수집하거나 서버 DB에 저장하지 않습니다", "localStorage",
+        # 쿠키 · 향후 GA/AdSense · 거부 방법
+        "Google Analytics", "AdSense", "쿠키", "거부", "adssettings.google.com",
+        # 면책
+        "투자 권유 아님", "투자 판단", "투자 권유가 아닌 참고용",
+        # 출처
+        "FRED", "Yahoo Finance", "OPEN DART", "한국은행",
+        # 문의 창구
+        "orbit814/stockmarket", "Issues",
+        # 뒤로가기
+        "← 마켓 펄스로 돌아가기",
+    ):
+        assert token in html, token
+    assert html.count("← 마켓 펄스로 돌아가기") >= 2  # 상단 + 하단
+    assert 'href="./"' in html
+    assert "https://github.com/orbit814/stockmarket/issues" in html
+    assert "<script" not in html
+    for bad in ("googlesyndication", "adsbygoogle", "googletagmanager", "gtag/js", "buymeacoffee.com", "ca-pub-"):
+        assert bad not in html, bad
+
+
+def test_22nd_index_html_monetization_slots_and_footer_links():
+    import re
+    import urllib.parse
+    from html import unescape as html_unescape
+
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    # 빈 자리 — 가짜 ID·가짜 링크 금지
+    assert '<meta name="market-pulse-adsense-id" content="">' in html
+    assert '<meta name="market-pulse-support-url" content="">' in html
+    assert html.count('name="market-pulse-adsense-id"') == 1
+    assert html.count('name="market-pulse-support-url"') == 1
+    assert "ca-pub-XXXXXXXXXXXXXXXX" in html  # 주석 안내
+    assert "googlesyndication" not in html and "adsbygoogle.js?" not in html
+
+    # 푸터 3개 링크 — 의견·지표 요청 · 광고·제휴 문의 · 개인정보처리방침
+    footer = html[html.index('<footer class="site-footer">'):html.index("</footer>")]
+    assert 'class="footer-feedback"' in footer and "💬 의견·지표 요청" in footer
+    assert 'class="footer-inquiry"' in footer and "🤝 광고·제휴 문의" in footer
+    assert 'class="footer-privacy" href="privacy.html"' in footer and "개인정보처리방침 · 면책 고지" in footer
+    assert footer.index("footer-feedback") < footer.index("footer-inquiry") < footer.index("footer-privacy") < footer.index("footer-support")
+    for cls in ("footer-feedback", "footer-inquiry"):
+        tag = footer[footer.index('class="%s"' % cls):]
+        tag = tag[:tag.index(">") + 1]
+        assert 'target="_blank"' in tag and 'rel="noopener noreferrer"' in tag
+
+    # 광고·제휴 문의 링크 — 유효한 URL 인코딩(제목 [제휴·광고문의] , 본문 양식)
+    m = re.search(r'data-inquiry-link href="([^"]+)"', html)
+    assert m
+    raw = html_unescape(m.group(1))
+    assert raw.isascii() and " " not in raw
+    parsed = urllib.parse.urlparse(raw)
+    assert parsed.netloc == "github.com" and parsed.path == "/orbit814/stockmarket/issues/new"
+    q = urllib.parse.parse_qs(parsed.query)
+    assert q["title"] == ["[제휴·광고문의] "]
+    assert q["body"][0].startswith("어떤 광고·제휴를 원하시나요?")
+    assert "사이트·회사명" in q["body"][0] and "문의 내용" in q["body"][0]
+    assert raw.startswith("https://github.com/orbit814/stockmarket/issues/new?title=%5B%EC%A0%9C%ED%9C%B4%C2%B7%EA%B4%91%EA%B3%A0%EB%AC%B8%EC%9D%98%5D%20&body=")
+
+    # 후원 버튼: 숨김 + href 없음, 라벨은 준비되어 있음(빈 meta → 표시 안 함)
+    sup = footer[footer.index('<a class="footer-support"'):]
+    sup_tag = sup[:sup.index(">") + 1]
+    assert "hidden" in sup_tag and "href=" not in sup_tag
+    assert "☕ 커피 한 잔 응원하기" in footer
+
+
+def test_22nd_appjs_adsense_support_and_inquiry_hooks():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    for token in (
+        'const INQUIRY_TITLE = "[제휴·광고문의] ";',
+        'const INQUIRY_URL = "https://github.com/orbit814/stockmarket/issues/new?title=" + encodeURIComponent(INQUIRY_TITLE) + "&body=" + encodeURIComponent(INQUIRY_BODY);',
+        "function syncInquiryLinks()", '$$("[data-inquiry-link]")',
+        'const SUPPORT_URL_RE = /^https:\\/\\/(www\\.)?buymeacoffee\\.com\\/[A-Za-z0-9._-]+\\/?$/;',
+        'const SUPPORT_META_NAME = "market-pulse-support-url";',
+        "function initSupportLink()", 'document.querySelector("[data-support-link]")',
+        'if (!SUPPORT_URL_RE.test(url)) { link.hidden = true; link.removeAttribute("href"); return false; }',
+        'const ADSENSE_ID_RE = /^ca-pub-\\d{10,20}$/;',
+        'const ADSENSE_META_NAME = "market-pulse-adsense-id";',
+        "function initAdsense()",
+        's.src = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=" + encodeURIComponent(id);',
+    ):
+        assert token in app, token
+    # 형식 검증이 스크립트 생성보다 먼저 — 빈 값이면 아무 요청도 만들지 않는다
+    ads_fn = app[app.index("function initAdsense()"):]
+    ads_fn = ads_fn[:ads_fn.index("/* ------------------------------ 시작")]
+    assert ads_fn.index("if (!ADSENSE_ID_RE.test(id)) return false;") < ads_fn.index("createElement") < ads_fn.index("appendChild")
+    sup_fn = app[app.index("function initSupportLink()"):]
+    sup_fn = sup_fn[:sup_fn.index("// [선택] Google AdSense")]
+    assert sup_fn.index("if (!SUPPORT_URL_RE.test(url))") < sup_fn.index('link.setAttribute("href", url)')
+    init_block = app[app.index("(function init() {"):]
+    for call in ("syncInquiryLinks();", "initSupportLink();", "initAdsense();"):
+        assert call in init_block, call
+
+
+def test_22nd_css_and_monetization_document():
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    for token in (".footer-inquiry, .footer-privacy {", ".footer-inquiry:hover, .footer-privacy:hover",
+                  ".footer-support {", ".footer-support:hover", ".footer-support[hidden] { display: none; }"):
+        assert token in css, token
+    doc = (ROOT / "MONETIZATION.md").read_text(encoding="utf-8")
+    for token in ("무료 도메인", "커스텀 도메인", "연 1~2만원", "4단계", "ads.txt", "ca-pub-",
+                  "market-pulse-adsense-id", "market-pulse-support-url", "buymeacoffee.com",
+                  "yfinance", "투자 권유", "유사투자자문업", "표시광고법", "privacy.html",
+                  "Sitemap", "Search Console", "185.199.108.153", "f08c47fec0942fa0",
+                  "지금은 `ads.txt` 파일이 저장소에 없습니다"):
+        assert token in doc, token
+
+
+def test_22nd_no_fake_adsense_ids_in_shipped_files():
+    import re
+    for name in ("index.html", "privacy.html", "robots.txt", "sitemap.xml", "assets/app.js", "assets/style.css"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert not re.search(r"ca-pub-\d", text), name
+        assert not re.search(r"\bpub-\d{6,}", text), name
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "googlesyndication" not in html
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    assert app.count("pagead2.googlesyndication.com") == 1  # initAdsense() 안에서만
+    assert app.count("buymeacoffee.com") == 1  # SUPPORT_URL_RE 안에서만
+
+
+def test_readme_documents_22nd_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("22차 업그레이드", "robots.txt", "sitemap.xml", "privacy.html", "MONETIZATION.md",
+                  "market-pulse-adsense-id", "market-pulse-support-url", "🤝 광고·제휴 문의",
+                  "개인정보처리방침 · 면책 고지", "☕ 커피 한 잔 응원하기", "20261231-22", "광고 요청 0건"):
+        assert token in readme, token

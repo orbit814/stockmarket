@@ -6352,6 +6352,50 @@ function initAnalytics() {
   return true;
 }
 
+/* ------------------------------ 22차: 수익화 자리 (후원 · 광고/제휴 문의 · 선택형 AdSense) ------------------------------ */
+// 푸터의 🤝 광고·제휴 문의 링크 — GitHub 이슈 작성창(제목·본문 미리 채움, URL 인코딩). 가짜 주소 없이 항상 실제로 동작한다.
+const INQUIRY_TITLE = "[제휴·광고문의] ";
+const INQUIRY_BODY = "어떤 광고·제휴를 원하시나요? (예: 스폰서 배너, 콘텐츠 제휴, 뉴스레터)\n\n사이트·회사명:\n문의 내용:";
+const INQUIRY_URL = "https://github.com/orbit814/stockmarket/issues/new?title=" + encodeURIComponent(INQUIRY_TITLE) + "&body=" + encodeURIComponent(INQUIRY_BODY);
+function syncInquiryLinks() {
+  $$("[data-inquiry-link]").forEach(function (a) {
+    a.setAttribute("href", INQUIRY_URL);
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
+  });
+}
+
+// [선택] 커피 후원 — index.html 의 <meta name="market-pulse-support-url" content="https://buymeacoffee.com/본인아이디"> 에
+// 올바른 주소를 넣을 때만 푸터에 "☕ 커피 한 잔 응원하기" 버튼이 나타난다. 비어 있으면 숨김(가짜 링크 없음).
+const SUPPORT_URL_RE = /^https:\/\/(www\.)?buymeacoffee\.com\/[A-Za-z0-9._-]+\/?$/;
+const SUPPORT_META_NAME = "market-pulse-support-url";
+function initSupportLink() {
+  const meta = document.querySelector('meta[name="' + SUPPORT_META_NAME + '"]');
+  const url = meta ? (meta.getAttribute("content") || "").trim() : "";
+  const link = document.querySelector("[data-support-link]");
+  if (!link) return false;
+  if (!SUPPORT_URL_RE.test(url)) { link.hidden = true; link.removeAttribute("href"); return false; }
+  link.setAttribute("href", url);
+  link.hidden = false;
+  return true;
+}
+
+// [선택] Google AdSense — index.html 의 <meta name="market-pulse-adsense-id" content="ca-pub-..."> 에
+// 본인 게시자 ID 를 넣을 때만 adsbygoogle.js 를 붙인다. 비어 있거나 형식이 틀리면 스크립트를 부르지 않아 광고 요청이 0건이다.
+const ADSENSE_ID_RE = /^ca-pub-\d{10,20}$/;
+const ADSENSE_META_NAME = "market-pulse-adsense-id";
+function initAdsense() {
+  const meta = document.querySelector('meta[name="' + ADSENSE_META_NAME + '"]');
+  const id = meta ? (meta.getAttribute("content") || "").trim() : "";
+  if (!ADSENSE_ID_RE.test(id)) return false;
+  const s = document.createElement("script");
+  s.async = true;
+  s.setAttribute("crossorigin", "anonymous");
+  s.src = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=" + encodeURIComponent(id);
+  document.head.appendChild(s);
+  return true;
+}
+
 /* ------------------------------ 시작 ------------------------------ */
 const refreshBtn = $("#refresh-btn");
 if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true); });
@@ -6359,7 +6403,10 @@ if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true
 (function init() {
   syncFoxBrand();
   syncFeedbackLinks();
+  syncInquiryLinks();
   initAnalytics();
+  initSupportLink();
+  initAdsense();
   buildAllMenuPanel();
   bindTopNav();
   const initial = normalizeLocation();
