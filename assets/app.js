@@ -6259,12 +6259,46 @@ window.addEventListener("hashchange", function () {
   } else window.scrollTo({ top: 0, behavior: "auto" });
 });
 
+/* ------------------------------ 20차: 오픈베타 공유 패키지 (피드백 링크 · 선택형 GA4) ------------------------------ */
+// 헤더·푸터의 💬 의견·지표 요청 링크 — GitHub 이슈 작성창(제목·본문 미리 채움, URL 인코딩).
+const FEEDBACK_TITLE = "[피드백] ";
+const FEEDBACK_BODY = "어떤 지표나 기능이 필요하신가요?";
+const FEEDBACK_URL = "https://github.com/orbit814/stockmarket/issues/new?title=" + encodeURIComponent(FEEDBACK_TITLE) + "&body=" + encodeURIComponent(FEEDBACK_BODY);
+function syncFeedbackLinks() {
+  $$("[data-feedback-link]").forEach(function (a) {
+    a.setAttribute("href", FEEDBACK_URL);
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
+  });
+}
+
+// [선택] 무료 방문자 통계(GA4) — index.html 의 <meta name="market-pulse-ga4-id" content="G-XXXXXXXXXX"> 에
+// 본인 측정 ID 를 넣을 때만 켜진다. 비어 있거나 형식이 틀리면 스크립트를 부르지 않아 아무 요청도 나가지 않는다.
+const GA4_ID_RE = /^G-[A-Z0-9]{6,}$/;
+const GA4_META_NAME = "market-pulse-ga4-id";
+function initAnalytics() {
+  const meta = document.querySelector('meta[name="' + GA4_META_NAME + '"]');
+  const id = meta ? (meta.getAttribute("content") || "").trim() : "";
+  if (!GA4_ID_RE.test(id)) return false;
+  const s = document.createElement("script");
+  s.async = true;
+  s.src = "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(id);
+  document.head.appendChild(s);
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = function () { window.dataLayer.push(arguments); };
+  window.gtag("js", new Date());
+  window.gtag("config", id);
+  return true;
+}
+
 /* ------------------------------ 시작 ------------------------------ */
 const refreshBtn = $("#refresh-btn");
 if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true); });
 
 (function init() {
   syncFoxBrand();
+  syncFeedbackLinks();
+  initAnalytics();
   buildAllMenuPanel();
   bindTopNav();
   const initial = normalizeLocation();

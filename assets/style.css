@@ -1451,3 +1451,33 @@ table.rot-tl tbody tr:last-child th, table.rot-tl tbody tr:last-child td { borde
   .overlay-card .ov-ind-groups { flex: none; }
   .overlay-card .ov-seg { flex: none; }
 }
+
+/* ------------------------------ 20차: 오픈베타 공유 패키지 (피드백 버튼 · 푸터 안내) ------------------------------ */
+/* 헤더 💬 의견·지표 요청 — 브랜드 소프트 톤의 보조 CTA (안 거슬리게) */
+.btn-feedback {
+  gap: 4px; flex: 0 0 auto; text-decoration: none;
+  background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); font-weight: 700;
+}
+.btn-feedback:hover { background: #e0e7ff; border-color: #a5b4fc; color: #4338ca; }
+.btn-feedback:active { transform: translateY(.5px); }
+.fb-short { display: none; }
+/* 푸터: 같은 피드백 링크 + "오픈베타 · 참고용 · 투자 권유 아님" */
+.site-footer .footer-cta { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.footer-feedback {
+  display: inline-flex; align-items: center; gap: 4px; padding: 5px 12px; border-radius: 999px;
+  background: var(--brand-soft); border: 1px solid var(--brand-line); color: var(--brand);
+  font-size: 12px; font-weight: 700; line-height: 1.2; text-decoration: none; white-space: nowrap;
+  transition: background .15s, border-color .15s;
+}
+.footer-feedback:hover { background: #e0e7ff; border-color: #a5b4fc; color: #4338ca; }
+.footer-beta { font-size: 11.5px; font-weight: 700; color: var(--muted-2); letter-spacing: -.01em; }
+/* 모바일: 라벨을 "💬 의견"으로 줄이고 간격을 살짝 좁혀 390px 헤더 넘침 0px 유지 · 430px 이하에선 새로고침을 아이콘(↻)만 */
+@media (max-width: 640px) {
+  .fb-long { display: none; }
+  .fb-short { display: inline; }
+  .header-right { gap: 4px; }
+}
+@media (max-width: 430px) {
+  .refresh-text { display: none; }
+  .btn-feedback { padding: 5px 8px; }
+}

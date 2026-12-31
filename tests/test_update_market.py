@@ -3069,8 +3069,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20261231-19"' in html
-    assert 'src="assets/app.js?v=20261231-19"' in html
+    assert 'href="assets/style.css?v=20261231-20"' in html
+    assert 'src="assets/app.js?v=20261231-20"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3554,8 +3554,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-19"' in html
-    assert 'src="assets/app.js?v=20261231-19"' in html
+    assert 'href="assets/style.css?v=20261231-20"' in html
+    assert 'src="assets/app.js?v=20261231-20"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3684,8 +3684,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-19"' in html
-    assert 'src="assets/app.js?v=20261231-19"' in html
+    assert 'href="assets/style.css?v=20261231-20"' in html
+    assert 'src="assets/app.js?v=20261231-20"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -4039,8 +4039,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20261231-19"' in html
-    assert 'src="assets/app.js?v=20261231-19"' in html
+    assert 'href="assets/style.css?v=20261231-20"' in html
+    assert 'src="assets/app.js?v=20261231-20"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4141,12 +4141,118 @@ def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
                   ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
         assert token in css, token
     # 9) 캐시 방지 쿼리 19차
-    assert 'href="assets/style.css?v=20261231-19"' in html
-    assert 'src="assets/app.js?v=20261231-19"' in html
+    assert 'href="assets/style.css?v=20261231-20"' in html
+    assert 'src="assets/app.js?v=20261231-20"' in html
 
 
 def test_readme_documents_nineteenth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("19차 업그레이드", "미니 타임라인", "브러시", "＋ 확대", "－ 축소", "◀ 이전", "▶ 다음",
                   "↺ 전체 초기화", "시작일", "종료일", "20261231-19"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 20차 업그레이드: 오픈베타 공유 패키지 (OG 썸네일 · 🦊 파비콘 · 💬 피드백 버튼 · 선택형 GA4)
+# ---------------------------------------------------------------------------
+def _png_size(path):
+    import struct
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", path
+    assert data[12:16] == b"IHDR", path
+    return struct.unpack(">II", data[16:24])
+
+
+def test_share_package_assets_exist_with_expected_dimensions():
+    assets = ROOT / "assets"
+    og, apple, fav = assets / "og-image.png", assets / "apple-touch-icon.png", assets / "favicon.svg"
+    assert og.is_file() and apple.is_file() and fav.is_file()
+    assert _png_size(og) == (1200, 630)
+    assert _png_size(apple) == (180, 180)
+    assert og.stat().st_size > 20_000 and apple.stat().st_size > 2_000
+    svg = fav.read_text(encoding="utf-8")
+    for token in ('<svg xmlns="http://www.w3.org/2000/svg"', 'viewBox="0 0 100 100"', "linearGradient",
+                  "#4f46e5", "#7c3aed", "#fb923c", 'aria-label="마켓 펄스 · 펄스 폭스"', "<title>"):
+        assert token in svg, token
+    assert svg.count("<svg") == 1 and svg.rstrip().endswith("</svg>")
+
+
+def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    desc = "1990~2026 침체음영 겹쳐보기, 성장률×물가 4사분면 국면 지도, RRG 섹터 순환매, 미국·국내(OPEN DART) 재무분석까지 한곳에."
+    title = "마켓 펄스 — 무료 매크로 · 섹터 순환매 대시보드"
+    for token in (
+        '<link rel="canonical" href="https://orbit814.github.io/stockmarket/">',
+        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20261231-20">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20261231-20">',
+        '<meta property="og:type" content="website">',
+        '<meta property="og:site_name" content="마켓 펄스">',
+        '<meta property="og:locale" content="ko_KR">',
+        '<meta property="og:url" content="https://orbit814.github.io/stockmarket/">',
+        '<meta property="og:title" content="%s">' % title,
+        '<meta property="og:description" content="%s">' % desc,
+        '<meta property="og:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        '<meta name="twitter:title" content="%s">' % title,
+        '<meta name="twitter:description" content="%s">' % desc,
+        '<meta name="twitter:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
+        # 캐시 방지 쿼리 20차
+        'href="assets/style.css?v=20261231-20"',
+        'src="assets/app.js?v=20261231-20"',
+    ):
+        assert token in html, token
+    # 헤더 · 푸터 피드백 링크 2곳 — URL 인코딩된 GitHub 이슈 작성창, 새 탭
+    fb_encoded = ("https://github.com/orbit814/stockmarket/issues/new?title=%5B%ED%94%BC%EB%93%9C%EB%B0%B1%5D%20"
+                  "&amp;body=%EC%96%B4%EB%96%A4%20%EC%A7%80%ED%91%9C%EB%82%98%20%EA%B8%B0%EB%8A%A5%EC%9D%B4%20%ED%95%84%EC%9A%94%ED%95%98%EC%8B%A0%EA%B0%80%EC%9A%94%3F")
+    assert html.count(fb_encoded) == 2
+    assert html.count("data-feedback-link") == 2
+    assert 'id="feedback-btn"' in html and 'class="footer-feedback"' in html
+    assert html.count('target="_blank" rel="noopener noreferrer"') >= 2
+    for token in ("💬", "의견·지표 요청", "오픈베타 · 참고용 · 투자 권유 아님"):
+        assert token in html, token
+    # 위치: 헤더 버튼은 </header> 앞, 푸터 링크는 푸터 안
+    assert html.index('id="feedback-btn"') < html.index("</header>")
+    assert html.index("</header>") < html.index('<footer class="site-footer">') < html.index('class="footer-feedback"') < html.index("</footer>")
+    # [선택] GA4 자리 — 메타 값은 비어 있고, 페이지 자체는 통계 스크립트를 부르지 않는다
+    assert '<meta name="market-pulse-ga4-id" content="">' in html
+    assert "googletagmanager" not in html and "gtag/js" not in html
+
+
+def test_frontend_contains_twentieth_share_package_and_feedback():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # 1) 피드백 링크 — 제목·본문 상수 + encodeURIComponent 로 만든 GitHub 이슈 URL + [data-feedback-link] 동기화
+    for token in ('const FEEDBACK_TITLE = "[피드백] ";',
+                  'const FEEDBACK_BODY = "어떤 지표나 기능이 필요하신가요?";',
+                  'const FEEDBACK_URL = "https://github.com/orbit814/stockmarket/issues/new?title=" + encodeURIComponent(FEEDBACK_TITLE) + "&body=" + encodeURIComponent(FEEDBACK_BODY);',
+                  "function syncFeedbackLinks()", '$$("[data-feedback-link]")',
+                  'a.setAttribute("href", FEEDBACK_URL);', 'a.setAttribute("target", "_blank");',
+                  'a.setAttribute("rel", "noopener noreferrer");'):
+        assert token in app, token
+    # 2) [선택] GA4 — 측정 ID 형식이 맞을 때만 스크립트를 붙이고, 빈 값이면 아무 요청도 만들지 않는다
+    for token in ('const GA4_ID_RE = /^G-[A-Z0-9]{6,}$/;', 'const GA4_META_NAME = "market-pulse-ga4-id";',
+                  "function initAnalytics()", "document.querySelector('meta[name=\"' + GA4_META_NAME + '\"]')",
+                  "if (!GA4_ID_RE.test(id)) return false;",
+                  's.src = "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(id);',
+                  'window.gtag("config", id);'):
+        assert token in app, token
+    ga_fn = app[app.index("function initAnalytics()"):app.index("/* ------------------------------ 시작")]
+    assert ga_fn.index("return false") < ga_fn.index("createElement") < ga_fn.index("appendChild")
+    # 3) 시작 시 두 함수 모두 호출
+    init_block = app[app.index("(function init() {"):]
+    assert "syncFeedbackLinks();" in init_block and "initAnalytics();" in init_block
+    # 4) 반응형 CSS — 헤더/푸터 피드백 버튼, 모바일 라벨 축약 · 430px 이하 새로고침 텍스트 숨김
+    for token in (".btn-feedback {", ".btn-feedback:hover", ".fb-short { display: none; }",
+                  ".site-footer .footer-cta", ".footer-feedback {", ".footer-feedback:hover", ".footer-beta {",
+                  ".fb-long { display: none; }", ".fb-short { display: inline; }", ".header-right { gap: 4px; }",
+                  ".refresh-text { display: none; }"):
+        assert token in css, token
+
+
+def test_readme_documents_twentieth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("20차 업그레이드", "og-image.png", "favicon.svg", "apple-touch-icon.png", "1200×630",
+                  "og:image", "twitter:card", "의견·지표 요청", "market-pulse-ga4-id", "GA4", "20261231-20"):
         assert token in readme, token
