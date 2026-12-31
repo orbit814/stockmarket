@@ -769,6 +769,10 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
 .ind-table th, .ind-table td { padding: 7px 9px; font-size: 12px; }
 .ind-table td.ind-name-cell { white-space: normal; min-width: 130px; }
 .ind-table .ind-sub { display: block; font-size: 10.5px; color: var(--muted-2); font-weight: 500; margin-top: 1px; }
+/* 21차(P1-3): 핵심 지표 미니 카드 → 해당 표 행으로 이동했을 때 잠깐 강조 */
+@keyframes indRowHit { 0% { background-color: #fde68a; } 70% { background-color: #fef3c7; } 100% { background-color: transparent; } }
+.ind-table tr.ind-row-hit td { animation: indRowHit 2.4s ease-out; }
+.ind-table tr.ind-row-hit td:first-child { box-shadow: inset 3px 0 0 #f59e0b; }
 
 /* 종목 상세 모달 — 재무분석 */
 .fin-stats .ds-value { font-size: 14.5px; }
@@ -1369,6 +1373,8 @@ table.rot-tl tbody tr:last-child th, table.rot-tl tbody tr:last-child td { borde
 .ov-tip-note { font-size: 10.5px; color: var(--muted); margin-top: 3px; }
 .ov-read { margin: 10px 0 0; font-size: 13px; font-weight: 700; color: #1e293b; line-height: 1.55; }
 .ov-read .note { font-weight: 500; }
+.ov-read-gap { color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 8px 11px; }
+.ov-lg-gap .note { color: #92400e; font-weight: 700; }
 /* 19차: 겹쳐보기 차트 확대·축소 — FRED 스타일 미니 타임라인 브러시 · 도구 줄 · 날짜 입력 */
 .ov-zoom-wrap { margin-top: 8px; }
 .overlay-card .ov-zoom-row { margin: 0; }

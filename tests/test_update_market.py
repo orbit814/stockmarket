@@ -2322,16 +2322,87 @@ def test_update_fundamentals_uses_dart_for_kr_and_falls_back_to_yahoo(monkeypatc
     assert status["yahoo:fundamentals"] == "ok (2 ok, 0 fallback)"
     assert {e["symbol"] for e in data["earnings"]} == {"005930.KS", "000660.KS", "GOOD"}
 
-    # 키가 없으면 DART 를 부르지 않고 전부 기존 Yahoo 파이프라인으로
+    # 키가 없으면 DART 를 부르지 않고: 이미 DART 로 저장된 재무는 보존하고, DART 블록이 없는 종목만 Yahoo 파이프라인으로
     monkeypatch.delenv("OPENDART_API_KEY", raising=False)
     dart_calls.clear(); yahoo_calls.clear()
     data2 = copy.deepcopy(data)
     status2 = {}
     um.update_fundamentals(data2, session=object(), status=status2)
     assert dart_calls == []
-    assert yahoo_calls == ["GOOD", "005930.KS", "000660.KS"]
-    assert "dart:financials" not in status2
-    assert status2["yahoo:fundamentals"] == "ok (3 ok, 0 fallback)"
+    assert yahoo_calls == ["GOOD", "000660.KS"]
+    # 21차 P0-1: 기존 DART 공식 재무 블록은 Yahoo 폴백으로 덮어쓰지 않고 그대로 보존된다
+    assert data2["leaders"]["kr"][0]["financials"] == data["leaders"]["kr"][0]["financials"]
+    assert data2["leaders"]["kr"][0]["financials"]["dataSource"] == "DART"
+    assert data2["leaders"]["kr"][0]["financials"]["per"] == 9.5
+    assert "dart_preserved_existing" in status2["dart:financials"]
+    assert status2["yahoo:fundamentals"] == "ok (2 ok, 0 fallback)"
+
+
+def test_p0_dart_financials_never_overwritten_by_yahoo_fallback(monkeypatch):
+    """21차 P0-1 회귀: DART 키가 없거나 DART 호출이 실패해도 기존 DART 재무 블록은 보존된다."""
+    dart_block = {
+        "asOf": "2026-09-30", "fiscalYearEnd": "2025-12-31", "currency": "KRW",
+        "annual": [{"date": "2025-12-31", "revenue": 1200, "operatingIncome": 200, "netIncome": 150,
+                    "equity": 500}],
+        "quarterly": [{"date": "2026-09-30", "revenue": 300, "operatingIncome": 50, "netIncome": 40,
+                       "equity": 520}],
+        "revenue": 1200, "operatingIncome": 200, "netIncome": 150, "operatingMargin": 16.0,
+        "netMargin": 12.0, "per": 9.5, "perAsOf": "2026-09-30", "pbr": 1.4, "roe": 4.5,
+        "debtRatio": 28.94, "debtToAssets": 22.4, "dividendYield": 1.2,
+        "earningsDate": "2027-01-27", "source": "금융감독원 OPEN DART (연결재무제표)",
+        "dataSource": "DART", "fsDiv": "CFS", "disclosureLabel": "사업보고서 2025.12 · 3분기보고서 2026.09",
+        "pbrBasis": "DART 자본총계 기준", "breakdown": {}, "breakdownPeriods": {"annual": [], "quarterly": []},
+    }
+    yahoo_fin = {"asOf": "2025-12-31", "fiscalYearEnd": "2025-12-31", "currency": "KRW",
+                 "annual": [{"date": "2025-12-31", "revenue": 1, "operatingIncome": 1, "netIncome": 1}],
+                 "quarterly": [], "revenue": 1, "operatingIncome": 1, "netIncome": 1,
+                 "operatingMargin": 10.0, "netMargin": 8.0, "per": 20.0, "pbr": 3.0, "roe": 30.0,
+                 "debtRatio": 2.8, "dividendYield": 1.0, "earningsDate": "2026-02-01",
+                 "source": "Yahoo Finance fundamentals-timeseries · quoteSummary"}
+    yahoo_calls = []
+
+    def fake_yahoo(sym, session=None):
+        yahoo_calls.append(sym)
+        return copy.deepcopy(yahoo_fin)
+
+    def boom_dart(item, session=None, api_key=None, now=None, pause=0.0):
+        raise RuntimeError("dart down")
+
+    def make_data():
+        return {"leaders": {
+            "mega": [{"symbol": "GOOD", "name": "굿", "market": "US"}],
+            "kr": [
+                {"symbol": "005930.KS", "name": "삼성전자", "kind": "stock", "market": "KR", "currency": "KRW",
+                 "peRatio": 9.5, "peAsOf": "2026-09-30", "financials": copy.deepcopy(dart_block)},
+                {"symbol": "000660.KS", "name": "SK하이닉스", "kind": "stock", "market": "KR", "currency": "KRW",
+                 "financials": {"asOf": "2025-12-31", "source": "Yahoo Finance fundamentals-timeseries · quoteSummary",
+                                "annual": [], "quarterly": []}},
+            ],
+        }}
+
+    monkeypatch.setattr(um, "fetch_financials", fake_yahoo)
+    monkeypatch.setattr(um, "fetch_financials_dart", boom_dart)
+
+    # A) 키가 없을 때: 005930 의 DART 블록은 그대로, DART 가 없던 000660 만 Yahoo 폴백
+    monkeypatch.delenv("OPENDART_API_KEY", raising=False)
+    data_a = make_data()
+    status_a = {}
+    um.update_fundamentals(data_a, session=object(), status=status_a)
+    assert yahoo_calls == ["GOOD", "000660.KS"]
+    assert data_a["leaders"]["kr"][0]["financials"] == dart_block
+    assert data_a["leaders"]["kr"][0]["peRatio"] == 9.5
+    assert data_a["leaders"]["kr"][1]["financials"]["source"].startswith("Yahoo Finance")
+    assert "dart_preserved_existing" in status_a["dart:financials"]
+
+    # B) 키는 있지만 DART 호출이 실패할 때도 기존 DART 블록은 보존
+    monkeypatch.setenv("OPENDART_API_KEY", "dummy-test-key")
+    yahoo_calls.clear()
+    data_b = make_data()
+    status_b = {}
+    um.update_fundamentals(data_b, session=object(), status=status_b)
+    assert yahoo_calls == ["GOOD", "000660.KS"]
+    assert data_b["leaders"]["kr"][0]["financials"] == dart_block
+    assert status_b["dart:financials"] == "ok (0 ok, 2 fallback), dart_preserved_existing (1)"
 
 
 def test_load_dotenv_reads_file_without_overriding_existing(tmp_path, monkeypatch):
@@ -3069,8 +3140,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20261231-20"' in html
-    assert 'src="assets/app.js?v=20261231-20"' in html
+    assert 'href="assets/style.css?v=20261231-21"' in html
+    assert 'src="assets/app.js?v=20261231-21"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3554,8 +3625,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-20"' in html
-    assert 'src="assets/app.js?v=20261231-20"' in html
+    assert 'href="assets/style.css?v=20261231-21"' in html
+    assert 'src="assets/app.js?v=20261231-21"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3684,8 +3755,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-20"' in html
-    assert 'src="assets/app.js?v=20261231-20"' in html
+    assert 'href="assets/style.css?v=20261231-21"' in html
+    assert 'src="assets/app.js?v=20261231-21"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -4039,8 +4110,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20261231-20"' in html
-    assert 'src="assets/app.js?v=20261231-20"' in html
+    assert 'href="assets/style.css?v=20261231-21"' in html
+    assert 'src="assets/app.js?v=20261231-21"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4141,8 +4212,8 @@ def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
                   ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
         assert token in css, token
     # 9) 캐시 방지 쿼리 19차
-    assert 'href="assets/style.css?v=20261231-20"' in html
-    assert 'src="assets/app.js?v=20261231-20"' in html
+    assert 'href="assets/style.css?v=20261231-21"' in html
+    assert 'src="assets/app.js?v=20261231-21"' in html
 
 
 def test_readme_documents_nineteenth_upgrade():
@@ -4183,8 +4254,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
     title = "마켓 펄스 — 무료 매크로 · 섹터 순환매 대시보드"
     for token in (
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/">',
-        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20261231-20">',
-        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20261231-20">',
+        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20261231-21">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20261231-21">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="마켓 펄스">',
         '<meta property="og:locale" content="ko_KR">',
@@ -4199,8 +4270,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
         '<meta name="twitter:description" content="%s">' % desc,
         '<meta name="twitter:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
         # 캐시 방지 쿼리 20차
-        'href="assets/style.css?v=20261231-20"',
-        'src="assets/app.js?v=20261231-20"',
+        'href="assets/style.css?v=20261231-21"',
+        'src="assets/app.js?v=20261231-21"',
     ):
         assert token in html, token
     # 헤더 · 푸터 피드백 링크 2곳 — URL 인코딩된 GitHub 이슈 작성창, 새 탭
@@ -4254,5 +4325,140 @@ def test_frontend_contains_twentieth_share_package_and_feedback():
 def test_readme_documents_twentieth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("20차 업그레이드", "og-image.png", "favicon.svg", "apple-touch-icon.png", "1200×630",
-                  "og:image", "twitter:card", "의견·지표 요청", "market-pulse-ga4-id", "GA4", "20261231-20"):
+                  "og:image", "twitter:card", "의견·지표 요청", "market-pulse-ga4-id", "GA4", "20261231-21"):
         assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 21차: 감사 P0·P1·P2 회귀 테스트
+# ---------------------------------------------------------------------------
+def test_p1_5_spread_series_and_change_only_use_common_date_closes(monkeypatch):
+    """21차 P1-5 회귀: 10Y 는 12-30 종가, 2Y 최신 시세(CNBC)는 12-31 — 날짜를 섞어 마지막 점을 덮어쓰지 않는다."""
+    data = _minimal_data()
+
+    def fake_yahoo(symbol, range_="3y", interval="1d", session=None):
+        if symbol == "^TNX":
+            pts = [{"d": "2026-12-24", "v": 5.028}, {"d": "2026-12-28", "v": 5.036},
+                   {"d": "2026-12-29", "v": 5.064}, {"d": "2026-12-30", "v": 5.056}]
+            return {"series": pts, "price": 5.056, "as_of": "2026-12-30T19:59:54Z"}
+        base = {"^VIX": 15.8, "^MOVE": 88.688, "CL=F": 79.9, "DX-Y.NYB": 106.45,
+                "KRW=X": 1331.16, "^GSPC": 7418.97, "^NDX": 27924.6, "^IXIC": 25090.6,
+                "^KS11": 5238.44, "^KQ11": 761.8}[symbol]
+        pts = [{"d": (datetime(2026, 12, 29) - timedelta(days=30 - i)).strftime("%Y-%m-%d"),
+                "v": base} for i in range(30)]
+        return {"series": pts, "price": base, "as_of": "2026-12-29T13:00:00Z"}
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake_yahoo)
+    monkeypatch.setattr(um, "fetch_cnbc_us2y", lambda session=None: {
+        "value": 4.898, "prev_close": 4.89, "as_of": "2026-12-31T12:33:23Z"})
+
+    def fake_fred(sid, session=None):
+        if sid == "DGS2":
+            return [{"d": "2026-12-28", "v": 4.85}, {"d": "2026-12-29", "v": 4.85},
+                    {"d": "2026-12-30", "v": 4.83}]
+        return [{"d": "2026-12-22", "v": 3.60}, {"d": "2026-12-23", "v": 3.55}]
+
+    monkeypatch.setattr(um, "fetch_fred_series", fake_fred)
+    monkeypatch.setattr(um, "fetch_cnn_fear_greed", lambda session=None: {
+        "value": 53.3, "rating": "neutral", "rating_ko": "중립", "as_of": "2026-12-29T13:12:00Z",
+        "series": [{"d": "2026-12-28", "v": 52.4}, {"d": "2026-12-29", "v": 53.3}]})
+    um.update_indicators(data, session=object(), status={})
+    by = {i["id"]: i for i in data["indicators"]}
+    us2 = data["series"]["us2y"]
+    assert us2[-1]["d"] == "2026-12-31" and us2[-1]["v"] == pytest.approx(4.898)
+    spread = data["series"]["spread"]
+    assert "2026-12-31" not in [p["d"] for p in spread]  # 10Y 가 없는 날짜를 새로 붙이지 않는다
+    assert spread[-1] == {"d": "2026-12-30", "v": pytest.approx(0.226)}  # 5.056 − 4.83 (같은 날 종가)
+    # 전일 변화도 같은 날짜 종가 기준: 0.214 → 0.226 = +1bp (혼합값 0.158 이었다면 −6bp)
+    assert by["spread"]["changes"]["d1"]["abs"] == pytest.approx(0.012)
+    assert by["spread"]["changes"]["d1"]["text"] == "+1bp"
+    # 표의 현재값은 배지 문구대로 양쪽 최신 시세 차이(기준시각 다를 수 있음)
+    assert by["spread"]["value"] == pytest.approx(0.158)
+
+
+def test_repository_data_keeps_dart_financials_and_common_date_spread():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    kr_stocks = [k for k in data["leaders"]["kr"] if k.get("kind") == "stock"]
+    assert len(kr_stocks) == 10
+    assert all((k.get("financials") or {}).get("dataSource") == "DART" for k in kr_stocks)
+    sam = [k for k in kr_stocks if k["symbol"] == "005930.KS"][0]["financials"]
+    assert sam["debtRatio"] == pytest.approx(28.94, abs=0.1)
+    assert sam["pbr"] == pytest.approx(1.68, abs=0.05)
+    assert "사업보고서" in sam["disclosureLabel"]
+    # 21차 P1-5: spread 시계열 마지막 점은 10Y·2Y 공통 날짜 종가(5.056 − 4.83 = 0.226)
+    s10 = {p["d"]: p["v"] for p in data["series"]["us10y"]}
+    s2 = {p["d"]: p["v"] for p in data["series"]["us2y"]}
+    spread = data["series"]["spread"]
+    for p in spread[-5:]:
+        assert p["d"] in s10 and p["d"] in s2, p
+        assert p["v"] == pytest.approx(s10[p["d"]] - s2[p["d"]], abs=0.001)
+    dart_status = data["update_status"]["sources"].get("dart:financials") or ""
+    assert dart_status and (dart_status.startswith("ok (") or "dart_preserved_existing" in dart_status)
+
+
+def test_frontend_21st_fixes_detail_range_macro_rows_overlay_gap_rrg_fin_axis():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # P1-2: 상세 차트 기간 세그 active·aria-pressed 동기화
+    assert "// 21차(P1-2): 기간 세그(1년/2년)의 active·aria-pressed 를 현재 range 와 즉시 동기화" in app
+    upd = app[app.index("function updateDetailChart()"):app.index("function dtMaBtnLabel(")]
+    assert 'seg.classList.toggle("active", on);' in upd and 'seg.setAttribute("aria-pressed", on ? "true" : "false");' in upd
+    assert 'data-action="detail-range" data-val="1y" aria-pressed="' in app
+    assert 'data-action="detail-range" data-val="2y" aria-pressed="' in app
+    # P1-3: 지표 행 data-ind-id + 스크롤·하이라이트 + CSS 애니메이션 + 캡션
+    assert '<tr class="ind-row" data-ind-id="' in app
+    assert "function focusIndicatorRow(indId)" in app
+    assert "row.scrollIntoView({ behavior: \"smooth\", block: \"center\" })" in app
+    assert 'row.classList.add("ind-row-hit");' in app
+    handler = app[app.index('if (action === "open-detail-ind")'):]
+    handler = handler[:handler.index('document.addEventListener("input"')]
+    assert "focusIndicatorRow(indId)" in handler and 'goSub("macro", "table", { keepScroll: true })' in handler
+    assert "카드를 누르면 위 📋 전체 지표 요약 표의 해당 지표 행으로 이동해 잠깐 강조합니다." in app
+    assert "@keyframes indRowHit" in css and ".ind-table tr.ind-row-hit td" in css
+    # P1-4: 구간 밖 안내 문구(보유 기간 포함) — 툴팁·#ov-read·범례
+    assert "function ovGapMsg(indAll)" in app
+    assert 'return "선택한 구간에 데이터가 없습니다 (보유 기간: " + ovDay(indAll[0].t) + " ~ " + ovDay(indAll[indAll.length - 1].t) + ")";' in app
+    assert 'return "이 지표는 아직 시계열이 없습니다.";' in app
+    assert "fullInd: indAll," in app and "fullInd: m.fullInd," in app
+    assert "esc(ovGapMsg(g.fullInd))" in app
+    assert "esc(ovGapMsg(m.fullInd))" in app and "function ovReadHtml(m)" in app and "ov-read-gap" in app
+    assert ".ov-read-gap" in css and ".ov-lg-gap" in css
+    # P2-6: RRG 터치 툴팁 재고정
+    assert "function rotPinTipFor(key)" in app
+    assert "if (wasPinned && state.rotFocus === k) rotPinTipFor(k);" in app
+    assert "const wasPinned = rotTipPinned;" in app
+    # P2-7: 작은 퍼센트 눈금 소수 2자리
+    assert "function finAxisLabel(v, kind, currency, step)" in app
+    assert "if (step != null && step > 0 && step < 0.1) return (Math.round(v * 100) / 100) + \"%\";" in app
+    assert "const tickStep = ax.ticks.length > 1 ? Math.abs(ax.ticks[1] - ax.ticks[0]) : 1;" in app
+    assert "finAxisLabel(t, kind, currency, tickStep)" in app
+    # P2-9: MVRV Z 구간 문구 통일
+    for token in ('"과매도 경계 (0~0.5)"', '{ lt: 0.5, label: "과매도 경계 (0~0.5)" }',
+                  "7 이상 과열 위험 / 0 미만 과매도 / 0~0.5 과매도 경계 / 그 외 중립"):
+        assert token in app, token
+
+
+def test_script_21st_mvrv_zone_label_matches_docs():
+    src = (ROOT / "scripts" / "update_market.py").read_text(encoding="utf-8")
+    assert 'zone_key, zone_label = "near_low", "과매도 경계 (0~0.5)"' in src
+    assert "0 부근" not in src
+    # P1-5: 혼합 날짜 덮어쓰기 코드 제거
+    assert "spread_series[-1][\"v\"] = value" not in src
+    assert "d_final > last_date" not in src
+    # 저장 데이터의 MVRV Z 구간 배지도 코드·문서와 같은 문구
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    mv = data["liquidity"]["mvrv"]
+    if mv.get("zone") == "near_low":
+        assert mv["zone_label"] == "과매도 경계 (0~0.5)"
+
+
+def test_readme_documents_21st_audit_fixes_and_current_state():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("21차 업그레이드", "P0-1", "P1-2", "P1-3", "P1-4", "P1-5", "P2-6", "P2-7", "P2-9", "P2-10",
+                  "dart_preserved_existing", "선택한 구간에 데이터가 없습니다", "ind-row-hit",
+                  "1ace16c", "0~0.5 과매도 경계"):
+        assert token in readme, token
+    # P2-10: 구버전 문구 정정
+    assert "아직 저장소에 워크플로우 파일이 없음" not in readme
+    assert "KPI 카드 8개(1년 미니 스파크라인) *(11차에서" not in readme
+    assert "종목 상세·겹쳐보기·비교·포트폴리오 차트에는 워터마크가 없습니다" in readme

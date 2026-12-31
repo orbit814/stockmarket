@@ -1789,15 +1789,11 @@ def update_indicators(data: dict, session: requests.Session | None = None,
     s2 = data.get("series", {}).get("us2y", [])
     if us10.get("value") is not None and us2.get("value") is not None:
         dmap2 = {p["d"]: p["v"] for p in s2}
+        # 21차(P1-5): 스프레드 시계열과 전일 변화(d1 등)는 반드시 10Y·2Y 공통 날짜의 종가로만 계산한다.
+        # 서로 다른 날짜의 최신 시세를 섞어 마지막 점을 덮어쓰거나 새 점으로 붙이지 않는다.
+        # (표의 현재값 value 는 배지 문구대로 양쪽 최신 시세 차이 — 기준시각이 다를 수 있음)
         spread_series = [{"d": p["d"], "v": round(p["v"] - dmap2[p["d"]], 6)} for p in s10 if p["d"] in dmap2]
         value = round(float(us10["value"]) - float(us2["value"]), 6)
-        if spread_series:
-            last_date = spread_series[-1]["d"]
-            d_final = (parse_iso(us10.get("as_of")) or now_utc()).astimezone(NEW_YORK).strftime("%Y-%m-%d")
-            if d_final > last_date:
-                spread_series.append({"d": d_final, "v": value})
-            elif d_final == last_date:
-                spread_series[-1]["v"] = value
         _apply_indicator(data, "spread", value, us10.get("as_of"), spread_series)
         mark("derived:spread", True)
 
@@ -2930,6 +2926,8 @@ def update_fundamentals(data: dict, session: requests.Session | None = None,
 
     OPENDART_API_KEY 가 있으면 국내 주식은 금융감독원 OPEN DART 공식 공시 재무제표를 우선 사용하고,
     키가 없거나 DART 수집이 실패한 종목은 기존 Yahoo 파이프라인으로 폴백한다.
+    21차(P0-1): 단, 이미 저장된 재무 블록이 DART 공식 공시(dataSource == "DART")라면 키가 없거나
+    DART 호출이 실패해도 Yahoo 폴백으로 덮어쓰지 않고 그대로 보존한다(dart_preserved_existing).
     """
     session = session or default_session()
     status = status if status is not None else {}
@@ -2937,7 +2935,7 @@ def update_fundamentals(data: dict, session: requests.Session | None = None,
     targets = list(leaders.get("mega") or []) + [k for k in leaders.get("kr") or [] if k.get("kind") == "stock"]
     dart_key = dart.api_key()
     ok = fail = 0
-    dart_ok = dart_fail = 0
+    dart_ok = dart_fail = dart_preserved = 0
     for item in targets:
         sym = str(item.get("symbol") or "")
         is_kr = item.get("market") == "KR" or sym.endswith((".KS", ".KQ"))
@@ -2948,7 +2946,13 @@ def update_fundamentals(data: dict, session: requests.Session | None = None,
                 dart_ok += 1
             except Exception:
                 dart_fail += 1
-        if fin is None:
+        # 21차(P0-1): 기존 DART 공식 재무 블록은 키 없음·DART 실패 시에도 Yahoo 로 덮어쓰지 않는다.
+        # (Yahoo 폴백은 저장된 DART 블록이 전혀 없을 때만 사용)
+        prev_existing = item.get("financials") if isinstance(item.get("financials"), dict) else {}
+        preserve_dart = fin is None and is_kr and prev_existing.get("dataSource") == "DART"
+        if preserve_dart:
+            dart_preserved += 1
+        elif fin is None:
             try:
                 fin = fetch_financials(sym, session=session)
                 ok += 1
@@ -2990,7 +2994,10 @@ def update_fundamentals(data: dict, session: requests.Session | None = None,
             time.sleep(sleep)
     status["yahoo:fundamentals"] = f"ok ({ok} ok, {fail} fallback)"
     if dart_key:
-        status["dart:financials"] = f"ok ({dart_ok} ok, {dart_fail} fallback)"
+        status["dart:financials"] = f"ok ({dart_ok} ok, {dart_fail} fallback)" + (
+            f", dart_preserved_existing ({dart_preserved})" if dart_preserved else "")
+    elif dart_preserved:
+        status["dart:financials"] = f"dart_preserved_existing (no OPENDART_API_KEY · {dart_preserved} kept)"
     # 실적 발표 일정 (재무 블록의 earningsDate 에서 모음)
     earn = []
     for k in targets:
@@ -4165,7 +4172,7 @@ def build_liquidity(data: dict, session: requests.Session | None = None,
         elif z < 0:
             zone_key, zone_label = "low", "과매도 구간 (0 미만)"
         elif z < 0.5:
-            zone_key, zone_label = "near_low", "과매도 경계 (0 부근)"
+            zone_key, zone_label = "near_low", "과매도 경계 (0~0.5)"
         else:
             zone_key, zone_label = "neutral", "중립 구간 (0.5 ~ 7)"
         mvrv = {

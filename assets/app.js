@@ -1125,8 +1125,8 @@ const OV_INDICATORS = [
   { id: "mvrv_z", label: "비트코인 MVRV Z-스코어", tag: "trend", color: "#f97316", tick: v => v.toFixed(0), fmt: v => v.toFixed(2),
     refLines: [{ value: 7, label: "7 과열 위험", color: "#dc2626" }, { value: 0, label: "0 과매도", color: "#16a34a" }],
     shades: [{ when: "above", value: 7, color: "#dc2626" }, { when: "below", value: 0, color: "#16a34a" }],
-    zones: [{ lt: 0, label: "과매도 구간 (0 미만)" }, { lt: 7, label: "중립 구간 (0~7)" }, { label: "과열 위험 구간 (7 이상)" }],
-    note: "시가총액이 실현시가총액보다 얼마나 높은지를 표준편차로 나눈 값 — 7 이상 과열 위험, 0 미만 과매도." },
+    zones: [{ lt: 0, label: "과매도 구간 (0 미만)" }, { lt: 0.5, label: "과매도 경계 (0~0.5)" }, { lt: 7, label: "중립 구간 (0.5~7)" }, { label: "과열 위험 구간 (7 이상)" }],
+    note: "시가총액이 실현시가총액보다 얼마나 높은지를 표준편차로 나눈 값 — 7 이상 과열 위험 / 0 미만 과매도 / 0~0.5 과매도 경계 / 그 외 중립." },
 ];
 
 function ovIdxCfg(id) { return OV_INDICES.filter(x => x.id === id)[0] || OV_INDICES[0]; }
@@ -1211,8 +1211,15 @@ function ovModel() {
     startT = cutT != null ? cutT : Math.min(idxRows[0].t, indRows.length ? indRows[0].t : idxRows[0].t);
   }
   return { idxCfg: idxCfg, indCfg: indCfg, per: per, idxRows: idxRows, indRows: indRows,
-           startT: startT, endT: endT, domStart: dataStart, domEnd: dataEnd, fullIdx: idxAll, bands: bands,
+           startT: startT, endT: endT, domStart: dataStart, domEnd: dataEnd, fullIdx: idxAll, fullInd: indAll, bands: bands,
            lastIdx: idxRows[idxRows.length - 1], lastInd: indRows.length ? indRows[indRows.length - 1] : null };
+}
+// 21차(P1-4): 선택 구간 밖이라 지표가 안 보일 때와, 지표에 시계열 자체가 없을 때를 구분한다
+function ovGapMsg(indAll) {
+  if (indAll && indAll.length >= 2) {
+    return "선택한 구간에 데이터가 없습니다 (보유 기간: " + ovDay(indAll[0].t) + " ~ " + ovDay(indAll[indAll.length - 1].t) + ")";
+  }
+  return "이 지표는 아직 시계열이 없습니다.";
 }
 
 let ovGeom = null;
@@ -1238,7 +1245,7 @@ function ovChartSvg(m) {
   let jd0 = jx - jn; jn -= jd0 * 0.09; jx += jd0 * 0.09;
   const g = { W: W, H: H, padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH,
               startT: m.startT, endT: m.endT, minIdx: mn, maxIdx: mx, minInd: jn, maxInd: jx,
-              idxCfg: m.idxCfg, indCfg: m.indCfg, idxRows: m.idxRows, indRows: m.indRows,
+              idxCfg: m.idxCfg, indCfg: m.indCfg, idxRows: m.idxRows, indRows: m.indRows, fullInd: m.fullInd,
               bands: m.bands, hasInd: hasInd, narrow: narrow, domStart: m.domStart, domEnd: m.domEnd };
   // 19차: 하단 미니 타임라인 브러시 기하 — 전체 시계열 도메인[domStart, domEnd]을 가로 한 줄로
   let fmn = Infinity, fmx = -Infinity;
@@ -1418,7 +1425,7 @@ function ovShowAt(ev) {
     if (zone) html += '<div class="ov-tip-sub">' + esc(zone) + '</div>';
     if (ovDay(ind.t) !== day) html += '<div class="ov-tip-note">지표 기준일 ' + esc(ovDay(ind.t)) + ' (그 날짜 이전의 가장 최근 값)</div>';
   } else {
-    html += '<div class="ov-tip-note">이 지표는 아직 시계열이 없습니다.</div>';
+    html += '<div class="ov-tip-note">' + esc(ovGapMsg(g.fullInd)) + '</div>';
   }
   tip.innerHTML = html;
   tip.hidden = false;
@@ -1750,12 +1757,19 @@ function ovControlHtml(m) {
 function ovLegendHtml(m) {
   const idxLast = m.lastIdx, indLast = m.lastInd;
   return '<span class="lg"><span class="sw" style="background:' + m.idxCfg.color + '"></span>' + esc(m.idxCfg.label) + ' <span class="note">(왼쪽 축)</span> <b class="num">' + esc(idxLast ? fmtNum(idxLast.v, 2) : "—") + '</b> <span class="note">' + (idxLast ? ovDay(idxLast.t) : "") + '</span></span>' +
-    '<span class="lg"><span class="sw" style="background:' + m.indCfg.color + '"></span>' + esc(m.indCfg.label) + ' <span class="note">(오른쪽 축)</span> <b class="num">' + (indLast ? esc(m.indCfg.fmt(indLast.v)) : "—") + '</b> <span class="note">' + (indLast ? ovDay(indLast.t) : "") + '</span></span>' +
+    (indLast
+      ? '<span class="lg"><span class="sw" style="background:' + m.indCfg.color + '"></span>' + esc(m.indCfg.label) + ' <span class="note">(오른쪽 축)</span> <b class="num">' + esc(m.indCfg.fmt(indLast.v)) + '</b> <span class="note">' + ovDay(indLast.t) + '</span></span>'
+      : '<span class="lg ov-lg-gap"><span class="sw" style="background:' + m.indCfg.color + '"></span>' + esc(m.indCfg.label) + ' <span class="note">(오른쪽 축) — ' + esc(ovGapMsg(m.fullInd)) + '</span></span>') +
     '<span class="lg"><span class="sw ov-sw-gray"></span>회색 영역: 경기침체·주요 급락기 <span class="note">(NBER 공식 침체 + S&amp;P 500 15% 이상 급락)</span></span>';
 }
 function ovReadHtml(m) {
   const indLast = m.lastInd;
-  if (!indLast) return "";
+  if (!indLast) {
+    // 21차(P1-4): 구간 밖이면 보유 기간을 정확히 안내(잘못된 "시계열 없음" 문구 방지)
+    const hasSeries = !!(m.fullInd && m.fullInd.length >= 2);
+    return '<p class="ov-read ov-read-gap">' + esc(ovGapMsg(m.fullInd)) +
+      (hasSeries ? ' <span class="note">— 기간을 넓히거나 다른 지표를 골라 보세요.</span>' : '') + '</p>';
+  }
   const zone = ovZone(m.indCfg, indLast.v);
   return '<p class="ov-read"><b>' + esc(m.indCfg.label) + ' ' + esc(m.indCfg.fmt(indLast.v)) + '</b>' + (zone ? ' — ' + esc(zone) : '') + (m.indCfg.note ? ' · <span class="note">' + esc(m.indCfg.note) + '</span>' : '') + '</p>';
 }
@@ -1842,7 +1856,7 @@ function liqMvrvHtml(mv) {
   const vals = liqVals(mv.series);
   const spark = vals.length >= 3 ? sparkSvg(vals.slice(-120), { w: 140, h: 34, color: "#f97316", area: true }) : "";
   return '<div class="liq-mvrv"><div class="liq-mvrv-main"><b>🟠 비트코인 MVRV Z-스코어 <span class="num">' + esc(mv.display || "—") + '</span></b> <span class="badge ' + cls + '">' + esc(mv.zone_label || "") + '</span>' +
-    '<span class="note">기준 ' + esc(mv.as_of_label || mv.as_of || "") + ' · 7 이상 과열 위험 / 0 미만 과매도 · ' + esc(mv.source || "") + ' · ' + esc(mv.formula || "") + '</span></div>' +
+    '<span class="note">기준 ' + esc(mv.as_of_label || mv.as_of || "") + ' · 7 이상 과열 위험 / 0 미만 과매도 / 0~0.5 과매도 경계 / 그 외 중립 · ' + esc(mv.source || "") + ' · ' + esc(mv.formula || "") + '</span></div>' +
     (spark ? '<div class="liq-mvrv-spark">' + spark + '</div>' : "") +
     '<a class="btn btn-sm btn-soft" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">' + esc(linkLabel) + ' ↗</a></div>';
 }
@@ -3172,6 +3186,19 @@ document.addEventListener("pointerdown", function (ev) {
   rotShowTip(g, ev.clientX, ev.clientY);
   if (ev.pointerType === "touch") rotTipPinned = true;
 });
+// 21차(P2-6): 모바일 탭으로 섹터를 강조하면 지도가 다시 그려지며 툴팁이 사라지던 문제 —
+// 새로 그린 점 위치에 같은 툴팁을 다시 고정해 준다.
+function rotPinTipFor(key) {
+  const tip = $("#rot-tip");
+  if (!tip || !key) return false;
+  const dot = document.querySelector('#rot-rrg-body .rot-dot[data-key="' + String(key).replace(/"/g, "") + '"]');
+  const g = rotGroupByKey(state.rotMarket, key);
+  if (!dot || !g) return false;
+  const r = dot.getBoundingClientRect();
+  if (!rotShowTip(g, r.left + r.width / 2, r.top + r.height / 2)) return false;
+  rotTipPinned = true;
+  return true;
+}
 
 /* ==========================================================================
    ③ 종목 검색 · 랭킹
@@ -3744,7 +3771,7 @@ function indicatorTableHtml() {
       const cls = ind.style === "abs" ? pctCls(ch.abs) : pctCls(ch.abs);
       return '<td class="r num ' + cls + '">' + esc(ch.text || "—") + "</td>";
     };
-    return '<tr><td class="ind-name-cell"><b>' + esc(ind.name) + '</b><span class="ind-sub">' + esc(ind.meaning || "") + '</span></td>' +
+    return '<tr class="ind-row" data-ind-id="' + esc(ind.id) + '"><td class="ind-name-cell"><b>' + esc(ind.name) + '</b><span class="ind-sub">' + esc(ind.meaning || "") + '</span></td>' +
       '<td class="r num"><b>' + esc(ind.display || "—") + "</b></td>" + cell("d1") + cell("w1") + cell("m1") +
       '<td class="c"><span class="badge ' + st.cls + '" title="' + esc(st.title) + '">' + esc(st.label) + '</span></td>' +
       '<td>' + esc(ind.as_of_label || "—") + '</td></tr>';
@@ -3753,6 +3780,21 @@ function indicatorTableHtml() {
     '<p class="card-sub">16개 핵심 지표 + 💧 한·미 통화량(M1·M2·스테이블코인) 행을 한눈에 비교 — 현재값·전일 대비·상태 배지·기준시각입니다. 통화량 행은 전년비(YoY) 기준이며 표는 옆으로 밀어 볼 수 있습니다.</p></div></div>' +
     '<div class="table-wrap"><table class="tbl ind-table"><thead><tr><th>지표명</th><th class="r">현재값</th><th class="r">전일대비</th><th class="r">1주</th><th class="r">1개월</th><th class="c">상태</th><th>기준시각</th></tr></thead><tbody>' + rows + liquidityRowsHtml() + '</tbody></table></div>' +
     '<p class="note mt-8">상태 배지: 정상(최신 수집) / 지연(일시 수집 실패로 이전 값 유지) / 일간 공표(실시간 아님) / 지표 등급. 기준시각·출처는 각 지표 카드 상세에도 표시됩니다.</p></section>';
+}
+
+// 21차(P1-3): 거시 핵심 지표 미니 카드 → 요약 표의 해당 지표 행으로 부드럽게 스크롤 + 잠깐 하이라이트
+let indRowHitTimer = null;
+function focusIndicatorRow(indId) {
+  if (!indId) return false;
+  const row = document.querySelector('#indicator-table tr[data-ind-id="' + String(indId).replace(/"/g, "") + '"]');
+  if (!row) return false;
+  if (indRowHitTimer) clearTimeout(indRowHitTimer);
+  $$("#indicator-table tr.ind-row-hit").forEach(r => r.classList.remove("ind-row-hit"));
+  void row.offsetWidth; // 같은 행을 다시 눌러도 애니메이션이 다시 시작되게
+  row.classList.add("ind-row-hit");
+  try { row.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (e) { row.scrollIntoView(); }
+  indRowHitTimer = setTimeout(function () { row.classList.remove("ind-row-hit"); }, 2400);
+  return true;
 }
 
 function marginDebtPeriodSlice(series, period) {
@@ -3863,7 +3905,7 @@ function renderMacro() {
     subBarHtml("macro") +
     subOpen("macro", "table") +
     indicatorTableHtml() +
-    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표 카드</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다. 카드를 누르면 해당 지표를 자세히 봅니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
+    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표 카드</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다. 카드를 누르면 위 📋 전체 지표 요약 표의 해당 지표 행으로 이동해 잠깐 강조합니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
     "</div>" +
     subOpen("macro", "rates") +
     '<section aria-label="금리·변동성·빚투 차트"><h2 class="section-title">금리 · 변동성 · 빚투 추이</h2><p class="section-sub">' + periodTxt + ' 구간 추이(차트 기간 버튼으로 3개월~3년 전환) · 출처 Yahoo Finance · CNBC · FINRA</p>' +
@@ -4559,9 +4601,14 @@ function finBarSpec(metric, currency) {
   if (metric === "pbr") return [{ key: "pbr", name: "PBR", color: "#0d9488", fmt: v => v.toFixed(2) + "배" }];
   return [{ key: "dividendYield", name: "배당수익률", color: "#ca8a04", fmt: v => v.toFixed(2) + "%" }];
 }
-function finAxisLabel(v, kind, currency) {
+function finAxisLabel(v, kind, currency, step) {
   const r1 = x => Math.round(x * 10) / 10;
-  if (kind === "pct") return r1(v) + "%";
+  if (kind === "pct") {
+    // 21차(P2-7): 눈금 간격이 0.1%p보다 작으면(배당수익률 등 작은 값) 소수 2자리로 표시해
+    // "0.1%, 0.1%" 처럼 반올림으로 중복되는 눈금 라벨을 없앤다
+    if (step != null && step > 0 && step < 0.1) return (Math.round(v * 100) / 100) + "%";
+    return r1(v) + "%";
+  }
   if (kind === "mult") return (Math.round(v * 100) / 100) + "x";
   const a = Math.abs(v);
   if (v === 0) return currency === "KRW" ? "0" : "$0";
@@ -4603,6 +4650,7 @@ function finBarsSvg(periods, currency, label, metric) {
   let minV = Math.min.apply(null, vals.concat([0]));
   if (maxV === 0 && minV === 0) maxV = 1;
   const ax = finNiceTicks(minV, maxV, 4);
+  const tickStep = ax.ticks.length > 1 ? Math.abs(ax.ticks[1] - ax.ticks[0]) : 1;
   const span = (ax.hi - ax.lo) || 1;
   const plotH = H - padT - padB, plotW = W - padL - padR;
   const y = v => padT + ((ax.hi - v) / span) * plotH;
@@ -4618,7 +4666,7 @@ function finBarsSvg(periods, currency, label, metric) {
     const yy = y(t);
     const isZero = Math.abs(t) < 1e-9;
     s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="' + (isZero ? "#cbd5e1" : "#e2e8f0") + '" stroke-width="' + (isZero ? 1 : 0.8) + '"/>';
-    s += '<text class="fin-y-tick" x="' + (padL - 5) + '" y="' + (yy + 3).toFixed(1) + '" text-anchor="end" font-size="9" fill="#94a3b8">' + esc(finAxisLabel(t, kind, currency)) + '</text>';
+    s += '<text class="fin-y-tick" x="' + (padL - 5) + '" y="' + (yy + 3).toFixed(1) + '" text-anchor="end" font-size="9" fill="#94a3b8">' + esc(finAxisLabel(t, kind, currency, tickStep)) + '</text>';
   });
   s += '<line x1="' + padL + '" x2="' + padL + '" y1="' + padT + '" y2="' + (H - padB) + '" stroke="#cbd5e1" stroke-width="1"/>';
   const basisWord = label === "연간" ? "annual" : "quarterly";
@@ -4959,6 +5007,12 @@ function updateDetailChart() {
   const box = $("#detail-chart-wrap");
   if (!box || !state.detail.symbol) return;
   box.innerHTML = detailChartHtml(state.detail.symbol, state.detail.range);
+  // 21차(P1-2): 기간 세그(1년/2년)의 active·aria-pressed 를 현재 range 와 즉시 동기화
+  $$('[data-action="detail-range"]').forEach(function (seg) {
+    const on = seg.getAttribute("data-val") === state.detail.range;
+    seg.classList.toggle("active", on);
+    seg.setAttribute("aria-pressed", on ? "true" : "false");
+  });
   const btn = $("#detail-ma-btn");
   if (btn) {
     const on = state.detail.showMA !== false;
@@ -5001,7 +5055,7 @@ function renderDetailModal() {
     '<button type="button" class="btn btn-sm" data-action="add-compare" data-sym="' + esc(sym) + '">⚖️ 비교에 담기</button></div></div>' +
     '<div class="detail-chart-head"><div><span class="note">일간 종가 · 기간을 고르면 이동평균선·거래량·RSI 가 함께 바뀝니다</span></div>' +
     '<div class="page-head-right"><button type="button" class="btn btn-sm' + (state.detail.showMA !== false ? " btn-soft" : "") + '" id="detail-ma-btn" data-action="detail-ma-toggle" aria-pressed="' + (state.detail.showMA !== false ? "true" : "false") + '" title="' + (state.detail.showMA !== false ? "50일·200일 이동평균선을 숨깁니다" : "50일·200일 이동평균선을 표시합니다") + '">' + dtMaBtnLabel(state.detail.showMA !== false) + '</button>' +
-    '<div class="seg seg-sm" role="tablist" aria-label="차트 기간"><button type="button" class="' + (state.detail.range === "1y" ? "active" : "") + '" data-action="detail-range" data-val="1y">1년</button><button type="button" class="' + (state.detail.range === "2y" ? "active" : "") + '" data-action="detail-range" data-val="2y">2년</button></div></div></div>' +
+    '<div class="seg seg-sm" role="tablist" aria-label="차트 기간"><button type="button" class="' + (state.detail.range === "1y" ? "active" : "") + '" data-action="detail-range" data-val="1y" aria-pressed="' + (state.detail.range === "1y" ? "true" : "false") + '">1년</button><button type="button" class="' + (state.detail.range === "2y" ? "active" : "") + '" data-action="detail-range" data-val="2y" aria-pressed="' + (state.detail.range === "2y" ? "true" : "false") + '">2년</button></div></div></div>' +
     '<div id="detail-chart-wrap">' + detailChartHtml(sym, state.detail.range) + '</div>' +
     detailStatsHtml(it) +
     detailFinancialsHtml(it) + newsHtml +
@@ -5923,9 +5977,12 @@ document.addEventListener("click", function (ev) {
   if (action === "rot-focus") {
     const k = el.getAttribute("data-key") || "";
     if (!k) return;
+    const wasPinned = rotTipPinned; // 터치로 점을 탭해 고정해 둔 툴팁
     state.rotFocus = state.rotFocus === k ? null : k;
     // 17차: 꼬리 '없음'에서도 선택한 섹터 1개의 궤적을 그리려면 지도를 다시 그린다(선택 해제 시 궤적 제거)
     refreshRotation();
+    // 21차(P2-6): 터치 탭으로 강조한 경우에도 툴팁을 새 점 위치에 다시 고정한다
+    if (wasPinned && state.rotFocus === k) rotPinTipFor(k);
     return;
   }
   if (action === "rot-focus-clear") {
@@ -6111,8 +6168,12 @@ document.addEventListener("click", function (ev) {
     toast("관심종목을 포트폴리오로 불러왔어요"); return;
   }
   if (action === "open-detail-ind") {
-    // 지표 카드는 클릭 시 거시 탭의 전체 지표 요약 표로 안내
-    goSub("macro", "table");
+    // 21차(P1-3): 거시 탭 미니 카드는 같은 화면의 요약 표 해당 행으로 부드럽게 스크롤 + 잠깐 강조.
+    // 다른 탭에서 눌렀으면 거시 ▸ 전체 지표 요약으로 이동한 뒤 같은 행을 강조한다.
+    const indId = el.getAttribute("data-ind") || "";
+    const sameView = state.tab === "macro" && ensureSub("macro") === "table";
+    if (!sameView) goSub("macro", "table", { keepScroll: true });
+    if (!indId || !focusIndicatorRow(indId)) { if (!sameView) window.scrollTo({ top: 0, behavior: "auto" }); }
     return;
   }
 });
