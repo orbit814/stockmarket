@@ -86,11 +86,11 @@ const state = {
   screener: { market: "all", kind: "all", rsi: "all", nearHigh: false, sortKey: "d1", sortDir: "desc", view: "table", query: "" },
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
+  quadPeriod: "1y", // 15차: 4사분면 궤적 표시 기간 (3m / 6m / 1y)
   detail: { symbol: null, range: "2y", showMA: true, flowBasis: "annual", flowDate: null, finMetric: "income" },
   portfolio: { period: "1y", query: "" },
   radar: { tab: "nearHigh", expanded: false },
   scatterMarket: "all",
-  foxSeason: "auto",
   research: {
     reportSector: "전체",
     newsMode: "latest", newsCat: "전체", newsQuery: "", archiveMonth: "",
@@ -176,23 +176,16 @@ function toast(msg) {
 /* ------------------------------ 🦊 펄스 폭스(Pulse Fox) 마스코트 ------------------------------ */
 // 7차 업그레이드: 시그니처 캐릭터. mood(표정) × season(시즌 코스튬) 플랫 벡터 SVG.
 const FOX_SEASONS = ["auto", "santa", "newyear", "spring", "summer", "autumn"];
-const FOX_SEASON_LABEL = { auto: "자동", santa: "🎄 크리스마스", newyear: "🧧 새해", spring: "🌸 봄", summer: "🕶️ 여름", autumn: "🍂 가을" };
 const FOX_SEASON_NAME = { santa: "산타 모자", newyear: "복주머니 방한모", spring: "벚꽃 핀", summer: "선글라스", autumn: "가을 스카프" };
 const FOX_MOOD_NAME = { normal: "똑똑한 미소", dizzy: "어지럼", happy: "반달 눈 미소", cool: "쿨한 미소" };
-const FOX_SEASON_KEY = "market-dashboard:fox-season:v1";
 const FOX_SEASON_MONTHS = ["autumn", "newyear", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn", "autumn", "santa"]; // 1~12월
-function loadFoxSeason() {
-  try { const v = localStorage.getItem(FOX_SEASON_KEY); return FOX_SEASONS.indexOf(v) >= 0 ? v : "auto"; } catch (e) { return "auto"; }
-}
-function saveFoxSeason(v) { try { localStorage.setItem(FOX_SEASON_KEY, v); } catch (e) {} }
 function monthSeason(month) {
   const m = month || (new Date().getMonth() + 1);
   return FOX_SEASON_MONTHS[Math.max(1, Math.min(12, m)) - 1] || "autumn";
 }
+// 15차: 시즌 미리보기 선택기를 없애고 달에 맞는 코스튬만 자동으로 입힌다.
 function resolvedFoxSeason(season) {
-  const s = season == null ? state.foxSeason : season;
-  if (!s || s === "auto") return monthSeason();
-  return FOX_SEASON_NAME[s] ? s : monthSeason();
+  return FOX_SEASON_NAME[season] ? season : monthSeason();
 }
 
 function foxFlower(cx, cy, r) {
@@ -305,15 +298,6 @@ function foxSvg(mood, season, size) {
   const seasonKey = resolvedFoxSeason(season);
   const label = "펄스 폭스(" + FOX_MOOD_NAME[moodKey] + " · " + FOX_SEASON_NAME[seasonKey] + ")";
   return '<svg class="fox-svg fox-' + moodKey + '" viewBox="0 0 100 100" width="' + sz + '" height="' + sz + '" role="img" aria-label="' + esc(label) + '">' + foxInner(moodKey, seasonKey) + "</svg>";
-}
-
-function foxSeasonBarHtml() {
-  const cur = state.foxSeason;
-  const resolved = resolvedFoxSeason(cur);
-  const btns = FOX_SEASONS.map(k => '<button type="button" class="fox-season-btn' + (cur === k ? " active" : "") + '" data-action="fox-season" data-val="' + k + '" aria-pressed="' + (cur === k ? "true" : "false") + '">' + FOX_SEASON_LABEL[k] + "</button>").join("");
-  return '<div class="fox-season-bar" role="group" aria-label="펄스 폭스 시즌 미리보기">' +
-    '<span class="fsb-label">🦊 시즌 미리보기</span>' + btns +
-    '<span class="fsb-now">지금: ' + FOX_SEASON_NAME[resolved] + (cur === "auto" ? " (자동)" : "") + "</span></div>";
 }
 
 function syncFoxBrand() {
@@ -1080,37 +1064,61 @@ function relationCardHtml(r) {
    - 오건영식 ‘4사분면’(성장 × 물가)을 이 대시보드가 실제로 가진 시장가격 시계열만으로 점수화한다.
    - lookback = 최근 3개월(91일). 각 구성지표 변화를 tanh 로 −100~+100 압축 후 단순 평균.
    - ISM·GDP·CPI 같은 미보유 지표는 지어내지 않고, 금리차·구리/금·S&P500·HY·WTI·10년물·금·달러 프록시를 쓴다.
+   - 15차: 4개 국면에 쉬운 설명을 붙이고, 궤적을 1년 전까지 늘렸으며, 3개월/6개월/1년 기간 전환을 넣었다.
    ========================================================================== */
 const QUAD_ASSETS = ["주식", "채권", "원자재/금", "달러/현금", "비트코인"];
 const QUAD_INFO = {
   goldilocks: {
-    label: "골디락스", sub: "성장↑ · 물가↓", ink: "#15803d", soft: "#dcfce7",
+    label: "골디락스", sub: "성장↑ · 물가↓", svgline: "경기 좋아짐 · 물가 안정",
+    easy: "경기는 살아나는데 물가는 잠잠한, 가장 편안한 국면이에요. 주식(성장·기술주)과 장기채가 편합니다.",
+    ink: "#15803d", soft: "#dcfce7",
     assets: ["주식(성장·기술주)", "장기채"],
     alloc: [55, 25, 10, 5, 5],
     reason: "성장 모멘텀은 개선되고 물가는 안정된 국면 — 주식(성장·기술주)과 장기채가 유리한 전형적인 ‘골디락스’ 구간입니다.",
   },
   reflation: {
-    label: "리플레이션", sub: "성장↑ · 물가↑", ink: "#c2410c", soft: "#ffedd5",
+    label: "리플레이션", sub: "성장↑ · 물가↑", svgline: "경기 회복 · 물가 상승",
+    easy: "경기가 회복되면서 물가도 같이 오르는 국면이에요. 인플레이션이지만 경기는 좋은 쪽이라 원자재·경기민감주·비트코인이 상대적으로 유리합니다.",
+    ink: "#c2410c", soft: "#ffedd5",
     assets: ["원자재", "경기민감·가치주", "비트코인"],
     alloc: [40, 10, 25, 15, 10],
     reason: "성장과 물가가 함께 오르는 국면 — 원자재, 경기민감·가치주, 비트코인 같은 실물·위험자산이 상대적으로 유리합니다.",
   },
   recession: {
-    label: "경기침체 / 디플레이션", sub: "성장↓ · 물가↓", ink: "#1d4ed8", soft: "#dbeafe",
+    label: "경기침체 / 디플레이션", sub: "성장↓ · 물가↓", svgline: "경기 둔화 · 물가 하락",
+    easy: "경기와 물가가 함께 가라앉는 국면이에요. 국채(장기채)·달러·현금성 자산처럼 안전한 곳이 편합니다.",
+    ink: "#1d4ed8", soft: "#dbeafe",
     assets: ["국채(장기채)", "달러", "현금성 자산"],
     alloc: [20, 45, 10, 20, 5],
     reason: "성장 모멘텀과 물가 모멘텀이 함께 둔화된 국면 — 국채(장기채)·달러·현금성 자산 중심의 방어적 배분이 어울립니다.",
   },
   stagflation: {
-    label: "스태그플레이션", sub: "성장↓ · 물가↑", ink: "#6b21a8", soft: "#f3e8ff",
+    label: "스태그플레이션", sub: "성장↓ · 물가↑", svgline: "경기 둔화 · 물가 상승",
+    easy: "경기는 둔해지는데 물가만 오르는, 가장 까다로운 국면이에요. 금·원자재, 달러·단기채, 방어주로 버티는 구간입니다.",
+    ink: "#6b21a8", soft: "#f3e8ff",
     assets: ["금·원자재", "달러·단기채", "방어주"],
     alloc: [20, 20, 30, 25, 5],
     reason: "성장은 둔화되는데 물가 압력은 남아 있는 국면 — 금·원자재, 달러·단기채, 방어주 위주로 대응하는 것이 일반적입니다.",
   },
 };
+// 15차: 궤적 표시 기간 — 버튼을 누르면 궤적 구간·핀·강조가 즉시 바뀐다.
+const QUAD_PERIODS = [
+  { key: "3m", label: "3개월", months: 3, trail: [0, 1, 2, 3] },
+  { key: "6m", label: "6개월", months: 6, trail: [0, 2, 4, 6] },
+  { key: "1y", label: "1년", months: 12, trail: [0, 3, 6, 9, 12] },
+];
+const QUAD_SCORE_MONTHS = 3;  // 각 시점의 성장·물가 모멘텀은 ‘그 시점까지의 최근 3개월 변화’로 계산한다(방법 고정).
+function quadPeriod() {
+  return QUAD_PERIODS.filter(p => p.key === state.quadPeriod)[0] || QUAD_PERIODS[2];
+}
 function quadKey(x, y) {
   if (x >= 0) return y >= 0 ? "reflation" : "goldilocks";
   return y >= 0 ? "stagflation" : "recession";
+}
+function quadMonthsLabel(m) {
+  if (!m) return "지금";
+  if (m === 12) return "1년 전";
+  return m + "개월 전";
 }
 function qPoint(series, target) {
   if (!series || !series.length) return null;
@@ -1127,14 +1135,25 @@ function qShift(dateStr, days) {
   d.setUTCDate(d.getUTCDate() - days);
   return d.toISOString().slice(0, 10);
 }
+function qShiftMonths(dateStr, months) {
+  const d = new Date(dateStr + "T00:00:00Z");
+  if (isNaN(d.getTime()) || !months) return dateStr;
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() - months);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, last));
+  return d.toISOString().slice(0, 10);
+}
 function qPctChg(a, b) { return (a == null || b == null || !isFinite(a) || !isFinite(b) || a === 0 || b === 0) ? null : (b / a - 1) * 100; }
 function qScore(value, scale) { return 100 * Math.tanh(value / scale); }
 function qFmtSigned(v, d) { const a = Math.abs(v) < 0.5 * Math.pow(10, -d) ? 0 : v; return (a > 0 ? "+" : "") + a.toFixed(d); }
 function qAvg(list) { const ok = list.filter(v => isNum(v)); return ok.length ? ok.reduce((s, v) => s + v, 0) / ok.length : null; }
 
-function quadrantScoreAt(endDate) {
+function quadrantScoreAt(endDate, months) {
   const S = (DATA && DATA.series) || {};
-  const startDate = qShift(endDate, 91);
+  const win = Math.max(1, Math.round((months || QUAD_SCORE_MONTHS) * 30.44));
+  const startDate = qShift(endDate, win);
   const growth = [], inflation = [];
   const ps = k => qPoint(S[k], startDate), pe = k => qPoint(S[k], endDate);
   const addRow = (arr, name, score, raw, rawText, detail, asOf) => { arr.push({ name, score: Math.round(score * 10) / 10, raw, rawText, detail, asOf }); };
@@ -1147,7 +1166,7 @@ function quadrantScoreAt(endDate) {
     if (cg != null) addRow(growth, "구리/금 비율 변화", qScore(cg, 8), cg, qFmtSigned(cg, 1) + "%", "구리 $" + cu0.v.toFixed(2) + "→$" + cu1.v.toFixed(2) + " · 금 $" + fmtNum(au0.v, 0) + "→$" + fmtNum(au1.v, 0), cu1.d);
   }
   const sx0 = ps("spx"), sx1 = pe("spx");
-  if (sx0 && sx1) { const r = qPctChg(sx0.v, sx1.v); if (r != null) addRow(growth, "S&P 500 3개월 수익률", qScore(r, 8), r, qFmtSigned(r, 1) + "%", "S&P 500 " + fmtNum(sx0.v, 0) + " → " + fmtNum(sx1.v, 0), sx1.d); }
+  if (sx0 && sx1) { const r = qPctChg(sx0.v, sx1.v); if (r != null) addRow(growth, "S&P 500 수익률", qScore(r, 8), r, qFmtSigned(r, 1) + "%", "S&P 500 " + fmtNum(sx0.v, 0) + " → " + fmtNum(sx1.v, 0), sx1.d); }
   const hy0 = ps("hy"), hy1 = pe("hy");
   if (hy0 && hy1) { const d = (hy1.v - hy0.v) * 100; addRow(growth, "하이일드 스프레드 변화 (역방향)", qScore(-d, 60), d, qFmtSigned(d, 0) + "bp", "HY OAS " + hy0.v.toFixed(2) + "% → " + hy1.v.toFixed(2) + "%" + (hy1.d < endDate ? " (" + hy1.d.slice(5) + " 기준)" : ""), hy1.d); }
   // --- 물가 모멘텀 (양수 = 상승, 음수 = 안정/하락) ---
@@ -1169,11 +1188,19 @@ function quadrantModel() {
   const spx = S.spx || [];
   const refDate = spx.length ? spx[spx.length - 1].d : (DATA.updated_at ? String(DATA.updated_at).slice(0, 10) : null);
   if (!refDate) return null;
-  const now = quadrantScoreAt(refDate);
+  const now = quadrantScoreAt(refDate, QUAD_SCORE_MONTHS);
   if (!now) return null;
-  const m3 = quadrantScoreAt(qShift(refDate, 91));
-  const m6 = quadrantScoreAt(qShift(refDate, 182));
-  return { refDate, now, m3, m6 };
+  const period = quadPeriod();
+  const pts = [];
+  period.trail.forEach(months => {
+    const target = qShiftMonths(refDate, months);
+    const p = months === 0 ? now : quadrantScoreAt(target, QUAD_SCORE_MONTHS);
+    if (!p) return;  // 보유 시계열이 없는 과거 구간은 지어내지 않고 건너뛴다
+    pts.push({ months: months, label: quadMonthsLabel(months), p: p, now: months === 0 });
+  });
+  pts.sort((a, b) => b.months - a.months);
+  const missing = period.trail.filter(m => !pts.some(x => x.months === m)).map(quadMonthsLabel);
+  return { refDate, period: period, now: now, pts: pts, missing: missing };
 }
 
 function quadMapMetrics() {
@@ -1193,10 +1220,10 @@ function quadrantChartSvg(m) {
   const x0 = mt.plotL, y0 = mt.plotT, w = mt.plotW, h = mt.plotH, cx = x0 + w / 2, cy = y0 + h / 2;
   const fmtS = v => (v > 0 ? "+" : "") + v.toFixed(1);
   const quads = [
-    { key: "stagflation", x: x0, y: y0, bottom: false },
-    { key: "reflation", x: cx, y: y0, bottom: false },
-    { key: "recession", x: x0, y: cy, bottom: true },
-    { key: "goldilocks", x: cx, y: cy, bottom: true },
+    { key: "stagflation", x: x0, y: y0 },
+    { key: "reflation", x: cx, y: y0 },
+    { key: "recession", x: x0, y: cy },
+    { key: "goldilocks", x: cx, y: cy },
   ];
   const rects = quads.map(q => {
     const inf = QUAD_INFO[q.key];
@@ -1209,39 +1236,57 @@ function quadrantChartSvg(m) {
     const isNow = m.now.key === q.key;
     return '<rect x="' + q.x + '" y="' + q.y + '" width="' + (w / 2) + '" height="' + (h / 2) + '" fill="' + inf.soft + '" opacity="' + (isNow ? "1" : "0.55") + '"/>' +
       '<text x="' + tx + '" y="' + ty + '" font-size="17" font-weight="800" fill="' + inf.ink + '">' + esc(inf.label) + '</text>' +
-      '<text x="' + tx + '" y="' + (ty + 17) + '" font-size="12.5" font-weight="700" fill="' + inf.ink + '" opacity="0.85">' + esc(inf.sub) + '</text>' +
+      '<text x="' + tx + '" y="' + (ty + 17) + '" font-size="12.5" font-weight="700" fill="' + inf.ink + '" opacity="0.9">' + esc(inf.svgline) + '</text>' +
       '<text x="' + tx + '" y="' + (ty + 35) + '" font-size="12.5" fill="#475569">' + esc(assetLines[0]) + '</text>' +
       '<text x="' + tx + '" y="' + (ty + 50) + '" font-size="12.5" fill="#475569">' + esc(assetLines[1]) + '</text>';
   }).join("");
   const grid = [-50, 50].map(v => '<line x1="' + px(v).toFixed(1) + '" y1="' + y0 + '" x2="' + px(v).toFixed(1) + '" y2="' + (y0 + h) + '" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 4"/>' +
     '<line x1="' + x0 + '" y1="' + py(v).toFixed(1) + '" x2="' + (x0 + w) + '" y2="' + py(v).toFixed(1) + '" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 4"/>').join("");
-  const pts = [];
-  if (m.m6) pts.push({ p: m.m6, label: "6개월 전" });
-  if (m.m3) pts.push({ p: m.m3, label: "3개월 전" });
-  pts.push({ p: m.now, label: "지금", now: true });
-  const poly = pts.map(o => px(o.p.x).toFixed(1) + "," + py(o.p.y).toFixed(1)).join(" ");
-  const trail = pts.length > 1 ? '<polyline class="q-trail" points="' + poly + '" fill="none" stroke="#4f46e5" stroke-width="2.2" stroke-dasharray="5 4" stroke-linecap="round" opacity="0.85"/>' : "";
-  const marks = pts.map(o => {
+  const past = m.pts.filter(o => !o.now);
+  const poly = m.pts.map(o => px(o.p.x).toFixed(1) + "," + py(o.p.y).toFixed(1)).join(" ");
+  const trail = m.pts.length > 1 ? '<polyline class="q-trail" points="' + poly + '" fill="none" stroke="#4f46e5" stroke-width="2.2" stroke-dasharray="5 4" stroke-linecap="round" opacity="0.85"/>' : "";
+  const marks = past.map((o, i) => {
     const mx = px(o.p.x), my = py(o.p.y);
-    if (o.now) return '<circle class="q-now-dot" cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="8" fill="#4f46e5" stroke="#fff" stroke-width="2.5"><title>지금 (' + o.p.date + ') 성장 ' + fmtS(o.p.x) + ' · 물가 ' + fmtS(o.p.y) + ' → ' + esc(QUAD_INFO[o.p.key].label) + '</title></circle>';
+    const num = i + 1;
     const anchorEnd = mx > x0 + w - 92;
-    const lx = anchorEnd ? mx - 9 : mx + 9;
-    return '<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="5.5" fill="#fff" stroke="#4f46e5" stroke-width="2"><title>' + o.label + ' (' + o.p.date + ') 성장 ' + fmtS(o.p.x) + ' · 물가 ' + fmtS(o.p.y) + ' → ' + esc(QUAD_INFO[o.p.key].label) + '</title></circle>' +
-      '<text x="' + lx.toFixed(1) + '" y="' + (my - 8).toFixed(1) + '" font-size="12" font-weight="700" fill="#4338ca" text-anchor="' + (anchorEnd ? "end" : "start") + '">' + o.label + '</text>';
+    const lx = anchorEnd ? mx - 11 : mx + 11;
+    return '<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="9" fill="#fff" stroke="#4f46e5" stroke-width="2"><title>' + o.label + ' (' + o.p.date + ') 성장 ' + fmtS(o.p.x) + ' · 물가 ' + fmtS(o.p.y) + ' → ' + esc(QUAD_INFO[o.p.key].label) + '</title></circle>' +
+      '<text x="' + mx.toFixed(1) + '" y="' + (my + 4).toFixed(1) + '" font-size="10.5" font-weight="800" fill="#4338ca" text-anchor="middle" pointer-events="none">' + num + '</text>' +
+      '<text x="' + lx.toFixed(1) + '" y="' + (my - 12).toFixed(1) + '" font-size="11.5" font-weight="700" fill="#4338ca" text-anchor="' + (anchorEnd ? "end" : "start") + '" pointer-events="none">' + o.label + '</text>';
   }).join("");
+  const nowMark = '<circle class="q-now-dot" cx="' + px(m.now.x).toFixed(1) + '" cy="' + py(m.now.y).toFixed(1) + '" r="8" fill="#4f46e5" stroke="#fff" stroke-width="2.5"><title>지금 (' + m.now.date + ') 성장 ' + fmtS(m.now.x) + ' · 물가 ' + fmtS(m.now.y) + ' → ' + esc(QUAD_INFO[m.now.key].label) + '</title></circle>';
   const aria = "거시경제 4사분면 지도. 현재 성장 모멘텀 " + fmtS(m.now.x) + ", 물가 모멘텀 " + fmtS(m.now.y) + ", 국면 " + QUAD_INFO[m.now.key].label;
   return '<svg class="q-svg" viewBox="0 0 500 500" role="img" aria-label="' + esc(aria) + '">' +
     '<defs><clipPath id="q-plot-clip"><rect x="' + x0 + '" y="' + y0 + '" width="' + w + '" height="' + h + '" rx="12"/></clipPath></defs>' +
     '<g clip-path="url(#q-plot-clip)">' + rects + grid +
     '<line x1="' + x0 + '" y1="' + cy + '" x2="' + (x0 + w) + '" y2="' + cy + '" stroke="#94a3b8" stroke-width="1.6"/>' +
     '<line x1="' + cx + '" y1="' + y0 + '" x2="' + cx + '" y2="' + (y0 + h) + '" stroke="#94a3b8" stroke-width="1.6"/>' +
-    trail + marks + '</g>' +
+    trail + marks + nowMark + '</g>' +
     '<rect x="' + x0 + '" y="' + y0 + '" width="' + w + '" height="' + h + '" rx="12" fill="none" stroke="#cbd5e1" stroke-width="1.2"/>' +
     '<text x="' + x0 + '" y="' + (y0 + h + 28) + '" font-size="12" font-weight="700" fill="#475569">← 성장 둔화</text>' +
     '<text x="' + (x0 + w) + '" y="' + (y0 + h + 28) + '" font-size="12" font-weight="700" fill="#475569" text-anchor="end">성장 확장 →</text>' +
     '<text x="' + (x0 + w / 2) + '" y="' + (y0 + h + 28) + '" font-size="11" fill="#94a3b8" text-anchor="middle">성장률 모멘텀</text>' +
     '<text transform="rotate(-90 14 ' + cy + ')" x="14" y="' + cy + '" font-size="12" font-weight="700" fill="#475569" text-anchor="middle">물가 모멘텀 ↑ (아래: 안정·하락)</text>' +
     '</svg>';
+}
+
+function quadPeriodBarHtml() {
+  const cur = quadPeriod().key;
+  const btns = QUAD_PERIODS.map(p => '<button type="button" class="q-period-btn' + (cur === p.key ? " active" : "") + '" data-action="quad-period" data-val="' + p.key + '" aria-pressed="' + (cur === p.key ? "true" : "false") + '">' + esc(p.label) + "</button>").join("");
+  return '<div class="q-period" role="group" aria-label="궤적 표시 기간">' +
+    '<span class="q-period-label">궤적 기간</span>' + btns + "</div>";
+}
+
+function quadGlanceHtml(nowKey) {
+  const order = ["goldilocks", "reflation", "recession", "stagflation"];
+  return '<div class="q-glance" role="list" aria-label="4개 국면 쉬운 설명">' + order.map(k => {
+    const inf = QUAD_INFO[k];
+    const on = k === nowKey;
+    return '<div class="q-glance-item' + (on ? " now" : "") + '" role="listitem" style="border-color:' + (on ? inf.ink : "#e2e8f0") + ";background:" + (on ? inf.soft : "#fff") + '">' +
+      '<div class="q-glance-head"><b style="color:' + inf.ink + '">' + esc(inf.label) + '</b>' +
+      '<span class="q-glance-sub">' + esc(inf.sub) + '</span>' + (on ? '<span class="q-glance-now" style="background:' + inf.ink + '">현재</span>' : "") + '</div>' +
+      '<p class="q-glance-easy">' + esc(inf.easy) + '</p></div>';
+  }).join("") + "</div>";
 }
 
 function quadrantCardHtml() {
@@ -1264,17 +1309,25 @@ function quadrantCardHtml() {
       '<span class="q-comp-raw num">' + esc(c.rawText) + '</span><span class="q-comp-score num ' + (c.score > 0 ? "pos" : c.score < 0 ? "neg" : "zero") + '">' + fmtS(c.score) + '</span></div>').join("");
     return '<div class="q-comp-card"><div class="q-comp-head"><span>' + title + '</span><b class="num ' + (avgVal > 0 ? "pos" : avgVal < 0 ? "neg" : "zero") + '">' + fmtS(avgVal) + '</b></div>' + rows + '</div>';
   }
-  const trajItems = [["6개월 전", m.m6], ["3개월 전", m.m3], ["지금", m.now]].filter(x => !!x[1]).map(x => {
-    const p = x[1], isNow = x[0] === "지금";
-    return '<span class="q-traj-chip' + (isNow ? " now" : "") + '"><em>' + x[0] + '</em>' + esc(QUAD_INFO[p.key].label) + ' <span class="num">(' + fmtS(p.x) + ', ' + fmtS(p.y) + ')</span></span>';
+  let pastNum = 0;
+  const trajItems = m.pts.map(x => {
+    const p = x.p;
+    if (x.now) {
+      return '<span class="q-traj-chip now" style="border-color:' + info.ink + ';background:' + info.soft + '"><em>지금</em>' + esc(QUAD_INFO[p.key].label) + ' <span class="num">(' + fmtS(p.x) + ', ' + fmtS(p.y) + ')</span></span>';
+    }
+    pastNum += 1;
+    const inf = QUAD_INFO[p.key];
+    return '<span class="q-traj-chip" title="' + esc(p.date) + ' 기준"><i class="q-traj-no">' + pastNum + '</i><em>' + esc(x.label) + '</em>' + esc(inf.label) + ' <span class="num">(' + fmtS(p.x) + ', ' + fmtS(p.y) + ')</span></span>';
   }).join('<span class="q-traj-arrow" aria-hidden="true">→</span>');
+  const missNote = m.missing.length ? '<p class="note q-miss">보유 시계열이 그 시점까지 닿지 않아 ' + esc(m.missing.join(" · ")) + ' 지점은 표시하지 않았습니다(값을 지어내지 않음).</p>' : "";
   return '<section class="card card-pad quad-card" id="quadrant-card" aria-label="거시경제 4사분면 국면 지도">' +
     '<div class="card-head"><div><h2 class="card-title">🧭 거시경제 4사분면 국면 지도</h2>' +
-    '<p class="card-sub">성장률 모멘텀(X) × 물가 모멘텀(Y) · 최근 3개월 변화를 −100~+100 점수로 · 기준 <span class="num">' + esc(m.refDate) + '</span> · 시장가격 프록시 8개 지표</p></div>' +
+    '<p class="card-sub">성장률 모멘텀(X) × 물가 모멘텀(Y) · 각 시점의 최근 3개월 변화를 −100~+100 점수로 · 기준 <span class="num">' + esc(m.refDate) + '</span> · 시장가격 프록시 8개 지표</p></div>' +
     '<span class="badge quad-now-badge" style="background:' + info.soft + ';color:' + info.ink + '">현재: ' + esc(info.label) + ' · ' + esc(info.sub) + '</span></div>' +
+    quadPeriodBarHtml() +
     '<div class="quad-grid">' +
       '<div class="q-map-wrap"><div class="q-map">' + svg + fox + '</div>' +
-      '<div class="q-legend"><span><i class="q-dot q-dot-now"></i>지금</span><span><i class="q-dot q-dot-past"></i>3·6개월 전 궤적</span><span>X: −100 둔화 ↔ +100 확장</span><span>Y: +100 상승 ↔ −100 안정</span></div></div>' +
+      '<div class="q-legend"><span><i class="q-dot q-dot-now"></i>지금</span><span><i class="q-dot q-dot-past"></i>' + esc(quadPeriod().label) + ' 궤적</span><span>X: −100 둔화 ↔ +100 확장</span><span>Y: +100 상승 ↔ −100 안정</span></div></div>' +
       '<div class="quad-side">' +
         '<div class="q-now-line"><span class="q-xy num">현재 좌표 — 성장 <b class="' + (now.x > 0 ? "pos" : "neg") + '">' + fmtS(now.x) + '</b> · 물가 <b class="' + (now.y > 0 ? "pos" : "neg") + '">' + fmtS(now.y) + '</b></span>' +
         '<span class="badge quad-quad-badge" style="background:' + info.soft + ';color:' + info.ink + '">' + esc(info.label) + '</span></div>' +
@@ -1285,12 +1338,13 @@ function quadrantCardHtml() {
         '<p class="note">참고용 모델 제안이며 투자 권유가 아닙니다. 국면별 고정 예시 비중이며 개인의 투자 성향·기간·세금을 반영하지 않았습니다.</p>' +
       '</div>' +
     '</div>' +
+    quadGlanceHtml(now.key) +
     '<div class="q-comps">' +
       compBlock("📈 성장 모멘텀 구성 (평균)", now.x, now.growth) +
       compBlock("🔥 물가 모멘텀 구성 (평균)", now.y, now.inflation) +
     '</div>' +
-    '<div class="q-traj"><span class="q-traj-title">6개월 궤적</span>' + trajItems + '</div>' +
-    '<p class="note q-formula">산출식: 각 구성지표의 최근 3개월 변화를 표준 눈금(금리차 ±0.50%p · 구리/금 ±8% · S&amp;P500 ±8% · HY ±60bp · WTI ±15% · 10년물 ±0.60%p · 금 ±12% · 달러 ±4.5%)으로 나눈 뒤 tanh 로 −100~+100 압축해 성장 4개·물가 4개를 단순 평균합니다. 역방향 지표(하이일드 스프레드, 달러 인덱스)는 부호를 뒤집습니다. ‘3개월 전·6개월 전’ 위치는 그 시점까지의 3개월 변화로 같은 방법으로 계산합니다. ISM·GDP·CPI 실시간 지표는 이 대시보드에 없어 쓰지 않았고, 위 8개는 모두 실제 보유 시세·금리 시계열에서 계산한 프록시입니다.</p>' +
+    '<div class="q-traj"><span class="q-traj-title">' + esc(quadPeriod().label) + ' 궤적</span>' + trajItems + '</div>' + missNote +
+    '<p class="note q-formula">산출식: 각 구성지표의 최근 3개월 변화를 표준 눈금(금리차 ±0.50%p · 구리/금 ±8% · S&amp;P500 ±8% · HY ±60bp · WTI ±15% · 10년물 ±0.60%p · 금 ±12% · 달러 ±4.5%)으로 나눈 뒤 tanh 로 −100~+100 압축해 성장 4개·물가 4개를 단순 평균합니다. 역방향 지표(하이일드 스프레드, 달러 인덱스)는 부호를 뒤집습니다. 궤적의 과거 지점(①·②…)도 <b>그 시점까지의 최근 3개월 변화</b>로 같은 방법으로 계산했고, 위 버튼은 궤적을 어디까지 보여줄지(3개월·6개월·1년)만 바꿉니다. ISM·GDP·CPI 실시간 지표는 이 대시보드에 없어 쓰지 않았고, 위 8개는 모두 실제 보유 시세·금리 시계열에서 계산한 프록시입니다.</p>' +
   '</section>';
 }
 
@@ -1363,7 +1417,6 @@ function renderBriefing() {
     '<div class="page-head-right"><span class="badge ' + riskZoneClass(r.zone, r.score) + '">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div></div>" +
     subBarHtml("briefing") +
     subOpen("briefing", "risk") +
-    foxSeasonBarHtml() +
     '<section class="brief-hero" aria-label="시장 핵심 요약">' +
     '<div class="brief-hero-grid">' +
     '<div class="ring-wrap"><div class="ring">' + ringSvg(r.score) + '<div class="ring-center"><span class="ring-score num">' + esc(String(r.score != null ? r.score : "—")) + '</span><span class="ring-unit">/ 100</span></div></div>' +
@@ -2512,36 +2565,389 @@ function detailRelatedNews(item) {
   }).slice(0, 3);
 }
 
+/* ==========================================================================
+   15차: 종목 상세 차트 — 일간 종가 · 50일/200일선 · 거래량 · RSI(14) · 호버 툴팁
+   - 이동평균선은 저장값(history.ma50/ma200)에 기대지 않고 일간 종가에서 직접 계산한다.
+     (신규 상장 등 저장값이 짧은 종목에서도 있는 만큼 정확히 그려지도록)
+   - 거래량은 data.daily.volumes (천 주), RSI 는 Wilder 방식 14일.
+   ========================================================================== */
+const DT_PADT = 12, DT_PADB = 22;
+// 좁은 화면(모바일 390px)에서는 viewBox 폭을 줄여 축 숫자·선이 작아 보이지 않게 한다.
+function dtGeom() {
+  const W = (typeof window !== "undefined" && window.innerWidth <= 640) ? 430 : 820;
+  return { W: W, padL: W < 500 ? 56 : 50, padR: W < 500 ? 10 : 14, fs: W < 500 ? 11.5 : 10.5 };
+}
+
+
+function dtMA(closes, window) {
+  const out = [];
+  let sum = 0;
+  for (let i = 0; i < closes.length; i++) {
+    const v = isNum(closes[i]) ? closes[i] : 0;
+    sum += v;
+    if (i >= window) sum -= isNum(closes[i - window]) ? closes[i - window] : 0;
+    out.push(i >= window - 1 ? sum / window : null);
+  }
+  return out;
+}
+
+function dtRSI(closes, period) {
+  period = period || 14;
+  const out = new Array(closes.length).fill(null);
+  let gain = 0, loss = 0;
+  for (let i = 1; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    const g = Math.max(0, diff), l = Math.max(0, -diff);
+    if (i <= period) {
+      gain += g; loss += l;
+      if (i === period) {
+        gain /= period; loss /= period;
+        out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+      }
+    } else {
+      gain = (gain * (period - 1) + g) / period;
+      loss = (loss * (period - 1) + l) / period;
+      out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+    }
+  }
+  return out;
+}
+
+function dtSeries(sym, range) {
+  const it = BY_SYMBOL[sym] || {};
+  const daily = (DATA && DATA.daily) || {};
+  const market = it.market === "KR" ? "KR" : "US";
+  const dates = ((daily.dates || {})[market]) || [];
+  const closes = ((daily.closes || {})[sym]) || [];
+  const volumes = ((daily.volumes || {})[sym]) || [];
+  let rows = [];
+  for (let i = 0; i < dates.length; i++) {
+    if (!isNum(closes[i])) continue;
+    rows.push({ d: dates[i], c: closes[i], vol: isNum(volumes[i]) ? volumes[i] : null });
+  }
+  let basis = "일간";
+  if (rows.length < 30) {  // 일간 자료가 모자라면 주간 히스토리로 대체
+    const h = HIST[sym] || {};
+    const hd = h.d || [];
+    rows = [];
+    for (let i = 0; i < hd.length; i++) {
+      if (!isNum((h.c || [])[i])) continue;
+      rows.push({ d: hd[i], c: h.c[i], vol: isNum((h.vol || [])[i]) ? h.vol[i] : null });
+    }
+    basis = "주간";
+  }
+  if (rows.length < 2) return null;
+  const closesAll = rows.map(r => r.c);
+  const ma50 = dtMA(closesAll, 50);
+  const ma200 = dtMA(closesAll, 200);
+  const rsi = dtRSI(closesAll, 14);
+  const volBase = rows.map(r => (r.vol == null ? 0 : r.vol));
+  const volMA = dtMA(volBase, 20);
+  const pick = range === "1y" ? (basis === "일간" ? 252 : 52) : rows.length;
+  const from = Math.max(0, rows.length - pick);
+  const series = {
+    basis: basis,
+    dates: [], closes: [], vols: [], ma50: [], ma200: [], rsi: [], volMA: [], chg: [],
+  };
+  for (let i = from; i < rows.length; i++) {
+    series.dates.push(rows[i].d);
+    series.closes.push(rows[i].c);
+    series.vols.push(rows[i].vol);
+    series.ma50.push(ma50[i]);
+    series.ma200.push(ma200[i]);
+    series.rsi.push(rsi[i]);
+    series.volMA.push(volMA[i]);
+    const prev = i > 0 ? rows[i - 1].c : null;
+    series.chg.push(prev ? (rows[i].c / prev - 1) * 100 : null);
+  }
+  series.n = series.dates.length;
+  series.hasVol = series.vols.some(v => isNum(v) && v > 0);
+  series.hasRsi = series.rsi.some(v => isNum(v));
+  return series;
+}
+
+function dtX(i, n) {
+  const G = dtGeom();
+  return G.padL + (n <= 1 ? 0 : (i / (n - 1)) * (G.W - G.padL - G.padR));
+}
+
+function dtLinePath(values, yOf, n) {
+  let d = "", pen = false;
+  for (let i = 0; i < n; i++) {
+    const v = values[i];
+    if (!isNum(v)) { pen = false; continue; }
+    d += (pen ? "L" : "M") + dtX(i, n).toFixed(1) + " " + yOf(v).toFixed(1) + " ";
+    pen = true;
+  }
+  return d.trim();
+}
+
+function dtCrosshair(kind, color) {
+  return '<line class="dt-cross-line" data-dt-cross="' + kind + '" x1="0" x2="0" y1="0" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0" pointer-events="none"/>' +
+    '<circle class="dt-cross-dot" data-dt-dot="' + kind + '" cx="0" cy="0" r="4" fill="#fff" stroke="' + color + '" stroke-width="2" opacity="0" pointer-events="none"/>';
+}
+
+function dtPriceSvg(series, it, showMA) {
+  const G = dtGeom(), W = G.W, padL = G.padL, padR = G.padR, fs = G.fs;
+  const n = series.n, H = W < 500 ? 232 : 250;
+  const plotW = W - padL - padR, plotH = H - DT_PADT - DT_PADB;
+  const all = series.closes.slice();
+  if (showMA) {
+    series.ma50.forEach(v => { if (isNum(v)) all.push(v); });
+    series.ma200.forEach(v => { if (isNum(v)) all.push(v); });
+  }
+  let min = Math.min.apply(null, all), max = Math.max.apply(null, all);
+  if (!isFinite(min) || !isFinite(max)) return "";
+  if (min === max) { min -= 1; max += 1; }
+  const pad = (max - min) * 0.08;
+  min = Math.max(0, min - pad); max += pad;
+  const yOf = v => DT_PADT + (1 - (v - min) / (max - min)) * plotH;
+  const wide = max >= 100 || (it && it.currency === "KRW");
+  const fmtY = wide ? (v => fmtNum(v, 0)) : (v => fmtNum(v, 2));
+  let s = '<svg class="dt-svg" data-dt="price" data-min="' + min + '" data-max="' + max + '" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(stockName(it) + " " + series.basis + " 종가 차트") + '">';
+  for (let t = 0; t <= 4; t++) {
+    const v = min + (max - min) * (t / 4);
+    const yy = yOf(v).toFixed(1);
+    s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + yy + '" y2="' + yy + '" stroke="#eef2f7" stroke-width="1"/>';
+    s += '<text x="' + (padL - 6) + '" y="' + (Number(yy) + 3.5).toFixed(1) + '" text-anchor="end" font-size="' + fs + '" fill="#94a3b8">' + esc(fmtY(v)) + "</text>";
+  }
+  // 가격 아래 옅은 면
+  const pricePath = dtLinePath(series.closes, yOf, n);
+  if (pricePath) {
+    const lastValid = series.closes.map((v, i) => (isNum(v) ? i : -1)).filter(i => i >= 0);
+    if (lastValid.length > 1) {
+      const a = lastValid[0], b = lastValid[lastValid.length - 1];
+      s += '<path d="' + pricePath + " L " + dtX(b, n).toFixed(1) + " " + (DT_PADT + plotH) + " L " + dtX(a, n).toFixed(1) + " " + (DT_PADT + plotH) + ' Z" fill="#4f46e5" opacity="0.07"/>';
+    }
+  }
+  if (showMA) {
+    s += '<path d="' + dtLinePath(series.ma200, yOf, n) + '" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>';
+    s += '<path d="' + dtLinePath(series.ma50, yOf, n) + '" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>';
+  }
+  s += '<path d="' + pricePath + '" fill="none" stroke="#4f46e5" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>';
+  const lastI = series.closes.length - 1;
+  s += '<circle cx="' + dtX(lastI, n).toFixed(1) + '" cy="' + yOf(series.closes[lastI]).toFixed(1) + '" r="3.6" fill="#fff" stroke="#4f46e5" stroke-width="2"/>';
+  // X축 날짜 3개
+  const fmtX = series.n > 120 ? (d => String(d).slice(2, 7).replace("-", ".")) : shortDate;
+  [0, Math.floor((n - 1) / 2), n - 1].forEach((idx, k) => {
+    if (k === 1 && idx === 0) return;
+    const anchor = idx === 0 ? "start" : idx === n - 1 ? "end" : "middle";
+    s += '<text x="' + dtX(idx, n).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + anchor + '" font-size="' + fs + '" fill="#94a3b8">' + esc(fmtX(series.dates[idx])) + "</text>";
+  });
+  s += dtCrosshair("price", "#4f46e5");
+  s += "</svg>";
+  return s;
+}
+
+function dtVolSvg(series) {
+  const G = dtGeom(), W = G.W, padL = G.padL, padR = G.padR, fs = G.fs;
+  const n = series.n, H = W < 500 ? 92 : 96;
+  const plotW = W - padL - padR, plotH = H - DT_PADT - DT_PADB;
+  const vals = series.vols.filter(v => isNum(v));
+  if (!vals.length) return "";
+  const max = Math.max.apply(null, vals) || 1;
+  const yOf = v => DT_PADT + (1 - v / max) * plotH;
+  const bw = Math.max(0.7, (plotW / Math.max(1, n)) * 0.72);
+  let s = '<svg class="dt-svg" data-dt="vol" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc("거래량 차트") + '">';
+  s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + DT_PADT + '" y2="' + DT_PADT + '" stroke="#eef2f7" stroke-width="1"/>';
+  s += '<text x="' + (padL - 6) + '" y="' + (DT_PADT + 8) + '" text-anchor="end" font-size="' + (fs - 0.5) + '" fill="#94a3b8">' + esc(dtVolTxt(max)) + "</text>";
+  s += '<text x="' + padL + '" y="' + (H - 5) + '" font-size="' + fs + '" font-weight="700" fill="#64748b">거래량</text>';
+  for (let i = 0; i < n; i++) {
+    const v = series.vols[i];
+    if (!isNum(v) || v <= 0) continue;
+    const up = i > 0 && isNum(series.chg[i]) ? series.chg[i] >= 0 : true;
+    const y = yOf(v);
+    s += '<rect x="' + (dtX(i, n) - bw / 2).toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(2) + '" height="' + Math.max(0.6, DT_PADT + plotH - y).toFixed(1) + '" fill="' + (up ? "#ef4444" : "#3b82f6") + '" opacity="0.55"/>';
+  }
+  s += '<path d="' + dtLinePath(series.volMA, yOf, n) + '" fill="none" stroke="#f59e0b" stroke-width="1.5" vector-effect="non-scaling-stroke"/>';
+  s += dtCrosshair("vol", "#f59e0b");
+  s += "</svg>";
+  return s;
+}
+
+function dtRsiSvg(series) {
+  const G = dtGeom(), W = G.W, padL = G.padL, padR = G.padR, fs = G.fs;
+  const n = series.n, H = W < 500 ? 104 : 112;
+  const plotH = H - DT_PADT - DT_PADB;
+  if (!series.hasRsi) return "";
+  const yOf = v => DT_PADT + (1 - v / 100) * plotH;
+  let s = '<svg class="dt-svg" data-dt="rsi" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc("RSI(14) 차트 · 30 과매도 / 70 과매수") + '">';
+  s += '<rect x="' + padL + '" y="' + DT_PADT + '" width="' + (W - padL - padR) + '" height="' + (yOf(70) - DT_PADT).toFixed(1) + '" fill="#fef2f2"/>';
+  s += '<rect x="' + padL + '" y="' + yOf(30).toFixed(1) + '" width="' + (W - padL - padR) + '" height="' + (DT_PADT + plotH - yOf(30)).toFixed(1) + '" fill="#eff6ff"/>';
+  [70, 50, 30].forEach(v => {
+    const yy = yOf(v).toFixed(1);
+    s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + yy + '" y2="' + yy + '" stroke="' + (v === 50 ? "#e2e8f0" : v === 70 ? "#fca5a5" : "#93c5fd") + '" stroke-width="1" stroke-dasharray="' + (v === 50 ? "0" : "4 3") + '"/>';
+    s += '<text x="' + (padL - 6) + '" y="' + (Number(yy) + 3.5).toFixed(1) + '" text-anchor="end" font-size="' + (fs - 0.5) + '" fill="' + (v === 70 ? "#ef4444" : v === 30 ? "#3b82f6" : "#94a3b8") + '">' + v + "</text>";
+    if (v !== 50) s += '<text class="dt-rsi-tag" x="' + (padL + 6) + '" y="' + (Number(yy) + (v === 30 ? 12 : -4)).toFixed(1) + '" text-anchor="start" font-size="' + (fs - 1) + '" font-weight="800" fill="' + (v === 70 ? "#ef4444" : "#3b82f6") + '">' + (v === 70 ? "과매수" : "과매도") + "</text>";
+  });
+  s += '<path d="' + dtLinePath(series.rsi, yOf, n) + '" fill="none" stroke="#7c3aed" stroke-width="1.9" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>';
+  const lastRsiIdx = series.rsi.map((v, i) => (isNum(v) ? i : -1)).filter(i => i >= 0).pop();
+  if (lastRsiIdx != null && lastRsiIdx >= 0) {
+    s += '<circle cx="' + dtX(lastRsiIdx, n).toFixed(1) + '" cy="' + yOf(series.rsi[lastRsiIdx]).toFixed(1) + '" r="3.2" fill="#fff" stroke="#7c3aed" stroke-width="1.8"/>';
+  }
+  s += '<text x="' + padL + '" y="' + (H - 5) + '" font-size="' + fs + '" font-weight="700" fill="#64748b">RSI(14)</text>';
+  s += dtCrosshair("rsi", "#7c3aed");
+  s += "</svg>";
+  return s;
+}
+
+function dtVolTxt(v) {
+  if (!isNum(v)) return "—";
+  if (v >= 100000) return (v / 10000).toFixed(0) + "억주";
+  if (v >= 10000) return Math.round(v / 100) + "만주";
+  return v + "천주";
+}
+
 function detailChartHtml(sym, range) {
   const it = BY_SYMBOL[sym];
-  const h = HIST[sym];
+  if (!it) return '<div class="chart-empty">차트 데이터가 부족합니다.</div>';
+  const series = dtSeries(sym, range);
+  if (!series) return '<div class="chart-empty">차트 데이터가 부족합니다.</div>';
+  state.detail.chartData = series;
   const showMA = state.detail.showMA !== false;
-  if (h && h.d && h.c && h.c.length >= 2) {
-    const n = range === "1y" ? Math.min(52, h.d.length) : h.d.length;
-    const d = h.d.slice(-n);
-    const vals = arr => (arr || []).slice(-n);
-    const lines = [
-      { name: "가격", color: "#4f46e5", values: d.map((x, i) => ({ d: x, v: vals(h.c)[i] })).filter(p => isNum(p.v)), width: 2.2 },
-    ];
-    if (showMA && h.ma50) lines.push({ name: "50일선", color: "#f59e0b", values: d.map((x, i) => ({ d: x, v: vals(h.ma50)[i] })).filter(p => isNum(p.v)), width: 1.5 });
-    if (showMA && h.ma200) lines.push({ name: "200일선", color: "#94a3b8", values: d.map((x, i) => ({ d: x, v: vals(h.ma200)[i] })).filter(p => isNum(p.v)), width: 1.5 });
-    const fmtY = it && it.currency === "KRW" ? (v => fmtNum(v, 0)) : (v => (Math.abs(v) >= 100 ? fmtNum(v, 0) : fmtNum(v, 2)));
-    const legend = '<span class="lg"><span class="sw" style="background:#4f46e5"></span>종가</span>' +
-      (showMA ? '<span class="lg"><span class="sw" style="background:#f59e0b"></span>50일선</span><span class="lg"><span class="sw" style="background:#94a3b8"></span>200일선</span>' : '<span class="note">이동평균선 숨김</span>');
-    return '<div class="chart-legend">' + legend + '</div>' +
-      '<div class="chart-box">' + lineChartSvg(lines, { height: 230, label: stockName(it) + " 차트", fmtY: fmtY, fmtX: d2 => shortDate(d2), watermark: "normal", highlightLast: true }) + "</div>";
+  const last = series.n - 1;
+  const maTxt = v => (isNum(v) ? priceTxt(v, it.currency) : "—");
+  const legend = '<span class="lg"><span class="sw" style="background:#4f46e5"></span>종가</span>' +
+    (showMA
+      ? '<span class="lg"><span class="sw" style="background:#f59e0b"></span>50' + (series.basis === "주간" ? "주" : "일") + '선 ' + esc(maTxt(series.ma50[last])) + '</span>' +
+        '<span class="lg"><span class="sw" style="background:#94a3b8"></span>200' + (series.basis === "주간" ? "주" : "일") + '선 ' + esc(maTxt(series.ma200[last])) + "</span>"
+      : '<span class="note">이동평균선 숨김</span>') +
+    (series.hasVol ? '<span class="lg"><span class="sw" style="background:#ef4444"></span>거래량</span>' : "") +
+    (series.hasRsi ? '<span class="lg"><span class="sw" style="background:#7c3aed"></span>RSI(14) ' + esc(isNum(series.rsi[last]) ? series.rsi[last].toFixed(1) : "—") + "</span>" : "");
+  const hasMa50 = isNum(series.ma50[last]), hasMa200 = isNum(series.ma200[last]);
+  const unitWord = series.basis === "주간" ? "주" : "일";
+  let maNote = "";
+  if (showMA && !hasMa200 && !hasMa50) {
+    maNote = '<p class="note dt-ma-note">상장한 지 얼마 되지 않아 이동평균선(' + unitWord + ' 기준)을 계산할 자료가 아직 모자랍니다. 자료가 쌓이면 자동으로 그려집니다.</p>';
+  } else if (showMA && !hasMa200) {
+    maNote = '<p class="note dt-ma-note">상장한 지 오래되지 않아 200' + unitWord + '선을 계산할 자료가 모자랍니다(50' + unitWord + '선까지만 표시).</p>';
   }
-  // 히스토리가 없으면 일간 종가로 대체
-  const daily = DATA.daily || {};
-  const market = it && it.market === "KR" ? "KR" : "US";
-  const dates = (daily.dates || {})[market] || [];
-  const closes = (daily.closes || {})[sym] || [];
-  const pts = dates.map((x, i) => ({ d: x, v: closes[i] })).filter(p => isNum(p.v));
-  if (pts.length >= 2) {
-    return '<div class="chart-legend"><span class="lg"><span class="sw" style="background:#4f46e5"></span>종가</span></div><div class="chart-box">' +
-      lineChartSvg([{ name: "가격", color: "#4f46e5", values: pts.slice(-(range === "1y" ? 252 : 504)), area: true, width: 2.2 }], { height: 230, label: stockName(it) + " 차트", watermark: "normal", highlightLast: true }) + "</div>";
+  return '<div class="dt-wrap">' +
+    '<div class="chart-legend">' + legend + '</div>' +
+    '<div class="dt-hint note">차트를 마우스로 가리키거나 터치하면 그 날짜의 수치가 나옵니다.</div>' +
+    (dtPriceSvg(series, it, showMA) ? '<div class="dt-chart">' + dtPriceSvg(series, it, showMA) + '</div>' : '<div class="chart-empty">차트 데이터가 부족합니다.</div>') +
+    (series.hasVol ? '<div class="dt-chart dt-chart-sub">' + dtVolSvg(series) + '</div>' : '<p class="note">거래량 데이터가 아직 없습니다.</p>') +
+    (series.hasRsi ? '<div class="dt-chart dt-chart-sub">' + dtRsiSvg(series) + '</div>' : "") +
+    maNote +
+    '<div class="dt-tip" hidden aria-hidden="true"></div>' +
+    "</div>";
+}
+
+/* --- 호버/터치 툴팁 --- */
+function dtTipHtml(series, i, it) {
+  const c = series.closes[i];
+  const chg = series.chg[i];
+  const ma = v => (isNum(v) ? priceTxt(v, it.currency) : "—");
+  const rsi = series.rsi[i];
+  const rows = [
+    ["종가", priceTxt(c, it.currency), ""],
+    ["전일 대비", isNum(chg) ? fmtPct(chg, 2) : "—", pctCls(chg)],
+    [series.basis === "주간" ? "50주선" : "50일선", ma(series.ma50[i]), ""],
+    [series.basis === "주간" ? "200주선" : "200일선", ma(series.ma200[i]), ""],
+    ["거래량", isNum(series.vols[i]) ? dtVolTxt(series.vols[i]) : "—", ""],
+    ["RSI(14)", isNum(rsi) ? rsi.toFixed(1) + (rsi >= 70 ? " (과매수)" : rsi <= 30 ? " (과매도)" : "") : "—", isNum(rsi) ? (rsi >= 70 ? "up" : rsi <= 30 ? "down" : "") : ""],
+  ];
+  return '<div class="dt-tip-date num">' + esc(series.dates[i]) + "</div>" +
+    rows.map(r => '<div class="dt-tip-row"><span>' + r[0] + '</span><b class="num ' + r[2] + '">' + esc(r[1]) + "</b></div>").join("");
+}
+
+function dtHideTip() {
+  const wrap = $("#detail-chart-wrap");
+  if (!wrap) return;
+  const tip = wrap.querySelector(".dt-tip");
+  if (tip) { tip.hidden = true; tip.style.left = ""; tip.style.top = ""; }
+  wrap.querySelectorAll(".dt-cross-line, .dt-cross-dot").forEach(el => el.setAttribute("opacity", "0"));
+}
+
+function dtShowPoint(i, clientX, clientY) {
+  const wrap = $("#detail-chart-wrap");
+  const series = state.detail.chartData;
+  if (!wrap || !series) return;
+  const it = BY_SYMBOL[state.detail.symbol] || {};
+  i = Math.max(0, Math.min(series.n - 1, i));
+  const x = dtX(i, series.n);
+  const priceSvg = wrap.querySelector('[data-dt="price"]');
+  if (!priceSvg) return;
+  const svgRect = priceSvg.getBoundingClientRect();
+  const scale = svgRect.width / Number(String(priceSvg.getAttribute("viewBox")).split(" ")[2]);
+  const xpx = svgRect.left + x * scale;
+  // 세 차트의 크로스헤어 이동
+  wrap.querySelectorAll(".dt-cross-line").forEach(line => {
+    line.setAttribute("x1", x.toFixed(1));
+    line.setAttribute("x2", x.toFixed(1));
+    line.setAttribute("y1", DT_PADT);
+    const svg = line.closest("svg");
+    const hh = svg ? Number(svg.getAttribute("viewBox").split(" ")[3]) : 0;
+    line.setAttribute("y2", String(hh - DT_PADB));
+    line.setAttribute("opacity", "1");
+  });
+  const priceY = priceSvgData(series, i, priceSvg);
+  const dotPrice = wrap.querySelector('[data-dt-dot="price"]');
+  if (dotPrice && priceY != null) { dotPrice.setAttribute("cx", x.toFixed(1)); dotPrice.setAttribute("cy", priceY.toFixed(1)); dotPrice.setAttribute("opacity", "1"); }
+  const rsiSvg = wrap.querySelector('[data-dt="rsi"]');
+  const dotRsi = wrap.querySelector('[data-dt-dot="rsi"]');
+  if (rsiSvg && dotRsi && isNum(series.rsi[i])) {
+    const rh = Number(rsiSvg.getAttribute("viewBox").split(" ")[3]);
+    const plotH = rh - DT_PADT - DT_PADB;
+    dotRsi.setAttribute("cx", x.toFixed(1));
+    dotRsi.setAttribute("cy", (DT_PADT + (1 - series.rsi[i] / 100) * plotH).toFixed(1));
+    dotRsi.setAttribute("opacity", "1");
   }
-  return '<div class="chart-empty">차트 데이터가 부족합니다.</div>';
+  const tip = wrap.querySelector(".dt-tip");
+  if (!tip) return;
+  tip.innerHTML = dtTipHtml(series, i, it);
+  tip.hidden = false;
+  const wrapRect = wrap.getBoundingClientRect();
+  let left = xpx - wrapRect.left;
+  left = Math.max(78, Math.min(wrapRect.width - 78, left));
+  tip.style.left = left.toFixed(1) + "px";
+  tip.style.top = (svgRect.top - wrapRect.top + 4).toFixed(1) + "px";
+}
+
+// 가격 차트의 y 좌표를 화면 좌표 없이 다시 계산 (크로스헤어 점 위치용)
+// 축 범위는 dtPriceSvg 가 svg 에 data-min/data-max 로 남긴 값을 그대로 쓴다(보조지표 토글과 무관하게 일치).
+function priceSvgData(series, i, svg) {
+  const v = series.closes[i];
+  if (!isNum(v)) return null;
+  const H = Number(svg.getAttribute("viewBox").split(" ")[3]);
+  const plotH = H - DT_PADT - DT_PADB;
+  const min = Number(svg.getAttribute("data-min")), max = Number(svg.getAttribute("data-max"));
+  if (!isFinite(min) || !isFinite(max) || max === min) return null;
+  return DT_PADT + (1 - (v - min) / (max - min)) * plotH;
+}
+
+let dtTouchPinned = false, dtDocBound = false;
+function bindDetailChart() {
+  const wrap = $("#detail-chart-wrap");
+  if (!wrap) return;
+  const priceSvg = wrap.querySelector('[data-dt="price"]');
+  if (!priceSvg) return;
+  const at = ev => {
+    const series = state.detail.chartData;
+    if (!series) return;
+    const rect = priceSvg.getBoundingClientRect();
+    const G = dtGeom();
+    const scale = rect.width / G.W;
+    const plotL = rect.left + G.padL * scale, plotR = rect.left + (G.W - G.padR) * scale;
+    let t = (ev.clientX - plotL) / Math.max(1, plotR - plotL);
+    t = Math.max(0, Math.min(1, t));
+    dtShowPoint(Math.round(t * (series.n - 1)), ev.clientX, ev.clientY);
+  };
+  const leave = ev => {
+    // 터치로 짚은 툴팁은 손을 떼도 남겨 둔다(다른 곳을 누르면 사라짐).
+    if (ev && ev.pointerType === "touch" && dtTouchPinned) return;
+    dtHideTip();
+  };
+  priceSvg.addEventListener("pointermove", at);
+  priceSvg.addEventListener("pointerdown", ev => { if (ev.pointerType === "touch") dtTouchPinned = true; at(ev); });
+  priceSvg.addEventListener("pointerleave", leave);
+  wrap.addEventListener("pointerleave", leave);
+  if (!dtDocBound) {
+    dtDocBound = true;
+    document.addEventListener("pointerdown", ev => {
+      if (!(ev.target instanceof Element) || !ev.target.closest(".dt-wrap")) { dtTouchPinned = false; dtHideTip(); }
+    }, true);
+  }
 }
 
 function detailStatsHtml(it) {
@@ -3023,8 +3429,15 @@ function updateDetailChart() {
     const on = state.detail.showMA !== false;
     btn.classList.toggle("btn-soft", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.textContent = "📈 50·200일선 " + (on ? "표시" : "숨김");
+    btn.textContent = dtMaBtnLabel(on);
+    btn.title = on ? "50일·200일 이동평균선을 숨깁니다" : "50일·200일 이동평균선을 표시합니다";
   }
+  bindDetailChart();
+}
+
+// 15차: 버튼 글자가 ‘동작’이 아니라 ‘현재 상태’를 보여주도록 바꿨다(눌린 채로 안 보이던 혼동 제거).
+function dtMaBtnLabel(on) {
+  return "📈 50·200일선 " + (on ? "켜짐" : "꺼짐");
 }
 
 function renderDetailModal() {
@@ -3051,8 +3464,8 @@ function renderDetailModal() {
     '<span class="delta-chip ' + pctCls(d1) + '">' + fmtPct(d1, 2) + " (1일)</span>" +
     '<div class="detail-actions"><button type="button" class="btn btn-sm' + (watched ? " btn-soft" : "") + '" data-action="toggle-watch" data-sym="' + esc(sym) + '" aria-pressed="' + (watched ? "true" : "false") + '">' + (watched ? "★ 관심 해제" : "☆ 관심 추가") + "</button>" +
     '<button type="button" class="btn btn-sm" data-action="add-compare" data-sym="' + esc(sym) + '">⚖️ 비교에 담기</button></div></div>' +
-    '<div class="detail-chart-head"><div class="chart-legend" style="margin:0"><span class="note">주간 종가 기준 2년 차트 · 이동평균선 포함</span></div>' +
-    '<div class="page-head-right"><button type="button" class="btn btn-sm' + (state.detail.showMA !== false ? " btn-soft" : "") + '" id="detail-ma-btn" data-action="detail-ma-toggle" aria-pressed="' + (state.detail.showMA !== false ? "true" : "false") + '">📈 50·200일선 ' + (state.detail.showMA !== false ? "표시" : "숨김") + '</button>' +
+    '<div class="detail-chart-head"><div><span class="note">일간 종가 · 기간을 고르면 이동평균선·거래량·RSI 가 함께 바뀝니다</span></div>' +
+    '<div class="page-head-right"><button type="button" class="btn btn-sm' + (state.detail.showMA !== false ? " btn-soft" : "") + '" id="detail-ma-btn" data-action="detail-ma-toggle" aria-pressed="' + (state.detail.showMA !== false ? "true" : "false") + '" title="' + (state.detail.showMA !== false ? "50일·200일 이동평균선을 숨깁니다" : "50일·200일 이동평균선을 표시합니다") + '">' + dtMaBtnLabel(state.detail.showMA !== false) + '</button>' +
     '<div class="seg seg-sm" role="tablist" aria-label="차트 기간"><button type="button" class="' + (state.detail.range === "1y" ? "active" : "") + '" data-action="detail-range" data-val="1y">1년</button><button type="button" class="' + (state.detail.range === "2y" ? "active" : "") + '" data-action="detail-range" data-val="2y">2년</button></div></div></div>' +
     '<div id="detail-chart-wrap">' + detailChartHtml(sym, state.detail.range) + '</div>' +
     detailStatsHtml(it) +
@@ -3060,6 +3473,7 @@ function renderDetailModal() {
     '<p class="note mt-12">' + esc(it.source ? "출처: " + it.source + " · " : "") + "투자 판단의 참고용이며 매수·매도 권유가 아닙니다.</p>" +
     "</div></div>";
   document.body.style.overflow = "hidden";
+  bindDetailChart();
 }
 function openDetail(sym) {
   if (!BY_SYMBOL[sym]) return;
@@ -3762,9 +4176,9 @@ function openHelpModal() {
     '<section class="help-section help-notice" aria-label="투자 유의사항"><h3>⚠️ 투자 유의사항 · 오픈베타 안내</h3>' +
     '<p><b>마켓 펄스는 오픈베타(정식 출시 전) 정보 제공 서비스입니다.</b> 모든 수치는 공개 데이터를 자동 수집·가공한 <b>참고용 정보</b>이며 투자 자문·매수·매도 권유가 아닙니다. 시세는 실시간이 아니거나 지연·누락·오류가 있을 수 있고, 각 지표의 출처와 기준시각은 카드와 상단 상태 줄에 표시됩니다. 투자 판단과 그 결과에 대한 책임은 이용자 본인에게 있습니다.</p></section>' +
     '<section class="help-section help-fox"><h3>🦊 펄스 폭스(Pulse Fox) 마스코트와 시즌 코스튬</h3>' +
-    '<p>마켓 펄스의 시그니처 캐릭터 <b>펄스 폭스</b>가 위험도에 따라 표정이 바뀌고, 달마다 코스튬을 갈아입습니다: <b>12월 산타 모자 · 1~2월 복주머니 방한모 · 3~5월 벚꽃 핀 · 6~8월 선글라스 · 9~11월 가을 스카프</b>. 차트 배경 워터마크와 고점(😵 어지럼)·저점(😊 반달 눈) 마커로도 등장해요. 아래에서 다른 시즌 의상을 미리 구경해 보세요 — 선택은 이 브라우저에만 저장됩니다.</p>' +
+    '<p>마켓 펄스의 시그니처 캐릭터 <b>펄스 폭스</b>가 위험도에 따라 표정이 바뀌고, 달마다 코스튬을 갈아입습니다: <b>12월 산타 모자 · 1~2월 복주머니 방한모 · 3~5월 벚꽃 핀 · 6~8월 선글라스 · 9~11월 가을 스카프</b>. 차트 배경 워터마크와 고점(😵 어지럼)·저점(😊 반달 눈) 마커로도 등장해요. 코스튬은 오늘 날짜에 맞춰 자동으로 정해집니다.</p>' +
     '<div class="fox-mood-row">' + ["normal", "dizzy", "happy", "cool"].map(m => '<span class="fox-mood-item">' + foxSvg(m, undefined, 42) + '<em>' + FOX_MOOD_NAME[m] + '</em></span>').join("") + '</div>' +
-    foxSeasonBarHtml() + '</section>' +
+    '</section>' +
     '<p class="note mt-12">마켓 펄스 오픈베타 · 모든 수치는 참고용 정보이며 매수·매도 권유가 아닙니다. · 이 안내는 헤더의 <b>?</b> 버튼으로 언제든 다시 열 수 있습니다.</p>' +
     "</div></div>";
   document.body.style.overflow = "hidden";
@@ -3781,27 +4195,8 @@ function renderStatus() {
   if (ul) ul.textContent = "미국 마감·한국 장중 시세 혼재 · 항목별 기준시각·지연 여부 표시 · 시세는 지연될 수 있음";
   if (ab) ab.textContent = "기준 " + kst(DATA.updated_at);
   if (fl) fl.textContent = "마켓 펄스 오픈베타 · 마지막 갱신 " + (DATA.updated_at_kst || kstFull(DATA.updated_at)) + " · 데이터 기준시각과 출처는 각 섹션에 표시 · 매수·매도 권유가 아닌 참고용 정보이며 시세는 지연될 수 있습니다.";
-  const upd = DATA.update_status || {};
-  const failed = Object.keys(upd.sources || {}).filter(k => String(upd.sources[k]).indexOf("fallback") === 0);
-  const FRIENDLY_SRC = {
-    "fred:DGS2": "미국 2년물 금리(FRED→미 재무부 일간 금리로 대체)", "fred:BAMLH0A0HYM2": "하이일드 스프레드(FRED · 직전 값 유지)",
-    "fred:BAMLC0A0CM": "투자등급 스프레드(FRED · 직전 값 유지)", "cnbc:US2Y": "미국 2년물 실시간(CNBC)",
-    "calendar:bls": "미국 고용보고서 실제값 자동 보강(BLS)", "index:membership": "S&P 500·나스닥100 구성종목 목록",
-    "news:google": "최신 뉴스", "research:reports": "산업·기업 리포트", "calendar:fomc": "FOMC 일정",
-    "yahoo:^TNX": "미국 10년물", "yahoo:^VIX": "VIX", "yahoo:^MOVE": "MOVE", "yahoo:^GSPC": "S&P 500",
-    "yahoo:^NDX": "나스닥100", "yahoo:^IXIC": "나스닥 종합", "yahoo:^KS11": "코스피", "yahoo:^KQ11": "코스닥",
-    "yahoo:CL=F": "WTI 유가", "yahoo:DX-Y.NYB": "달러인덱스", "yahoo:KRW=X": "원/달러 환율",
-    "yahoo:GC=F": "금(GC=F)", "yahoo:HG=F": "구리(HG=F)", "yahoo:BTC-USD": "비트코인",
-    "yahoo:leaders": "종목·ETF 시세", "yahoo:fundamentals": "분기 PER",
-    "finra:margin_debt": "FINRA 신용잔고(빛투)",
-  };
-  const banner = $("#alert-banner");
-  if (banner) {
-    if (failed.length) {
-      banner.hidden = false;
-      banner.textContent = "일부 데이터 소스가 일시 응답하지 않아 대체 출처 또는 직전 값을 표시 중입니다: " + failed.map(k => FRIENDLY_SRC[k] || k).join(", ") + " · 다음 자동 갱신 때 다시 시도합니다";
-    } else { banner.hidden = true; }
-  }
+  // 15차: FRED·Yahoo 등 수집 실패 시 뜨던 긴 "대체 출처" 안내 배너를 없앴다.
+  // 실패한 소스는 각 지표 카드·표의 기준일로만 조용히 드러내고, 화면에는 기술적인 문구를 띄우지 않는다.
   updateLiveAgo();
   renderLiveStrip();
 }
@@ -3929,21 +4324,17 @@ document.addEventListener("click", function (ev) {
     return;
   }
   if (action === "open-help") { openHelpModal(); return; }
-  if (action === "fox-season") {
-    const v = el.getAttribute("data-val") || "auto";
-    if (FOX_SEASONS.indexOf(v) < 0) return;
-    state.foxSeason = v;
-    saveFoxSeason(v);
-    syncFoxBrand();
-    if (DATA) { renderBriefing(); renderMacro(); }
-    if (state.detail.symbol) renderDetailModal();
-    if ($("#modal-root .help-dialog")) openHelpModal();
-    return;
-  }
   if (action === "toggle-watch") {
     ev.stopPropagation();
     const sym = el.getAttribute("data-sym");
     if (sym) toggleWatch(sym);
+    return;
+  }
+  if (action === "quad-period") {
+    const v = el.getAttribute("data-val") || "1y";
+    if (!QUAD_PERIODS.some(p => p.key === v)) return;
+    state.quadPeriod = v;
+    if (DATA) renderBriefing();
     return;
   }
   if (action === "set-period") {
@@ -4267,7 +4658,6 @@ const refreshBtn = $("#refresh-btn");
 if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true); });
 
 (function init() {
-  state.foxSeason = loadFoxSeason();
   syncFoxBrand();
   buildAllMenuPanel();
   bindTopNav();

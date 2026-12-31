@@ -1941,13 +1941,16 @@ def test_frontend_contains_seventh_upgrade_fox_and_profit_flow_hooks():
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
 
-    # A. 🦊 펄스 폭스 SVG 시스템 — 4가지 표정 · 5가지 시즌 · 월별 자동 매핑 · 시즌 미리보기
+    # A. 🦊 펄스 폭스 SVG 시스템 — 4가지 표정 · 5가지 시즌 · 월별 자동 매핑
+    #    (15차: 사용자 화면에서 ‘시즌 미리보기’ 선택기를 없애고 달에 맞는 자동 코스튬만 남겼다)
     for token in ("foxSvg", "foxInner", "findFoxMarkers", "resolvedFoxSeason", "monthSeason", "FOX_SEASON_MONTHS",
-                  "FOX_MOOD_NAME", "FOX_SEASON_LABEL", "FOX_SEASON_NAME",
+                  "FOX_MOOD_NAME", "FOX_SEASON_NAME",
                   "\"normal\"", "\"dizzy\"", "\"happy\"", "\"cool\"",
                   "\"santa\"", "\"newyear\"", "\"spring\"", "\"summer\"", "\"autumn\"",
-                  "시즌 미리보기", "fox-season", "brand-fox", "fox-welcome"):
+                  "brand-fox", "fox-welcome"):
         assert token in app, token
+    for gone in ("FOX_SEASON_LABEL", "foxSeasonBarHtml", "fox-season-bar", "data-action=\"fox-season\"", "fsb-label"):
+        assert gone not in app, gone
     assert 'const FOX_SEASON_MONTHS = ["autumn", "newyear", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn", "autumn", "santa"]' in app
     assert 'opacity="0.075"' in app  # 차트 워터마크 opacity 0.06~0.09 범위
 
@@ -1964,7 +1967,7 @@ def test_frontend_contains_seventh_upgrade_fox_and_profit_flow_hooks():
         assert token in app, token
 
     assert "brand-fox" in html and "펄스 폭스" in html
-    for token in (".brand-mark.fox", ".fox-season-bar", ".fox-season-btn", ".fox-welcome", ".fox-mood-row",
+    for token in (".brand-mark.fox", ".fox-welcome", ".fox-mood-row",
                   ".chart-fox-wm", ".chart-fox-marker", ".pl-card", ".pl-stage", ".pl-rev", ".pl-cost",
                   ".pl-gross", ".pl-opex", ".pl-op", ".pl-comp-bar", ".pl-foot", ".pl-empty"):
         assert token in css, token
@@ -3065,9 +3068,9 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert "function navItems()" in app and '$$("#top-nav [data-nav-tab][data-nav-sub]")' in app
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
-    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-13a
-    assert 'href="assets/style.css?v=20261231-13a"' in html
-    assert 'src="assets/app.js?v=20261231-13a"' in html
+    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-15 (15차)
+    assert 'href="assets/style.css?v=20261231-15"' in html
+    assert 'src="assets/app.js?v=20261231-15"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3138,11 +3141,180 @@ def test_frontend_macro_quadrant_map_and_allocation():
                   "골디락스", "리플레이션", "경기침체 / 디플레이션", "스태그플레이션",
                   "참고용 모델 제안이며 투자 권유가 아닙니다", "현재 국면 참고 배분",
                   "QUAD_ASSETS", "\"주식\", \"채권\", \"원자재/금\", \"달러/현금\", \"비트코인\"",
-                  "q-fox", "q-trail", "qPoint(", "qShift(", "Math.tanh", "6개월 궤적"):
+                  "q-fox", "q-trail", "qPoint(", "qShift(", "qShiftMonths(", "Math.tanh", "궤적"):
         assert token in app, token
     # briefing 홈(risk 서브뷰)에 차트 카드가 들어간다 — hero 바로 뒤
     assert "quadrantCardHtml() +\n    alertCardHtml(r) +" in app
     for token in (".quad-card", ".quad-grid", ".q-map", ".q-fox", ".q-alloc-bar", ".q-comps", "@media (max-width: 640px)"):
         assert token in css, token
     for token in ("14차 업그레이드", "4사분면", "tanh", "구리/금", "±60bp", "참고 배분"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 15차: 4사분면 쉬운 설명·1년 궤적·기간 전환 · 종목 차트(툴팁·이동평균선·거래량·RSI) · 화면 정리
+# ---------------------------------------------------------------------------
+def _fake_chart_payload(closes, volumes):
+    ts = []
+    base = int(datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc).timestamp())
+    for i in range(len(closes)):
+        ts.append(base + i * 86400)
+    return {
+        "chart": {
+            "result": [{
+                "meta": {"regularMarketPrice": closes[-1], "regularMarketTime": ts[-1],
+                         "exchangeTimezoneName": "UTC", "currency": "USD"},
+                "timestamp": ts,
+                "indicators": {"quote": [{"close": closes, "volume": volumes}]},
+            }]
+        }
+    }
+
+
+class _JsonSession:
+    def __init__(self, payload):
+        self.payload = payload
+        self.headers = {}
+
+    def get(self, url, params=None, timeout=None, headers=None):
+        class R:
+            status_code = 200
+            content = b"{}"
+
+            def raise_for_status(self):
+                return None
+
+            def json(self_inner):
+                return self.payload
+        return R()
+
+
+def test_fetch_yahoo_chart_returns_daily_volumes():
+    payload = _fake_chart_payload([10.0, 10.5, 11.0], [1000, None, 3000])
+    res = um.fetch_yahoo_chart("AAA", "1y", "1d", session=_JsonSession(payload))
+    assert [p["d"] for p in res["series"]] == ["2026-01-05", "2026-01-06", "2026-01-07"]
+    # 거래량이 없는 날(None)은 저장하지 않는다
+    assert [round(p["v"]) for p in res["volumes"]] == [1000, 3000]
+
+
+def test_build_history_adds_weekly_volume_sums():
+    rows = []
+    day = datetime(2026, 11, 2)
+    vols = {}
+    for i in range(30):  # 평일 30일치
+        d = (day + timedelta(days=i)).strftime("%Y-%m-%d")
+        rows.append({"d": d, "v": 100.0 + i})
+        vols[d] = 2000.0 + i * 10
+    hist = um.build_history(rows, weeks=10, years=1, volumes=vols)
+    assert hist and "vol" in hist
+    assert len(hist["vol"]) == len(hist["d"])
+    # 주간 합계는 천 주 단위 정수이고, 값이 있는 주는 모두 양수
+    assert all(v is None or (isinstance(v, int) and v > 0) for v in hist["vol"])
+    assert hist["vol"][-1] is not None
+    # 거래량 정보가 없으면 키를 만들지 않는다
+    assert "vol" not in um.build_history(rows, weeks=10, years=1)
+
+
+def test_build_daily_closes_stores_volume_in_thousands_and_keeps_previous():
+    series_by_symbol = {"AAA": [{"d": "2026-12-28", "v": 10.0}, {"d": "2026-12-29", "v": 11.0}]}
+    market_of = {"AAA": "US", "CCC": "US"}
+    prev = {
+        "dates": {"US": ["2026-12-26", "2026-12-29"]},
+        "closes": {"CCC": [7.0, 8.0]},
+        "volumes": {"CCC": [1234, 5678]},
+    }
+    out = um.build_daily_closes(series_by_symbol, market_of, all_symbols=["AAA", "CCC"], prev=prev, days=10,
+                               volumes_by_symbol={"AAA": {"2026-12-28": 2_500_000, "2026-12-29": 3_100_000}})
+    assert out["dates"]["US"] == ["2026-12-26", "2026-12-28", "2026-12-29"]
+    assert out["volumes"]["AAA"] == [None, 2500, 3100]  # 천 주 단위
+    assert out["volumes"]["CCC"] == [1234, None, 5678]  # 이번 갱신 실패 종목은 직전 거래량 유지
+
+
+def test_repository_data_has_volume_for_detail_charts():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    volumes = data["daily"].get("volumes") or {}
+    assert len(volumes) >= 80
+    for sym in ("SPY", "AAPL", "005930.KS"):
+        assert sym in volumes, sym
+        vals = [v for v in volumes[sym] if isinstance(v, (int, float))]
+        assert len(vals) > 200, sym
+        assert all(v >= 0 for v in vals), sym
+    hist = data["history"]
+    assert sum(1 for h in hist.values() if h.get("vol")) >= 80
+    # 일간 종가와 거래량 축 길이가 같아야 차트에서 날짜가 어긋나지 않는다
+    for market, dates in data["daily"]["dates"].items():
+        for sym, arr in volumes.items():
+            if (market == "KR") != sym.endswith((".KS", ".KQ")):
+                continue
+            if sym in data["daily"]["closes"]:
+                assert len(arr) == len(dates), sym
+
+
+def test_frontend_fifteenth_upgrade_quadrant_easy_explanations_and_period_toggle():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # 4개 국면 쉬운 설명(리플레이션 포함) — 지도 라벨 + 한눈에 보기 카드
+    for token in ("svgline", "easy:", "경기 회복 · 물가 상승", "경기 좋아짐 · 물가 안정",
+                  "경기 둔화 · 물가 하락", "경기 둔화 · 물가 상승",
+                  "quadGlanceHtml", "q-glance", "q-glance-easy", "인플레이션이지만 경기는 좋은 쪽"):
+        assert token in app, token
+    # 궤적 기간 전환 3개월/6개월/1년 + 1년 전 지점 + 없는 구간은 건너뛴다
+    for token in ("QUAD_PERIODS", "quadPeriodBarHtml", "data-action=\"quad-period\"",
+                  "trail: [0, 1, 2, 3]", "trail: [0, 2, 4, 6]", "trail: [0, 3, 6, 9, 12]",
+                  "quadMonthsLabel", "q-miss", "값을 지어내지 않음", "그 시점까지의 최근 3개월 변화"):
+        assert token in app, token
+    for token in ("key: \"3m\"", "key: \"6m\"", "key: \"1y\""):
+        assert token in app, token
+    assert "state.quadPeriod" in app and "quadPeriod: \"1y\"" in app
+    # 카드에는 기간 버튼이 지도 위에 붙는다
+    assert app.index("quadPeriodBarHtml() +") < app.index("class=\"quad-grid\"")
+    for token in (".q-period", ".q-period-btn", ".q-glance", ".q-glance-easy", ".q-traj-no"):
+        assert token in css, token
+
+
+def test_frontend_fifteenth_upgrade_detail_chart_tooltip_ma_volume_rsi():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # 이동평균선은 저장값이 아니라 일간 종가에서 직접 계산 → 어떤 종목이든 가능한 만큼 그려진다
+    for token in ("function dtMA(", "function dtRSI(", "function dtSeries(", "function dtPriceSvg(",
+                  "function dtVolSvg(", "function dtRsiSvg(", "dtCrosshair", "function bindDetailChart(",
+                  "dtShowPoint", "data-dt=\"price\"", "data-dt=\"vol\"", "data-dt=\"rsi\"",
+                  "50일선", "200일선", "과매수", "과매도", "RSI(14)", "거래량"):
+        assert token in app, token
+    # 일간 종가 축 사용 + 호버/터치 툴팁 내용
+    assert "series.basis" in app and "데이터" not in ""  # placeholder no-op
+    for token in ("전일 대비", "50일선\",", "dt-tip-row", "pointermove", "pointerdown", "dtTouchPinned"):
+        assert token in app, token
+    # 이동평균 토글은 현재 상태를 글자로 보여준다(켜짐/꺼짐)
+    assert "dtMaBtnLabel" in app and "50·200일선 " in app and "켜짐" in app and "꺼짐" in app
+    # 좁은 화면에서는 viewBox 폭을 줄여 축 숫자가 읽히게 한다
+    assert "function dtGeom()" in app and "window.innerWidth <= 640" in app
+    for token in (".dt-wrap", ".dt-tip", ".dt-chart", ".dt-hint", ".dt-svg", ".dt-rsi-tag"):
+        assert token in css, token
+    # 이전 주간 차트 문구는 사라지고 일간 기준으로 바뀐다
+    assert "주간 종가 기준 2년 차트" not in app
+    assert "일간 종가" in app
+
+
+def test_frontend_fifteenth_upgrade_hides_fallback_banner_and_season_preview():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    # 1) FRED 등 수집 실패 안내 배너 제거 — 기술적인 문구는 화면에 띄우지 않는다
+    assert 'id="alert-banner"' not in html
+    for gone in ("일부 데이터 소스가 일시 응답하지 않아", "FRIENDLY_SRC", "대체 출처 또는 직전 값"):
+        assert gone not in app, gone
+    # 2) 시즌 미리보기 제거 — 자동 코스튬만 유지
+    for gone in ("foxSeasonBarHtml", "fox-season-btn", "fox-season-bar", "FOX_SEASON_LABEL"):
+        assert gone not in app, gone
+        assert gone not in css, gone
+    assert "resolvedFoxSeason" in app and "monthSeason()" in app
+    # 3) 기준시각 경고(데이터 지연)는 그대로 남는다 — 진짜로 중요한 안내
+    assert 'id="stale-banner"' in html and "renderStaleBanner" in app
+
+
+def test_readme_documents_fifteenth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("15차 업그레이드", "쉬운 설명", "1년 전", "3개월 / 6개월 / 1년", "시즌 미리보기",
+                  "거래량", "RSI", "호버", "50일·200일"):
         assert token in readme, token

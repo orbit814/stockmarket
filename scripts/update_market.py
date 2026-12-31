@@ -552,6 +552,7 @@ def fetch_yahoo_chart(symbol: str, range_: str = "3y", interval: str = "1d",
     ts = result.get("timestamp") or []
     quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
     closes = quote.get("close") or []
+    volume = quote.get("volume") or []
     tzname = meta.get("exchangeTimezoneName") or "America/New_York"
     try:
         tz = ZoneInfo(tzname)
@@ -559,7 +560,8 @@ def fetch_yahoo_chart(symbol: str, range_: str = "3y", interval: str = "1d",
         tz = timezone.utc
     series = []
     seen = {}
-    for t, c in zip(ts, closes):
+    seen_vol: dict[str, float] = {}
+    for t, c, vol in zip(ts, closes, volume if len(volume) == len(closes) else [None] * len(closes)):
         if c is None:
             continue
         try:
@@ -570,6 +572,12 @@ def fetch_yahoo_chart(symbol: str, range_: str = "3y", interval: str = "1d",
             continue
         d = datetime.fromtimestamp(int(t), tz).strftime("%Y-%m-%d")
         seen[d] = cf  # 같은 날 마지막 값 사용
+        try:
+            vf = float(vol) if vol is not None else None
+        except Exception:
+            vf = None
+        if vf is not None and math.isfinite(vf) and vf >= 0:
+            seen_vol[d] = vf
     for d in sorted(seen):
         series.append({"d": d, "v": seen[d]})
     if not series:
@@ -590,6 +598,7 @@ def fetch_yahoo_chart(symbol: str, range_: str = "3y", interval: str = "1d",
             series.append({"d": last_date, "v": price})
     return {
         "series": _round_series(series),
+        "volumes": [{"d": d, "v": seen_vol[d]} for d in sorted(seen_vol)],
         "price": round(price, 6),
         "as_of": as_of or iso_utc(now_utc()),
         "currency": meta.get("currency"),
@@ -1814,8 +1823,9 @@ def _moving_average(values: list[float], window: int) -> list[float | None]:
 
 
 def build_history(series: list[dict], weeks: int = HISTORY_WEEKS,
-                  years: int = HISTORY_YEARS) -> dict | None:
-    """일간 종가 시계열 → 최근 2년 주간(주 마지막 거래일) 종가 + 50일·200일선.
+                  years: int = HISTORY_YEARS,
+                  volumes: dict[str, float] | None = None) -> dict | None:
+    """일간 종가 시계열 → 최근 2년 주간(주 마지막 거래일) 종가 + 50일·200일선 + 주간 거래량 합계.
 
     차트용으로 가볍게 (주당 1포인트) 저장하고, 이동평균선은 일간 종가 전체로 계산해
     같은 주간 시점마다 함께 저장한다. 2년 최고점·고점 대비·최대 낙폭(MDD)도 일간
@@ -1863,6 +1873,22 @@ def build_history(series: list[dict], weeks: int = HISTORY_WEEKS,
         "ma50": [_r2(ma50[i]) for i in week_idx],
         "ma200": [_r2(ma200[i]) for i in week_idx],
     }
+    # 15차: 주간 거래량(주 마지막 거래일까지의 합계). 거래량이 없는 종목은 키를 넣지 않는다.
+    if volumes:
+        week_vols: list[int | None] = []
+        for i in week_idx:
+            d0 = dates[i] - timedelta(days=6)
+            total_v = None
+            for j in range(i, -1, -1):
+                if dates[j] < d0:
+                    break
+                x = volumes.get(dates[j].isoformat())
+                if x is None:
+                    continue
+                total_v = (total_v or 0.0) + float(x)
+            week_vols.append(None if total_v is None else int(round(total_v / 1000.0)))
+        if any(v is not None for v in week_vols):
+            hist["vol"] = week_vols  # 단위: 천 주(1,000주) 합계
 
     window_idx = [i for i, d in enumerate(dates) if d >= cutoff]
     if window_idx:
@@ -2003,17 +2029,22 @@ def _compute_leader_metrics(symbol: str, res: dict, prev: dict | None) -> dict:
 
 def build_daily_closes(series_by_symbol: dict[str, list[dict]], market_of: dict[str, str],
                        all_symbols: list[str] | None = None, prev: dict | None = None,
-                       days: int = 504) -> dict:
-    """종목별 일간 종가를 시장(US/KR)별 공통 거래일 축에 맞춰 정렬해 저장한다.
+                       days: int = 504,
+                       volumes_by_symbol: dict[str, dict[str, float]] | None = None) -> dict:
+    """종목별 일간 종가를 시장(US/KR)별 공통 거래일 축에 맞춰 저장한다.
 
-    반환: {"dates": {"US": [...], "KR": [...]}, "closes": {symbol: [종가 또는 None, ...]}}
+    반환: {"dates": {"US": [...], "KR": [...]}, "closes": {symbol: [종가 또는 None, ...]},
+          "volumes": {symbol: [거래량(천 주) 또는 None, ...]}}
     비교·포트폴리오 백테스트 차트에서 같은 날짜끼리 정확히 맞추기 위한 압축 저장 형식.
     이번 갱신에 실패한 종목은 직전 daily 저장값에서 날짜를 맞춰 재배치한다.
+    거래량은 차트(15차 거래량 막대)용이며 단위는 천 주(1,000주) 정수다.
     """
-    out = {"dates": {"US": [], "KR": []}, "closes": {}}
+    out = {"dates": {"US": [], "KR": []}, "closes": {}, "volumes": {}}
     all_symbols = list(all_symbols or series_by_symbol.keys())
+    volumes_by_symbol = volumes_by_symbol or {}
     prev_dates = (prev or {}).get("dates") or {}
     prev_closes = (prev or {}).get("closes") or {}
+    prev_volumes = (prev or {}).get("volumes") or {}
     for market in ("US", "KR"):
         syms = [s for s in all_symbols if market_of.get(s, "US") == market]
         fresh = [s for s in syms if s in series_by_symbol]
@@ -2033,9 +2064,21 @@ def build_daily_closes(series_by_symbol: dict[str, list[dict]], market_of: dict[
                     j = idx.get(p.get("d"))
                     if j is not None:
                         arr[j] = round(float(p["v"]), 4)
+                vols = volumes_by_symbol.get(s) or {}
+                if vols:
+                    varr: list[int | None] = [None] * len(dates)
+                    for d, v in vols.items():
+                        j = idx.get(d)
+                        if j is not None and v is not None:
+                            varr[j] = int(round(float(v) / 1000.0))
+                    if any(x is not None for x in varr):
+                        out["volumes"][s] = varr
             else:
                 old = {d: c for d, c in zip(prev_dates.get(market) or [], prev_closes.get(s) or [])}
                 arr = [old.get(d) for d in dates] if old else [None] * len(dates)
+                old_vol = {d: c for d, c in zip(prev_dates.get(market) or [], prev_volumes.get(s) or [])}
+                if old_vol:
+                    out["volumes"][s] = [old_vol.get(d) for d in dates]
             out["closes"][s] = arr
     return out
 
@@ -3287,6 +3330,7 @@ def update_leaders(data: dict, session: requests.Session | None = None,
         item.setdefault("currency", "USD")
     hist_all = data.setdefault("history", {})
     series_by_symbol: dict[str, list[dict]] = {}
+    volumes_by_symbol: dict[str, dict[str, float]] = {}
     market_of: dict[str, str] = {}
     ok = fail = 0
     for items in (etfs, mega, kr):
@@ -3296,8 +3340,11 @@ def update_leaders(data: dict, session: requests.Session | None = None,
             try:
                 res = fetch_yahoo_chart(sym, LEADER_FETCH_RANGE, "1d", session=session)
                 series_by_symbol[sym] = res.get("series") or []
+                vols = {p["d"]: p["v"] for p in (res.get("volumes") or []) if p.get("d") and p.get("v") is not None}
+                if vols:
+                    volumes_by_symbol[sym] = vols
                 merged = _compute_leader_metrics(sym, res, item)
-                hist = build_history(res.get("series") or [])
+                hist = build_history(res.get("series") or [], volumes=vols or None)
                 if hist:
                     hist_all[sym] = hist
                 items[i] = merged
@@ -3446,6 +3493,7 @@ def update_leaders(data: dict, session: requests.Session | None = None,
     all_syms = [x["symbol"] for x in all_tracked]
     data["daily"] = build_daily_closes(
         series_by_symbol, market_of, all_symbols=all_syms, prev=data.get("daily"), days=504,
+        volumes_by_symbol=volumes_by_symbol,
     )
     data["heatmap"] = build_heatmap(data)
     return status
