@@ -23,9 +23,14 @@ const TAB_KEYS = ["briefing", "sector", "macro", "research", "portfolio"];
 // 준실시간 보강: 정적 GitHub Pages 에서 가능한 최선의 UX
 const DATA_URL = "./data/market_data.json";
 const LIVE_FX_URL = "https://open.er-api.com/v6/latest/USD";
-const LIVE_CRYPTO_URL = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=usd&include_24hr_change=true";
+const LIVE_CRYPTO_URL = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true";
+const CRYPTO_PRIMARY_URLS = [
+  "https://api.coinpaprika.com/v1/tickers/btc-bitcoin?quotes=USD",
+  "https://api.coinpaprika.com/v1/tickers/eth-ethereum?quotes=USD",
+];
 const LIVE_TIMEOUT_MS = 3000;
-const LIVE_REFRESH_MS = 60000;    // 환율·암호화폐 보조 피드 1분마다
+const LIVE_REFRESH_MS = 120000;   // 환율·암호화폐 보조 피드 2분마다 (무료 API 호출 한도 보호)
+const LIVE_BACKOFF_MS = 300000;   // 실시간 피드 실패(429 등) 시 5분간 재시도하지 않음
 const DATA_POLL_MS = 180000;      // market_data.json 자동 폴링 3분마다
 const AGO_TICK_MS = 15000;        // '몇 분 전 갱신' 카운터 갱신
 const RADAR_VISIBLE_LIMIT = 8;
@@ -94,7 +99,8 @@ const state = {
 };
 
 // 준실시간 보조 피드 상태 (실패 시 null 로 두고 market_data.json 값 폴백)
-const live = { fx: null, fxAt: null, btc: null, eth: null, cryptoAt: null, loadedAt: null };
+// fx = open.er-api.com 일간 기준환율(매일 00:00 UTC 고시) · btc/eth = CoinGecko 실시간(예비 CoinPaprika)
+const live = { fx: null, fxAt: null, fxAsOf: null, btc: null, eth: null, cryptoAt: null, cryptoAsOf: null, cryptoSource: null, loadedAt: null, fxRetryAt: 0, cryptoRetryAt: 0 };
 let goldenCache = null;
 
 let watchlist = { indicators: [], symbols: [] };
@@ -1069,6 +1075,225 @@ function relationCardHtml(r) {
     '<p class="note mt-8">' + esc(rel.note || "") + ' · 위기 비교 점수는 스냅샷에서 복원한 참고 지수이며 S&P 500·나스닥100은 시계열 시작값을 100으로 정규화했습니다.</p></section>';
 }
 
+/* ==========================================================================
+   🧭 거시경제 4사분면 국면 지도 (성장률 모멘텀 × 물가 모멘텀) — 오늘의 브리핑
+   - 오건영식 ‘4사분면’(성장 × 물가)을 이 대시보드가 실제로 가진 시장가격 시계열만으로 점수화한다.
+   - lookback = 최근 3개월(91일). 각 구성지표 변화를 tanh 로 −100~+100 압축 후 단순 평균.
+   - ISM·GDP·CPI 같은 미보유 지표는 지어내지 않고, 금리차·구리/금·S&P500·HY·WTI·10년물·금·달러 프록시를 쓴다.
+   ========================================================================== */
+const QUAD_ASSETS = ["주식", "채권", "원자재/금", "달러/현금", "비트코인"];
+const QUAD_INFO = {
+  goldilocks: {
+    label: "골디락스", sub: "성장↑ · 물가↓", ink: "#15803d", soft: "#dcfce7",
+    assets: ["주식(성장·기술주)", "장기채"],
+    alloc: [55, 25, 10, 5, 5],
+    reason: "성장 모멘텀은 개선되고 물가는 안정된 국면 — 주식(성장·기술주)과 장기채가 유리한 전형적인 ‘골디락스’ 구간입니다.",
+  },
+  reflation: {
+    label: "리플레이션", sub: "성장↑ · 물가↑", ink: "#c2410c", soft: "#ffedd5",
+    assets: ["원자재", "경기민감·가치주", "비트코인"],
+    alloc: [40, 10, 25, 15, 10],
+    reason: "성장과 물가가 함께 오르는 국면 — 원자재, 경기민감·가치주, 비트코인 같은 실물·위험자산이 상대적으로 유리합니다.",
+  },
+  recession: {
+    label: "경기침체 / 디플레이션", sub: "성장↓ · 물가↓", ink: "#1d4ed8", soft: "#dbeafe",
+    assets: ["국채(장기채)", "달러", "현금성 자산"],
+    alloc: [20, 45, 10, 20, 5],
+    reason: "성장 모멘텀과 물가 모멘텀이 함께 둔화된 국면 — 국채(장기채)·달러·현금성 자산 중심의 방어적 배분이 어울립니다.",
+  },
+  stagflation: {
+    label: "스태그플레이션", sub: "성장↓ · 물가↑", ink: "#6b21a8", soft: "#f3e8ff",
+    assets: ["금·원자재", "달러·단기채", "방어주"],
+    alloc: [20, 20, 30, 25, 5],
+    reason: "성장은 둔화되는데 물가 압력은 남아 있는 국면 — 금·원자재, 달러·단기채, 방어주 위주로 대응하는 것이 일반적입니다.",
+  },
+};
+function quadKey(x, y) {
+  if (x >= 0) return y >= 0 ? "reflation" : "goldilocks";
+  return y >= 0 ? "stagflation" : "recession";
+}
+function qPoint(series, target) {
+  if (!series || !series.length) return null;
+  let lo = 0, hi = series.length - 1, ans = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (series[mid].d <= target) { ans = series[mid]; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans;
+}
+function qShift(dateStr, days) {
+  const d = new Date(dateStr + "T00:00:00Z");
+  if (isNaN(d.getTime())) return dateStr;
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+function qPctChg(a, b) { return (a == null || b == null || !isFinite(a) || !isFinite(b) || a === 0 || b === 0) ? null : (b / a - 1) * 100; }
+function qScore(value, scale) { return 100 * Math.tanh(value / scale); }
+function qFmtSigned(v, d) { const a = Math.abs(v) < 0.5 * Math.pow(10, -d) ? 0 : v; return (a > 0 ? "+" : "") + a.toFixed(d); }
+function qAvg(list) { const ok = list.filter(v => isNum(v)); return ok.length ? ok.reduce((s, v) => s + v, 0) / ok.length : null; }
+
+function quadrantScoreAt(endDate) {
+  const S = (DATA && DATA.series) || {};
+  const startDate = qShift(endDate, 91);
+  const growth = [], inflation = [];
+  const ps = k => qPoint(S[k], startDate), pe = k => qPoint(S[k], endDate);
+  const addRow = (arr, name, score, raw, rawText, detail, asOf) => { arr.push({ name, score: Math.round(score * 10) / 10, raw, rawText, detail, asOf }); };
+  // --- 성장 모멘텀 (양수 = 확장, 음수 = 둔화) ---
+  const sp0 = ps("spread"), sp1 = pe("spread");
+  if (sp0 && sp1) { const d = sp1.v - sp0.v; addRow(growth, "장단기 금리차(10Y−2Y) 변화", qScore(d, 0.5), d, qFmtSigned(d, 2) + "%p", "10Y−2Y " + sp0.v.toFixed(2) + "%p → " + sp1.v.toFixed(2) + "%p", sp1.d); }
+  const cu0 = ps("copper"), cu1 = pe("copper"), au0 = ps("gold"), au1 = pe("gold");
+  if (cu0 && cu1 && au0 && au1 && au0.v && au1.v) {
+    const cg = qPctChg(cu0.v / au0.v, cu1.v / au1.v);
+    if (cg != null) addRow(growth, "구리/금 비율 변화", qScore(cg, 8), cg, qFmtSigned(cg, 1) + "%", "구리 $" + cu0.v.toFixed(2) + "→$" + cu1.v.toFixed(2) + " · 금 $" + fmtNum(au0.v, 0) + "→$" + fmtNum(au1.v, 0), cu1.d);
+  }
+  const sx0 = ps("spx"), sx1 = pe("spx");
+  if (sx0 && sx1) { const r = qPctChg(sx0.v, sx1.v); if (r != null) addRow(growth, "S&P 500 3개월 수익률", qScore(r, 8), r, qFmtSigned(r, 1) + "%", "S&P 500 " + fmtNum(sx0.v, 0) + " → " + fmtNum(sx1.v, 0), sx1.d); }
+  const hy0 = ps("hy"), hy1 = pe("hy");
+  if (hy0 && hy1) { const d = (hy1.v - hy0.v) * 100; addRow(growth, "하이일드 스프레드 변화 (역방향)", qScore(-d, 60), d, qFmtSigned(d, 0) + "bp", "HY OAS " + hy0.v.toFixed(2) + "% → " + hy1.v.toFixed(2) + "%" + (hy1.d < endDate ? " (" + hy1.d.slice(5) + " 기준)" : ""), hy1.d); }
+  // --- 물가 모멘텀 (양수 = 상승, 음수 = 안정/하락) ---
+  const wt0 = ps("wti"), wt1 = pe("wti");
+  if (wt0 && wt1) { const r = qPctChg(wt0.v, wt1.v); if (r != null) addRow(inflation, "WTI 유가 변화", qScore(r, 15), r, qFmtSigned(r, 1) + "%", "WTI $" + wt0.v.toFixed(1) + " → $" + wt1.v.toFixed(1), wt1.d); }
+  const u0 = ps("us10y"), u1 = pe("us10y");
+  if (u0 && u1) { const d = u1.v - u0.v; addRow(inflation, "미국 10년물 금리 변화", qScore(d, 0.6), d, qFmtSigned(d, 2) + "%p", "미 10년물 " + u0.v.toFixed(2) + "% → " + u1.v.toFixed(2) + "%", u1.d); }
+  if (au0 && au1) { const r = qPctChg(au0.v, au1.v); if (r != null) addRow(inflation, "금 가격 변화", qScore(r, 12), r, qFmtSigned(r, 1) + "%", "금 $" + fmtNum(au0.v, 0) + " → $" + fmtNum(au1.v, 0), au1.d); }
+  const dx0 = ps("dxy"), dx1 = pe("dxy");
+  if (dx0 && dx1) { const r = qPctChg(dx0.v, dx1.v); if (r != null) addRow(inflation, "달러 인덱스(DXY) 변화 (역방향)", qScore(-r, 4.5), r, qFmtSigned(r, 1) + "%", "DXY " + dx0.v.toFixed(1) + " → " + dx1.v.toFixed(1), dx1.d); }
+  const gx = qAvg(growth.map(c => c.score)), iy = qAvg(inflation.map(c => c.score));
+  if (gx == null || iy == null) return null;
+  return { date: endDate, startDate, x: Math.round(gx * 10) / 10, y: Math.round(iy * 10) / 10, key: quadKey(gx, iy), growth, inflation };
+}
+
+function quadrantModel() {
+  if (!DATA) return null;
+  const S = DATA.series || {};
+  const spx = S.spx || [];
+  const refDate = spx.length ? spx[spx.length - 1].d : (DATA.updated_at ? String(DATA.updated_at).slice(0, 10) : null);
+  if (!refDate) return null;
+  const now = quadrantScoreAt(refDate);
+  if (!now) return null;
+  const m3 = quadrantScoreAt(qShift(refDate, 91));
+  const m6 = quadrantScoreAt(qShift(refDate, 182));
+  return { refDate, now, m3, m6 };
+}
+
+function quadMapMetrics() {
+  const VB = 500, plotL = 46, plotT = 10, plotW = 444, plotH = 444;
+  return {
+    VB, plotL, plotT, plotW, plotH,
+    px: x => plotL + ((x + 100) / 200) * plotW,
+    py: y => plotT + ((100 - y) / 200) * plotH,
+    leftPct: x => (plotL + ((x + 100) / 200) * plotW) / VB * 100,
+    topPct: y => (plotT + ((100 - y) / 200) * plotH) / VB * 100,
+  };
+}
+
+function quadrantChartSvg(m) {
+  const mt = quadMapMetrics();
+  const px = mt.px, py = mt.py;
+  const x0 = mt.plotL, y0 = mt.plotT, w = mt.plotW, h = mt.plotH, cx = x0 + w / 2, cy = y0 + h / 2;
+  const fmtS = v => (v > 0 ? "+" : "") + v.toFixed(1);
+  const quads = [
+    { key: "stagflation", x: x0, y: y0, bottom: false },
+    { key: "reflation", x: cx, y: y0, bottom: false },
+    { key: "recession", x: x0, y: cy, bottom: true },
+    { key: "goldilocks", x: cx, y: cy, bottom: true },
+  ];
+  const rects = quads.map(q => {
+    const inf = QUAD_INFO[q.key];
+    const tx = q.x + 12;
+    const ty = q.y + 26;  // 4개 국면 라벨 모두 각 사분면의 위쪽에 둔다(현재 점·궤적과 겹치지 않게)
+    const assetLines = q.key === "goldilocks" ? ["주식(성장·기술주)", "장기채"]
+      : q.key === "reflation" ? ["원자재 · 경기민감·가치주", "비트코인"]
+      : q.key === "recession" ? ["국채(장기채) · 달러", "현금성 자산"]
+      : ["금·원자재 · 달러·단기채", "방어주"];
+    const isNow = m.now.key === q.key;
+    return '<rect x="' + q.x + '" y="' + q.y + '" width="' + (w / 2) + '" height="' + (h / 2) + '" fill="' + inf.soft + '" opacity="' + (isNow ? "1" : "0.55") + '"/>' +
+      '<text x="' + tx + '" y="' + ty + '" font-size="17" font-weight="800" fill="' + inf.ink + '">' + esc(inf.label) + '</text>' +
+      '<text x="' + tx + '" y="' + (ty + 17) + '" font-size="12.5" font-weight="700" fill="' + inf.ink + '" opacity="0.85">' + esc(inf.sub) + '</text>' +
+      '<text x="' + tx + '" y="' + (ty + 35) + '" font-size="12.5" fill="#475569">' + esc(assetLines[0]) + '</text>' +
+      '<text x="' + tx + '" y="' + (ty + 50) + '" font-size="12.5" fill="#475569">' + esc(assetLines[1]) + '</text>';
+  }).join("");
+  const grid = [-50, 50].map(v => '<line x1="' + px(v).toFixed(1) + '" y1="' + y0 + '" x2="' + px(v).toFixed(1) + '" y2="' + (y0 + h) + '" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 4"/>' +
+    '<line x1="' + x0 + '" y1="' + py(v).toFixed(1) + '" x2="' + (x0 + w) + '" y2="' + py(v).toFixed(1) + '" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 4"/>').join("");
+  const pts = [];
+  if (m.m6) pts.push({ p: m.m6, label: "6개월 전" });
+  if (m.m3) pts.push({ p: m.m3, label: "3개월 전" });
+  pts.push({ p: m.now, label: "지금", now: true });
+  const poly = pts.map(o => px(o.p.x).toFixed(1) + "," + py(o.p.y).toFixed(1)).join(" ");
+  const trail = pts.length > 1 ? '<polyline class="q-trail" points="' + poly + '" fill="none" stroke="#4f46e5" stroke-width="2.2" stroke-dasharray="5 4" stroke-linecap="round" opacity="0.85"/>' : "";
+  const marks = pts.map(o => {
+    const mx = px(o.p.x), my = py(o.p.y);
+    if (o.now) return '<circle class="q-now-dot" cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="8" fill="#4f46e5" stroke="#fff" stroke-width="2.5"><title>지금 (' + o.p.date + ') 성장 ' + fmtS(o.p.x) + ' · 물가 ' + fmtS(o.p.y) + ' → ' + esc(QUAD_INFO[o.p.key].label) + '</title></circle>';
+    const anchorEnd = mx > x0 + w - 92;
+    const lx = anchorEnd ? mx - 9 : mx + 9;
+    return '<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="5.5" fill="#fff" stroke="#4f46e5" stroke-width="2"><title>' + o.label + ' (' + o.p.date + ') 성장 ' + fmtS(o.p.x) + ' · 물가 ' + fmtS(o.p.y) + ' → ' + esc(QUAD_INFO[o.p.key].label) + '</title></circle>' +
+      '<text x="' + lx.toFixed(1) + '" y="' + (my - 8).toFixed(1) + '" font-size="12" font-weight="700" fill="#4338ca" text-anchor="' + (anchorEnd ? "end" : "start") + '">' + o.label + '</text>';
+  }).join("");
+  const aria = "거시경제 4사분면 지도. 현재 성장 모멘텀 " + fmtS(m.now.x) + ", 물가 모멘텀 " + fmtS(m.now.y) + ", 국면 " + QUAD_INFO[m.now.key].label;
+  return '<svg class="q-svg" viewBox="0 0 500 500" role="img" aria-label="' + esc(aria) + '">' +
+    '<defs><clipPath id="q-plot-clip"><rect x="' + x0 + '" y="' + y0 + '" width="' + w + '" height="' + h + '" rx="12"/></clipPath></defs>' +
+    '<g clip-path="url(#q-plot-clip)">' + rects + grid +
+    '<line x1="' + x0 + '" y1="' + cy + '" x2="' + (x0 + w) + '" y2="' + cy + '" stroke="#94a3b8" stroke-width="1.6"/>' +
+    '<line x1="' + cx + '" y1="' + y0 + '" x2="' + cx + '" y2="' + (y0 + h) + '" stroke="#94a3b8" stroke-width="1.6"/>' +
+    trail + marks + '</g>' +
+    '<rect x="' + x0 + '" y="' + y0 + '" width="' + w + '" height="' + h + '" rx="12" fill="none" stroke="#cbd5e1" stroke-width="1.2"/>' +
+    '<text x="' + x0 + '" y="' + (y0 + h + 28) + '" font-size="12" font-weight="700" fill="#475569">← 성장 둔화</text>' +
+    '<text x="' + (x0 + w) + '" y="' + (y0 + h + 28) + '" font-size="12" font-weight="700" fill="#475569" text-anchor="end">성장 확장 →</text>' +
+    '<text x="' + (x0 + w / 2) + '" y="' + (y0 + h + 28) + '" font-size="11" fill="#94a3b8" text-anchor="middle">성장률 모멘텀</text>' +
+    '<text transform="rotate(-90 14 ' + cy + ')" x="14" y="' + cy + '" font-size="12" font-weight="700" fill="#475569" text-anchor="middle">물가 모멘텀 ↑ (아래: 안정·하락)</text>' +
+    '</svg>';
+}
+
+function quadrantCardHtml() {
+  const m = quadrantModel();
+  if (!m) return "";
+  const now = m.now, info = QUAD_INFO[now.key];
+  const mt = quadMapMetrics();
+  const fmtS = v => (v > 0 ? "+" : "") + v.toFixed(1);
+  const svg = quadrantChartSvg(m);
+  const fox = '<div class="q-fox" style="left:' + mt.leftPct(now.x).toFixed(2) + '%;top:' + mt.topPct(now.y).toFixed(2) + '%" title="현재 위치 · ' + esc(info.label) + '">' + foxSvg("normal", undefined, 36) + '<span class="q-fox-tag">지금</span></div>';
+  const allocRows = QUAD_ASSETS.map((name, i) => {
+    const pct = info.alloc[i];
+    return '<div class="q-alloc-row"><span class="q-alloc-name">' + esc(name) + '</span>' +
+      '<span class="q-alloc-track"><i class="q-alloc-bar q-a' + i + '" style="width:' + pct + '%"></i></span>' +
+      '<b class="q-alloc-pct num">' + pct + '%</b></div>';
+  }).join("");
+  const prefChips = info.assets.map(a => '<span class="chip q-pref-chip">' + esc(a) + '</span>').join("");
+  function compBlock(title, avgVal, list) {
+    const rows = list.map(c => '<div class="q-comp-row"><div class="q-comp-main"><span class="q-comp-name">' + esc(c.name) + '</span><span class="q-comp-detail">' + esc(c.detail) + '</span></div>' +
+      '<span class="q-comp-raw num">' + esc(c.rawText) + '</span><span class="q-comp-score num ' + (c.score > 0 ? "pos" : c.score < 0 ? "neg" : "zero") + '">' + fmtS(c.score) + '</span></div>').join("");
+    return '<div class="q-comp-card"><div class="q-comp-head"><span>' + title + '</span><b class="num ' + (avgVal > 0 ? "pos" : avgVal < 0 ? "neg" : "zero") + '">' + fmtS(avgVal) + '</b></div>' + rows + '</div>';
+  }
+  const trajItems = [["6개월 전", m.m6], ["3개월 전", m.m3], ["지금", m.now]].filter(x => !!x[1]).map(x => {
+    const p = x[1], isNow = x[0] === "지금";
+    return '<span class="q-traj-chip' + (isNow ? " now" : "") + '"><em>' + x[0] + '</em>' + esc(QUAD_INFO[p.key].label) + ' <span class="num">(' + fmtS(p.x) + ', ' + fmtS(p.y) + ')</span></span>';
+  }).join('<span class="q-traj-arrow" aria-hidden="true">→</span>');
+  return '<section class="card card-pad quad-card" id="quadrant-card" aria-label="거시경제 4사분면 국면 지도">' +
+    '<div class="card-head"><div><h2 class="card-title">🧭 거시경제 4사분면 국면 지도</h2>' +
+    '<p class="card-sub">성장률 모멘텀(X) × 물가 모멘텀(Y) · 최근 3개월 변화를 −100~+100 점수로 · 기준 <span class="num">' + esc(m.refDate) + '</span> · 시장가격 프록시 8개 지표</p></div>' +
+    '<span class="badge quad-now-badge" style="background:' + info.soft + ';color:' + info.ink + '">현재: ' + esc(info.label) + ' · ' + esc(info.sub) + '</span></div>' +
+    '<div class="quad-grid">' +
+      '<div class="q-map-wrap"><div class="q-map">' + svg + fox + '</div>' +
+      '<div class="q-legend"><span><i class="q-dot q-dot-now"></i>지금</span><span><i class="q-dot q-dot-past"></i>3·6개월 전 궤적</span><span>X: −100 둔화 ↔ +100 확장</span><span>Y: +100 상승 ↔ −100 안정</span></div></div>' +
+      '<div class="quad-side">' +
+        '<div class="q-now-line"><span class="q-xy num">현재 좌표 — 성장 <b class="' + (now.x > 0 ? "pos" : "neg") + '">' + fmtS(now.x) + '</b> · 물가 <b class="' + (now.y > 0 ? "pos" : "neg") + '">' + fmtS(now.y) + '</b></span>' +
+        '<span class="badge quad-quad-badge" style="background:' + info.soft + ';color:' + info.ink + '">' + esc(info.label) + '</span></div>' +
+        '<h3 class="quad-h3">📊 현재 국면 참고 배분 (모델 제안)</h3>' +
+        '<div class="q-alloc">' + allocRows + '</div>' +
+        '<div class="q-pref"><span class="q-pref-label">이 국면의 선호 자산</span>' + prefChips + '</div>' +
+        '<p class="q-reason">' + esc(info.reason) + '</p>' +
+        '<p class="note">참고용 모델 제안이며 투자 권유가 아닙니다. 국면별 고정 예시 비중이며 개인의 투자 성향·기간·세금을 반영하지 않았습니다.</p>' +
+      '</div>' +
+    '</div>' +
+    '<div class="q-comps">' +
+      compBlock("📈 성장 모멘텀 구성 (평균)", now.x, now.growth) +
+      compBlock("🔥 물가 모멘텀 구성 (평균)", now.y, now.inflation) +
+    '</div>' +
+    '<div class="q-traj"><span class="q-traj-title">6개월 궤적</span>' + trajItems + '</div>' +
+    '<p class="note q-formula">산출식: 각 구성지표의 최근 3개월 변화를 표준 눈금(금리차 ±0.50%p · 구리/금 ±8% · S&amp;P500 ±8% · HY ±60bp · WTI ±15% · 10년물 ±0.60%p · 금 ±12% · 달러 ±4.5%)으로 나눈 뒤 tanh 로 −100~+100 압축해 성장 4개·물가 4개를 단순 평균합니다. 역방향 지표(하이일드 스프레드, 달러 인덱스)는 부호를 뒤집습니다. ‘3개월 전·6개월 전’ 위치는 그 시점까지의 3개월 변화로 같은 방법으로 계산합니다. ISM·GDP·CPI 실시간 지표는 이 대시보드에 없어 쓰지 않았고, 위 8개는 모두 실제 보유 시세·금리 시계열에서 계산한 프록시입니다.</p>' +
+  '</section>';
+}
+
 function renderBriefing() {
   const el = $("#tab-briefing");
   if (!DATA) return;
@@ -1134,7 +1359,7 @@ function renderBriefing() {
   const sub = ensureSub("briefing");
   el.innerHTML =
     '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("briefing", sub)) + '</h1>' +
-    '<p class="page-sub">' + esc(DATA.market_status || "시장 요약") + " · " + esc(r.as_of_label || "") + " · 규칙 기반 자동 요약</p></div>" +
+    '<p class="page-sub">' + esc(dataIsStale() ? "저장된 데이터 기준" : (DATA.market_status || "시장 요약")) + " · " + esc(r.as_of_label || "") + " · 규칙 기반 자동 요약</p></div>" +
     '<div class="page-head-right"><span class="badge ' + riskZoneClass(r.zone, r.score) + '">종합위험도 ' + esc(String(r.score != null ? r.score : "—")) + "점 · " + esc(r.zone || "") + "</span></div></div>" +
     subBarHtml("briefing") +
     subOpen("briefing", "risk") +
@@ -1152,6 +1377,7 @@ function renderBriefing() {
     "</div>" +
     "</section>" +
 
+    quadrantCardHtml() +
     alertCardHtml(r) +
     signalsCardHtml(r) +
     relationCardHtml(r) +
@@ -3304,28 +3530,74 @@ function fetchJsonTimeout(url, ms) {
   });
 }
 
-function loadLiveFeeds() {
-  // 오프라인(브라우저가 offline)이면 요청 자체를 하지 않아 콘솔 오류 없이 저장값을 유지한다.
-  if (typeof navigator !== "undefined" && navigator.onLine === false) { renderLiveStrip(); return Promise.resolve(); }
-  const fxJob = fetchJsonTimeout(LIVE_FX_URL, LIVE_TIMEOUT_MS).then(j => {
+function loadLiveFx() {
+  if (Date.now() < (live.fxRetryAt || 0)) return Promise.resolve();
+  return fetchJsonTimeout(LIVE_FX_URL, LIVE_TIMEOUT_MS).then(j => {
     const v = j && j.rates ? Number(j.rates.KRW) : NaN;
     if (isFinite(v) && v > 0) {
       live.fx = Math.round(v * 100) / 100;
       live.fxAt = new Date();
+      live.fxAsOf = isFinite(Number(j.time_last_update_unix)) ? new Date(Number(j.time_last_update_unix) * 1000) : null;
       live.loadedAt = new Date();
+      live.fxRetryAt = 0;
+    } else {
+      live.fxRetryAt = Date.now() + LIVE_BACKOFF_MS;
     }
-  }).catch(() => {});
+  }).catch(() => { live.fxRetryAt = Date.now() + LIVE_BACKOFF_MS; });
+}
+
+function applyCryptoQuotes(btcUsd, btcChg, ethUsd, ethChg, asOf, source) {
+  let got = false;
+  if (isFinite(btcUsd) && btcUsd > 0) { live.btc = { usd: btcUsd, chg: isFinite(btcChg) ? btcChg : null }; got = true; }
+  if (isFinite(ethUsd) && ethUsd > 0) { live.eth = { usd: ethUsd, chg: isFinite(ethChg) ? ethChg : null }; got = true; }
+  if (got) {
+    live.cryptoAt = new Date();
+    live.cryptoAsOf = asOf || new Date();
+    live.cryptoSource = source;
+    live.loadedAt = new Date();
+    live.cryptoRetryAt = 0;
+  }
+  return got;
+}
+
+function loadLiveCrypto() {
+  if (Date.now() < (live.cryptoRetryAt || 0)) return Promise.resolve();
+  // 1순위: CoinGecko — BTC·ETH 가격 + 24시간 변동률 + 마지막 갱신 시각을 요청 1번으로 받는다.
+  // (분당 호출 한도가 짧아서 한도에 걸려도 1분 안에 풀린다. 2분 간격 + 실패 시 5분 백오프로 한도를 지킨다.)
   const cgJob = fetchJsonTimeout(LIVE_CRYPTO_URL, LIVE_TIMEOUT_MS).then(j => {
     const b = j && j.bitcoin, e = j && j.ethereum;
-    if (b && isFinite(Number(b.usd))) {
-      live.btc = { usd: Number(b.usd), chg: isFinite(Number(b.usd_24h_change)) ? Number(b.usd_24h_change) : null };
-    }
-    if (e && isFinite(Number(e.usd))) {
-      live.eth = { usd: Number(e.usd), chg: isFinite(Number(e.usd_24h_change)) ? Number(e.usd_24h_change) : null };
-    }
-    if (b || e) { live.cryptoAt = new Date(); live.loadedAt = new Date(); }
-  }).catch(() => {});
-  return Promise.all([fxJob, cgJob]).then(() => { renderLiveStrip(); });
+    const ts = (b && Number(b.last_updated_at)) || (e && Number(e.last_updated_at)) || null;
+    const ok = applyCryptoQuotes(
+      b ? Number(b.usd) : NaN, b ? Number(b.usd_24h_change) : NaN,
+      e ? Number(e.usd) : NaN, e ? Number(e.usd_24h_change) : NaN,
+      ts ? new Date(ts * 1000) : new Date(), "CoinGecko");
+    if (!ok) throw new Error("empty coingecko");
+  });
+  return cgJob.catch(() =>
+    // 2순위 예비 피드: CoinPaprika — CORS 허용 무료 API. BTC·ETH 각각 시세 + 24시간 변동률 + 기준시각(last_updated).
+    // (시간당 호출 한도가 있어(402/429) 예비로만 쓴다.) 둘 다 실패하면 5분간 재시도하지 않고
+    // 직전 라이브 값 또는 market_data.json 저장값을 유지한다(콘솔 오류·레이트리밋 완화).
+    Promise.all(CRYPTO_PRIMARY_URLS.map(u => fetchJsonTimeout(u, LIVE_TIMEOUT_MS).catch(() => null))).then(arr => {
+      const [bj, ej] = arr;
+      const q = x => (x && x.quotes && x.quotes.USD) ? x.quotes.USD : null;
+      const bq = q(bj), eq = q(ej);
+      const ok = applyCryptoQuotes(
+        bq ? Number(bq.price) : NaN, bq ? Number(bq.percent_change_24h) : NaN,
+        eq ? Number(eq.price) : NaN, eq ? Number(eq.percent_change_24h) : NaN,
+        (bj && bj.last_updated) ? new Date(bj.last_updated) : new Date(), "CoinPaprika");
+      if (!ok) live.cryptoRetryAt = Date.now() + LIVE_BACKOFF_MS;
+    })
+  );
+}
+
+function loadLiveFeeds() {
+  // 오프라인(브라우저가 offline)이면 요청 자체를 하지 않아 콘솔 오류 없이 저장값을 유지한다.
+  if (typeof navigator !== "undefined" && navigator.onLine === false) { renderLiveStrip(); return Promise.resolve(); }
+  const jobs = [];
+  if (Date.now() >= (live.fxRetryAt || 0)) jobs.push(loadLiveFx());
+  if (Date.now() >= (live.cryptoRetryAt || 0)) jobs.push(loadLiveCrypto());
+  if (!jobs.length) { renderLiveStrip(); return Promise.resolve(); }
+  return Promise.all(jobs).then(() => { renderLiveStrip(); });
 }
 
 function nowClockKst() {
@@ -3336,33 +3608,45 @@ function nowClockKst() {
 function liveBadgeHtml(isLive) {
   return isLive ? '<span class="live-badge">LIVE</span>' : '<span class="live-badge static">저장값</span>';
 }
+function liveDailyBadgeHtml() {
+  // open.er-api.com 은 하루 한 번(00:00 UTC = 09:00 KST) 고시되는 일간 기준환율 — LIVE 로 표기하지 않는다.
+  return '<span class="live-badge daily" title="일간 기준환율 · 매일 09시경 고시">일간</span>';
+}
 function renderLiveStrip() {
   const box = $("#live-strip");
   if (!box || !DATA) return;
   const fxInd = IND("usdkrw");
   const btcStatic = macroSeriesValue("btc");
   const items = [];
+  const staticTitle = "market_data.json 저장값 · 기준 " + kstFull(DATA.updated_at);
   if (live.fx != null) {
-    items.push('<span class="live-item" data-live="fx"><span class="live-label">USD/KRW</span><b class="num">' + fmtNum(live.fx, 1) + "원</b>" + liveBadgeHtml(true) + "</span>");
+    const fxAsOfTxt = live.fxAsOf ? kstFull(live.fxAsOf.toISOString()) : "—";
+    items.push('<span class="live-item" data-live="fx" title="open.er-api.com 일간 기준환율 · ' + esc(fxAsOfTxt) + ' 고시 (매일 09시경 갱신)"><span class="live-label">USD/KRW</span><b class="num">' + fmtNum(live.fx, 1) + "원</b>" + liveDailyBadgeHtml() + "</span>");
   } else if (fxInd && isNum(fxInd.value)) {
-    items.push('<span class="live-item" data-live="fx"><span class="live-label">USD/KRW</span><b class="num">' + esc(fxInd.display || fmtNum(fxInd.value, 0) + "원") + "</b>" + liveBadgeHtml(false) + "</span>");
+    items.push('<span class="live-item" data-live="fx" title="' + esc(staticTitle) + '"><span class="live-label">USD/KRW</span><b class="num">' + esc(fxInd.display || fmtNum(fxInd.value, 0) + "원") + "</b>" + liveBadgeHtml(false) + "</span>");
   }
   function cryptoItem(label, key, liveVal, staticVal, staticDisplay) {
     if (liveVal && isNum(liveVal.usd)) {
       const chg = isNum(liveVal.chg) ? ' <small class="num ' + pctCls(liveVal.chg) + '">' + fmtPct(liveVal.chg, 1) + "</small>" : "";
-      return '<span class="live-item" data-live="' + key + '"><span class="live-label">' + label + '</span><b class="num">$' + fmtNum(liveVal.usd, liveVal.usd >= 1000 ? 0 : 1) + "</b>" + chg + liveBadgeHtml(true) + "</span>";
+      const src = (live.cryptoSource || "실시간") + (live.cryptoAsOf ? " · " + kstFull(live.cryptoAsOf.toISOString()) : "");
+      return '<span class="live-item" data-live="' + key + '" title="' + esc(src + " 기준 · 2분마다 자동 조회 · 지연될 수 있음") + '"><span class="live-label">' + label + '</span><b class="num">$' + fmtNum(liveVal.usd, liveVal.usd >= 1000 ? 0 : 1) + "</b>" + chg + liveBadgeHtml(true) + "</span>";
     }
     if (staticVal != null) {
-      return '<span class="live-item" data-live="' + key + '"><span class="live-label">' + label + '</span><b class="num">' + esc(staticDisplay) + "</b>" + liveBadgeHtml(false) + "</span>";
+      return '<span class="live-item" data-live="' + key + '" title="' + esc(staticTitle) + '"><span class="live-label">' + label + '</span><b class="num">' + esc(staticDisplay) + "</b>" + liveBadgeHtml(false) + "</span>";
     }
     return "";
   }
   items.push(cryptoItem("BTC", "btc", live.btc, btcStatic ? btcStatic.value : null, btcStatic ? btcStatic.display : ""));
   items.push(cryptoItem("ETH", "eth", live.eth, null, ""));
-  const anyLive = live.fx != null || live.btc != null || live.eth != null;
-  const note = anyLive
-    ? '<span class="live-note">실시간 보조 피드 · ' + esc(nowClockKst()) + " 조회 · 1분마다 자동 재조회</span>"
-    : '<span class="live-note">실시간 보조 피드 연결 대기 — 연결되면 LIVE 배지가 표시되고, 지금은 market_data.json 저장값입니다</span>';
+  const cryptoLive = live.btc != null || live.eth != null;
+  let note;
+  if (cryptoLive) {
+    note = '<span class="live-note">BTC·ETH 실시간 시세 · 2분마다 자동 조회 · USD/KRW는 일간 고시 환율(매일 09시경) · ' + esc(nowClockKst()) + " 조회</span>";
+  } else if (live.fx != null) {
+    note = '<span class="live-note">USD/KRW 일간 고시 환율 · 실시간 시세 연결 대기 중(연결되면 LIVE 배지) · ' + esc(nowClockKst()) + " 조회</span>";
+  } else {
+    note = '<span class="live-note">실시간 보조 피드 연결 대기 — 연결되면 LIVE 배지가 표시되고, 지금은 market_data.json 저장값입니다</span>';
+  }
   box.innerHTML = items.join("") + note;
   box.hidden = false;
 }
@@ -3386,6 +3670,43 @@ function updateLiveAgo() {
   el.textContent = "⏱ " + fmtAgoText(ago);
   el.title = "마지막 갱신 " + kstFull(DATA.updated_at) + " · 15초마다 자동 계산";
   el.classList.toggle("fresh", ago < 10 * 60 * 1000);
+  renderStaleBanner();
+}
+
+// 데이터 기준시각이 오래됐는지 판단 — 평일 09~23시(KST)에는 9시간, 그 밖(야간·주말)에는 30시간을 넘기면 경고.
+function fmtAgeShort(ms) {
+  const min = Math.max(0, Math.floor(ms / 60000));
+  if (min < 60) return min + "분";
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return hr + "시간";
+  return Math.floor(hr / 24) + "일";
+}
+function dataStaleInfo(iso) {
+  if (!iso) return null;
+  const t = new Date(iso).getTime();
+  if (!isFinite(t)) return null;
+  const ageMs = Date.now() - t;
+  let weekend = false, hour = 12;
+  try {
+    const parts = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", weekday: "short", hour: "2-digit", hour12: false }).formatToParts(new Date());
+    parts.forEach(p => { if (p.type === "weekday") weekend = (p.value === "토" || p.value === "일"); if (p.type === "hour") hour = Number(p.value); });
+  } catch (e) {}
+  const active = !weekend && hour >= 9 && hour < 23;
+  const limitH = active ? 9 : 30;
+  return (ageMs > limitH * 3600000) ? { ageMs: ageMs } : null;
+}
+function dataIsStale() { return !!(DATA && dataStaleInfo(DATA.updated_at)); }
+function renderStaleBanner() {
+  const sb = $("#stale-banner");
+  if (!sb || !DATA) return;
+  const st = dataStaleInfo(DATA.updated_at);
+  if (st) {
+    sb.hidden = false;
+    sb.textContent = "⏰ 데이터 기준시각이 " + fmtAgeShort(st.ageMs) + " 전입니다 — 최신 시세가 아직 반영되지 않았을 수 있어요. (마지막 갱신 " + kstFull(DATA.updated_at) + ")";
+  } else {
+    sb.hidden = true;
+    sb.textContent = "";
+  }
 }
 
 function pollData() {
@@ -3424,13 +3745,13 @@ function openHelpModal() {
     { t: "🔄 데이터는 어떻게 최신으로 유지되나요?",
       b: "이 페이지는 빌드 없는 정적 사이트(GitHub Pages)라서 서버가 따로 없습니다. 대신 GitHub Actions 워크플로우가 <b>평일 장중 30분~1시간 간격</b>으로 <code>scripts/update_market.py</code> 를 실행해 공개 시세·지수·뉴스·환율 등을 모으고, 결과를 <code>data/market_data.json</code> 에 커밋·푸시합니다. 페이지는 그 JSON 한 파일을 읽어 화면을 그립니다." },
     { t: "⚡ 실시간 연동이 동작하는 원리",
-      b: "브라우저가 열려 있는 동안 ① <b>3분마다</b> <code>data/market_data.json</code> 을 자동으로 다시 확인해 새 커밋이 있으면 화면을 조용히 갱신하고, ② 환율(USD/KRW)과 BTC·ETH 는 CORS 가 열린 무료 공개 API(<code>open.er-api.com</code>, <code>api.coingecko.com</code>)를 <b>3초 타임아웃</b>으로 조회해 상단 <span class=\"live-badge\">LIVE</span> 배지로 보여줍니다. ③ 실시간 피드가 실패하거나 오프라인이면 오류 없이 조용히 <code>market_data.json</code> 의 저장값(배지 “저장값”)을 그대로 유지합니다." },
+      b: "브라우저가 열려 있는 동안 ① <b>3분마다</b> <code>data/market_data.json</code> 을 자동으로 다시 확인해 새 커밋이 있으면 화면을 조용히 갱신하고, ② BTC·ETH 는 CORS 가 열린 무료 공개 API(<code>api.coingecko.com</code>, 실패 시 예비 <code>api.coinpaprika.com</code>)를 <b>3초 타임아웃</b>으로 2분마다 조회해 상단 <span class=\"live-badge\">LIVE</span> 배지로 보여주고, USD/KRW 환율(<code>open.er-api.com</code>)은 하루 한 번(매일 09시경) 고시되는 일간 기준환율이라 <b>LIVE 가 아닌 ‘일간’ 배지</b>로 표시합니다. ③ 실시간 피드가 실패하거나 오프라인이면 오류 없이 조용히 <code>market_data.json</code> 의 저장값(배지 “저장값”)을 그대로 유지합니다." },
     { t: "🕒 '몇 분 전 갱신' 배지와 데이터 새로고침 버튼",
       b: "상단의 <b>↻ 데이터 새로고침</b>을 누르면 <code>./data/market_data.json?t=현재시각</code> 처럼 캐시를 피하는 주소로 즉시 다시 불러옵니다. 상태 줄의 <b>⏱ 몇 분 전 갱신</b> 배지는 마지막 데이터 갱신 시각으로부터 지난 시간을 15초마다 다시 계산해 보여줍니다." },
     { t: "📊 종목별 재무분석과 📑 리서치·일정 탭",
       b: "종목 상세 모달의 <b>📊 재무분석</b> 에서 최근 연간·분기 매출·영업이익·순이익과 영업이익률·순이익률·PER·PBR·ROE·부채비율·배당수익률을 보고, 차트 헤더의 버튼으로 <b>50일·200일 이동평균선</b> 표시를 켜고 끌 수 있습니다. 무료 공개 데이터(Yahoo Finance)에서 수집하지 못한 항목은 추정하지 않고 <b>—</b> 로 둡니다. 상단·하단의 <b>📑 리서치·일정</b> 탭에는 섹터별 <b>산업·기업 리포트</b>, 전체 뉴스·아카이브와 구루 동향, <b>13F 대가 포트폴리오</b>, 전체 <b>경제·실적 캘린더</b>(월 달력·날짜 상세·검색·필터)가 모여 있습니다." },
     { t: "⚙️ 자동 갱신(Actions)을 켜는 법",
-      b: "저장소가 <b>Public</b> 이어야 GitHub Pages 무료 주소(<code>https://yunho417.github.io/stockmarket/</code>)가 열립니다. Settings → Pages → Branch <code>main</code> / <code>/ (root)</code> 로 켜고, 저장소의 <code>.github/update-market.yml.template</code> 내용을 GitHub 웹에서 <code>.github/workflows/update-market.yml</code> 로 만들어 커밋하면 평일 자동 갱신이 돌기 시작합니다. Actions 탭에서 <b>Run workflow</b> 로 직접 실행할 수도 있습니다." },
+      b: "배포 주소는 <code>https://orbit814.github.io/stockmarket/</code> 이고 GitHub Pages 는 켜져 있습니다. 평일 자동 갱신은 저장소 <code>orbit814/stockmarket</code> 의 GitHub Actions 워크플로우 <code>.github/workflows/update-market.yml</code> 이 평일 30분~1시간 간격으로 <code>scripts/update_market.py</code> 를 실행해 <code>data/market_data.json</code> 을 자동 커밋합니다. Actions 탭의 <b>Update market data → Run workflow</b> 로 직접 실행할 수도 있습니다. 워크플로우가 없거나 꺼져 있으면 위의 ‘기준 시각’이 오래된 채로 남으며, 페이지 상단에 기준시각 경고 배너가 표시됩니다." },
   ];
   root.innerHTML = '<div class="modal-backdrop" data-action="close-modal">' +
     '<div class="detail-dialog help-dialog" role="dialog" aria-modal="true" aria-label="사용 안내" data-dialog="1">' +
@@ -3438,11 +3759,13 @@ function openHelpModal() {
     '<div class="modal-sub"><span>데이터 갱신 · 준실시간 연동이 동작하는 원리 · 자동 갱신 켜는 법</span></div></div>' +
     '<button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button></div>' +
     help.map(x => '<section class="help-section"><h3>' + x.t + "</h3><p>" + x.b + "</p></section>").join("") +
+    '<section class="help-section help-notice" aria-label="투자 유의사항"><h3>⚠️ 투자 유의사항 · 오픈베타 안내</h3>' +
+    '<p><b>마켓 펄스는 오픈베타(정식 출시 전) 정보 제공 서비스입니다.</b> 모든 수치는 공개 데이터를 자동 수집·가공한 <b>참고용 정보</b>이며 투자 자문·매수·매도 권유가 아닙니다. 시세는 실시간이 아니거나 지연·누락·오류가 있을 수 있고, 각 지표의 출처와 기준시각은 카드와 상단 상태 줄에 표시됩니다. 투자 판단과 그 결과에 대한 책임은 이용자 본인에게 있습니다.</p></section>' +
     '<section class="help-section help-fox"><h3>🦊 펄스 폭스(Pulse Fox) 마스코트와 시즌 코스튬</h3>' +
     '<p>마켓 펄스의 시그니처 캐릭터 <b>펄스 폭스</b>가 위험도에 따라 표정이 바뀌고, 달마다 코스튬을 갈아입습니다: <b>12월 산타 모자 · 1~2월 복주머니 방한모 · 3~5월 벚꽃 핀 · 6~8월 선글라스 · 9~11월 가을 스카프</b>. 차트 배경 워터마크와 고점(😵 어지럼)·저점(😊 반달 눈) 마커로도 등장해요. 아래에서 다른 시즌 의상을 미리 구경해 보세요 — 선택은 이 브라우저에만 저장됩니다.</p>' +
     '<div class="fox-mood-row">' + ["normal", "dizzy", "happy", "cool"].map(m => '<span class="fox-mood-item">' + foxSvg(m, undefined, 42) + '<em>' + FOX_MOOD_NAME[m] + '</em></span>').join("") + '</div>' +
     foxSeasonBarHtml() + '</section>' +
-    '<p class="note mt-12">모든 수치는 참고용 정보이며 매수·매도 권유가 아닙니다. · 이 안내는 헤더의 <b>?</b> 버튼으로 언제든 다시 열 수 있습니다.</p>' +
+    '<p class="note mt-12">마켓 펄스 오픈베타 · 모든 수치는 참고용 정보이며 매수·매도 권유가 아닙니다. · 이 안내는 헤더의 <b>?</b> 버튼으로 언제든 다시 열 수 있습니다.</p>' +
     "</div></div>";
   document.body.style.overflow = "hidden";
 }
@@ -3453,15 +3776,18 @@ function openHelpModal() {
 function renderStatus() {
   if (!DATA) return;
   const sl = $("#status-line"), ul = $("#updated-line"), fl = $("#footer-line"), ab = $("#as-of-badge");
-  if (sl) sl.textContent = (DATA.market_status || "시장 지표") + " · 마지막 갱신 " + kstFull(DATA.updated_at);
-  if (ul) ul.textContent = "미국 마감·한국 장중 시세 혼재 · 항목별 기준시각·지연 여부 표시";
+  const staleNow = dataStaleInfo(DATA.updated_at);
+  if (sl) sl.textContent = staleNow ? ("마지막 갱신 " + kstFull(DATA.updated_at) + " · 갱신 지연") : ((DATA.market_status || "시장 지표") + " · 마지막 갱신 " + kstFull(DATA.updated_at));
+  if (ul) ul.textContent = "미국 마감·한국 장중 시세 혼재 · 항목별 기준시각·지연 여부 표시 · 시세는 지연될 수 있음";
   if (ab) ab.textContent = "기준 " + kst(DATA.updated_at);
-  if (fl) fl.textContent = "마지막 갱신 " + (DATA.updated_at_kst || kstFull(DATA.updated_at)) + " · 데이터 기준시각과 출처는 각 섹션에 표시했습니다. · 매수·매도 권유가 아닌 참고용 정보입니다.";
+  if (fl) fl.textContent = "마켓 펄스 오픈베타 · 마지막 갱신 " + (DATA.updated_at_kst || kstFull(DATA.updated_at)) + " · 데이터 기준시각과 출처는 각 섹션에 표시 · 매수·매도 권유가 아닌 참고용 정보이며 시세는 지연될 수 있습니다.";
   const upd = DATA.update_status || {};
   const failed = Object.keys(upd.sources || {}).filter(k => String(upd.sources[k]).indexOf("fallback") === 0);
   const FRIENDLY_SRC = {
-    "fred:DGS2": "미국 2년물 금리(FRED)", "fred:BAMLH0A0HYM2": "하이일드 스프레드(FRED)",
-    "fred:BAMLC0A0CM": "투자등급 스프레드(FRED)", "cnbc:US2Y": "미국 2년물 실시간(CNBC)",
+    "fred:DGS2": "미국 2년물 금리(FRED→미 재무부 일간 금리로 대체)", "fred:BAMLH0A0HYM2": "하이일드 스프레드(FRED · 직전 값 유지)",
+    "fred:BAMLC0A0CM": "투자등급 스프레드(FRED · 직전 값 유지)", "cnbc:US2Y": "미국 2년물 실시간(CNBC)",
+    "calendar:bls": "미국 고용보고서 실제값 자동 보강(BLS)", "index:membership": "S&P 500·나스닥100 구성종목 목록",
+    "news:google": "최신 뉴스", "research:reports": "산업·기업 리포트", "calendar:fomc": "FOMC 일정",
     "yahoo:^TNX": "미국 10년물", "yahoo:^VIX": "VIX", "yahoo:^MOVE": "MOVE", "yahoo:^GSPC": "S&P 500",
     "yahoo:^NDX": "나스닥100", "yahoo:^IXIC": "나스닥 종합", "yahoo:^KS11": "코스피", "yahoo:^KQ11": "코스닥",
     "yahoo:CL=F": "WTI 유가", "yahoo:DX-Y.NYB": "달러인덱스", "yahoo:KRW=X": "원/달러 환율",
@@ -3473,7 +3799,7 @@ function renderStatus() {
   if (banner) {
     if (failed.length) {
       banner.hidden = false;
-      banner.textContent = "일부 데이터 소스가 일시적으로 응답하지 않아 직전 값을 유지했습니다: " + failed.map(k => FRIENDLY_SRC[k] || k).join(", ") + " (⤾ 새로고침으로 다시 시도할 수 있어요)";
+      banner.textContent = "일부 데이터 소스가 일시 응답하지 않아 대체 출처 또는 직전 값을 표시 중입니다: " + failed.map(k => FRIENDLY_SRC[k] || k).join(", ") + " · 다음 자동 갱신 때 다시 시도합니다";
     } else { banner.hidden = true; }
   }
   updateLiveAgo();

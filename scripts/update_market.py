@@ -426,6 +426,22 @@ def kst_label(iso: str | None) -> str:
     return f"{k.year}. {k.month}. {k.day}. {k.hour:02d}:{k.minute:02d} KST"
 
 
+def market_status_label(now: datetime | None = None) -> str:
+    """갱신 시각(KST) 기준 시장 상황 한 줄 — 예전에는 스냅샷의 '미국 12/29 마감 기준 · 개장 전'이
+    갱신 뒤에도 그대로 남아 있었다. 매 갱신마다 현재 시각에 맞춰 새로 만든다."""
+    k = (now or now_utc()).astimezone(KST)
+    hm = k.hour * 60 + k.minute
+    if k.weekday() >= 5:
+        return "주말 휴장 · 마지막 거래일 종가 기준"
+    if hm < 9 * 60:
+        return "한국 개장 전 · 미국 장 마감 기준"
+    if hm < 15 * 60 + 30:
+        return "한국 장중 · 미국 장 마감 기준"
+    if hm < 22 * 60 + 30:
+        return "한국 장 마감 · 미국 개장 전"
+    return "미국 장 시간대 · 한국 장 마감"
+
+
 def kst_date(iso: str | None) -> str:
     d = parse_iso(iso)
     if not d:
@@ -1607,7 +1623,7 @@ def compute_risk(data: dict, today: str | None = None) -> dict:
         "stages": stages,
         "recovery": recovery,
         "as_of_date": today,
-        "as_of_label": f"{int(today[5:7])}/{int(today[8:10])} 마감 기준",
+        "as_of_label": f"{int(today[5:7])}/{int(today[8:10])} 기준",
         "relation": prev.get("relation"),
         "weights": weights,
         "briefing": briefing,
@@ -3445,6 +3461,7 @@ def update_news(data: dict, session: requests.Session | None = None,
         data["news"] = merged
         meta = data.setdefault("news_meta", {})
         meta["fetchedAt"] = iso_utc(now)
+        meta["fetchedAtLabel"] = kst_label(iso_utc(now))
         meta["freshCount"] = len([n for n in fresh if n["id"] in {m["id"] for m in merged}])
         meta["status"] = "ok"
         meta["failedSummaries"] = 0
@@ -3454,6 +3471,7 @@ def update_news(data: dict, session: requests.Session | None = None,
     except Exception as exc:
         data.setdefault("news_meta", {})["status"] = f"fallback: {str(exc)[:120]}"
         data["news_meta"]["fetchedAt"] = iso_utc(now)
+        data["news_meta"]["fetchedAtLabel"] = kst_label(iso_utc(now))
         status["news:google"] = f"fallback: {str(exc)[:120]}"
     return status
 
@@ -3650,6 +3668,7 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
         update_research(data, session=session, status=status, now=now)
     data["updated_at"] = iso_utc(now)
     data["updated_at_kst"] = kst_label(iso_utc(now))
+    data["market_status"] = market_status_label(now)
     data["update_status"] = {"updated_at": iso_utc(now), "sources": status}
     if not dry_run:
         tmp = data_path.with_suffix(data_path.suffix + ".tmp")

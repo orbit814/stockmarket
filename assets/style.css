@@ -592,6 +592,7 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .alert-banner { margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; font-size: 12.5px; font-weight: 600; }
 .alert-banner[hidden] { display: none; }
+.stale-banner { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
 .hide-mobile { display: none !important; }
 @media (min-width: 760px) { .hide-mobile { display: table-cell !important; } }
 .only-mobile { display: inline-flex; }
@@ -628,6 +629,8 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
 .live-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #16a34a; }
 .live-badge.static { background: #f1f5f9; color: var(--muted); }
 .live-badge.static::before { background: #94a3b8; }
+.live-badge.daily { background: #eef2ff; color: #4338ca; letter-spacing: 0; }
+.live-badge.daily::before { background: #6366f1; }
 .live-note { font-size: 10.5px; color: var(--muted-2); }
 
 /* 시그널 레이더 */
@@ -1125,4 +1128,68 @@ table.tbl th, table.tbl td { word-break: keep-all; overflow-wrap: break-word; }
 @media (max-width: 359px) {
   .allmenu-text { display: none; }
   .btn-allmenu { padding: 5px 8px; }
+}
+
+/* ------------------------------ 14차: 거시경제 4사분면 국면 지도 (브리핑 홈) ------------------------------ */
+.quad-card { overflow: hidden; }
+.quad-now-badge { font-size: 12px; font-weight: 800; }
+.quad-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 18px; align-items: start; margin-top: 6px; }
+.q-map-wrap { min-width: 0; }
+.q-map { position: relative; width: 100%; max-width: 520px; margin: 0 auto; aspect-ratio: 1 / 1; }
+.q-svg { display: block; width: 100%; height: 100%; }
+.q-fox { position: absolute; transform: translate(-50%, -96%); display: flex; flex-direction: column; align-items: center; pointer-events: none; filter: drop-shadow(0 2px 3px rgba(15, 23, 42, .25)); z-index: 2; }
+.q-fox-tag { margin-top: -5px; background: var(--brand); color: #fff; font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 999px; line-height: 1.4; }
+.q-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: center; margin-top: 6px; font-size: 11px; color: var(--muted); }
+.q-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.q-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.q-dot-now { background: var(--brand); }
+.q-dot-past { background: #fff; border: 2px solid var(--brand); }
+.quad-side { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.q-now-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.q-xy { font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.q-xy .pos, .q-comp-score.pos, .q-comp-head b.pos { color: var(--up); }
+.q-xy .neg, .q-comp-score.neg, .q-comp-head b.neg { color: var(--down); }
+.q-comp-score.zero, .q-comp-head b.zero { color: var(--muted); }
+.quad-h3 { margin: 4px 0 2px; font-size: 14px; font-weight: 800; color: var(--ink); }
+.q-alloc { display: flex; flex-direction: column; gap: 6px; }
+.q-alloc-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 44px; align-items: center; gap: 8px; font-size: 12.5px; }
+.q-alloc-name { color: var(--ink-2); font-weight: 700; white-space: nowrap; }
+.q-alloc-track { height: 10px; border-radius: 999px; background: #eef2f7; overflow: hidden; }
+.q-alloc-bar { display: block; height: 100%; border-radius: 999px; min-width: 4px; }
+.q-a0 { background: #4f46e5; }
+.q-a1 { background: #0d9488; }
+.q-a2 { background: #d97706; }
+.q-a3 { background: #64748b; }
+.q-a4 { background: #f97316; }
+.q-alloc-pct { text-align: right; font-size: 13px; color: var(--ink); }
+.q-pref { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.q-pref-label { font-size: 11px; font-weight: 700; color: var(--muted); margin-right: 2px; }
+.q-pref-chip { font-size: 11.5px; font-weight: 700; }
+.q-reason { margin: 2px 0 0; font-size: 12.5px; line-height: 1.6; color: #334155; word-break: keep-all; overflow-wrap: break-word; }
+.q-comps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.q-comp-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fbfcfe; min-width: 0; }
+.q-comp-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.q-comp-head b { font-size: 15px; }
+.q-comp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 46px; gap: 6px; align-items: center; padding: 6px 0; border-top: 1px dashed var(--line-soft); }
+.q-comp-row:first-of-type { border-top: 0; }
+.q-comp-main { display: flex; flex-direction: column; min-width: 0; }
+.q-comp-name { font-size: 12px; font-weight: 700; color: var(--ink-2); word-break: keep-all; overflow-wrap: break-word; }
+.q-comp-detail { font-size: 10.5px; color: var(--muted); line-height: 1.45; word-break: break-word; }
+.q-comp-raw { font-size: 11.5px; font-weight: 700; color: var(--ink-2); white-space: nowrap; }
+.q-comp-score { font-size: 12.5px; font-weight: 800; text-align: right; white-space: nowrap; }
+.q-traj { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+.q-traj-title { font-size: 11px; font-weight: 800; color: var(--muted); margin-right: 2px; }
+.q-traj-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: #fff; font-size: 11.5px; font-weight: 700; color: var(--ink-2); white-space: nowrap; }
+.q-traj-chip em { font-style: normal; font-size: 10px; font-weight: 700; color: var(--muted); }
+.q-traj-chip.now { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand-600); }
+.q-traj-arrow { color: var(--muted-2); font-size: 12px; }
+.q-formula { margin-top: 10px; }
+@media (max-width: 860px) {
+  .quad-grid { grid-template-columns: minmax(0, 1fr); }
+  .q-map { max-width: 460px; }
+}
+@media (max-width: 640px) {
+  .q-comps { grid-template-columns: minmax(0, 1fr); }
+  .quad-now-badge { font-size: 11px; }
+  .q-alloc-row { grid-template-columns: 68px minmax(0, 1fr) 40px; }
 }

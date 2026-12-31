@@ -667,7 +667,9 @@ def test_workflow_has_schedule_manual_and_write_permission():
 def test_readme_has_pages_instructions():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "Settings" in readme and "Pages" in readme and "main" in readme
-    assert "https://yunho417.github.io/stockmarket/" in readme
+    # 13차: 저장소가 orbit814 조직으로 옮겨진 실제 배포 주소
+    assert "https://orbit814.github.io/stockmarket/" in readme
+    assert "yunho417.github.io" not in readme
 
 
 # ---------------------------------------------------------------------------
@@ -3063,9 +3065,84 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert "function navItems()" in app and '$$("#top-nav [data-nav-tab][data-nav-sub]")' in app
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
-    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261230-12b
-    assert 'href="assets/style.css?v=20261230-12b"' in html
-    assert 'src="assets/app.js?v=20261230-12b"' in html
+    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-13a
+    assert 'href="assets/style.css?v=20261231-13a"' in html
+    assert 'src="assets/app.js?v=20261231-13a"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
+
+
+# ---------------------------------------------------------------------------
+# 13차: 오픈베타 준비 — 실시간/일간 배지 · 기준시각 경고 · 오픈베타 고지 · 파이프라인 수정
+# ---------------------------------------------------------------------------
+def test_market_status_label_follows_kst_clock():
+    kst = timezone(timedelta(hours=9))
+
+    def at(y, m, d, hh, mm):
+        return um.market_status_label(datetime(y, m, d, hh, mm, tzinfo=kst))
+
+    # 2026-12-31 목요일
+    assert at(2026, 12, 31, 8, 0) == "한국 개장 전 · 미국 장 마감 기준"
+    assert at(2026, 12, 31, 10, 30) == "한국 장중 · 미국 장 마감 기준"
+    assert at(2026, 12, 31, 16, 0) == "한국 장 마감 · 미국 개장 전"
+    assert at(2026, 12, 31, 23, 0) == "미국 장 시간대 · 한국 장 마감"
+    # 주말
+    assert "주말" in at(2027, 1, 2, 12, 0)
+
+
+def test_update_news_refreshes_fetched_at_label(monkeypatch):
+    data = {"news": [], "news_meta": {"fetchedAtLabel": "2026. 12. 29. 22:48 KST"}}
+    fresh = [{"id": "n1", "title": "t", "source": "s", "url": "https://example.com/n1"}]
+    monkeypatch.setattr(um, "build_live_news", lambda session=None: list(fresh))
+    monkeypatch.setattr(um, "merge_news", lambda prev, new, now=None: list(new))
+    now = datetime(2026, 12, 31, 1, 43, 33, tzinfo=timezone.utc)
+    status = {}
+    um.update_news(data, session=object(), status=status, now=now)
+    assert data["news_meta"]["fetchedAt"] == "2026-12-31T01:43:33Z"
+    assert data["news_meta"]["fetchedAtLabel"] == "2026. 12. 31. 10:43 KST"
+    assert status["news:google"].startswith("ok")
+
+
+def test_frontend_open_beta_honest_live_and_stale_banner():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    # 일간 기준환율은 LIVE 가 아닌 '일간' 배지 · 실시간 크립토는 LIVE · 예비 피드 CoinPaprika · 실패 백오프
+    for token in ("liveDailyBadgeHtml", "live-badge daily", "api.coinpaprika.com", "include_last_updated_at=true",
+                  "LIVE_BACKOFF_MS", "cryptoRetryAt", "fxRetryAt", "time_last_update_unix"):
+        assert token in app, token
+    assert ".live-badge.daily" in css
+    # 기준시각 경고 배너
+    assert 'id="stale-banner"' in html
+    for token in ("stale-banner", "dataStaleInfo", "renderStaleBanner", "최신 시세가 아직 반영되지 않았을 수 있어요"):
+        assert token in app, token
+    assert ".stale-banner" in css
+    # 오픈베타 고지 · 면책 · 실제 배포 주소
+    assert "오픈베타" in html and "오픈베타" in app
+    assert "투자 유의사항 · 오픈베타 안내" in app
+    assert "orbit814.github.io/stockmarket/" in app
+    assert "yunho417.github.io" not in app
+    # 13차 기록
+    for token in ("13차 업그레이드", "일간", "stale-banner", "오픈베타", "market_status_label"):
+        assert token in readme, token
+
+
+def test_frontend_macro_quadrant_map_and_allocation():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("quadrantCardHtml", "quadrantModel", "quadrantScoreAt", "quadrantChartSvg",
+                  "거시경제 4사분면 국면 지도", "성장률 모멘텀", "물가 모멘텀",
+                  "골디락스", "리플레이션", "경기침체 / 디플레이션", "스태그플레이션",
+                  "참고용 모델 제안이며 투자 권유가 아닙니다", "현재 국면 참고 배분",
+                  "QUAD_ASSETS", "\"주식\", \"채권\", \"원자재/금\", \"달러/현금\", \"비트코인\"",
+                  "q-fox", "q-trail", "qPoint(", "qShift(", "Math.tanh", "6개월 궤적"):
+        assert token in app, token
+    # briefing 홈(risk 서브뷰)에 차트 카드가 들어간다 — hero 바로 뒤
+    assert "quadrantCardHtml() +\n    alertCardHtml(r) +" in app
+    for token in (".quad-card", ".quad-grid", ".q-map", ".q-fox", ".q-alloc-bar", ".q-comps", "@media (max-width: 640px)"):
+        assert token in css, token
+    for token in ("14차 업그레이드", "4사분면", "tanh", "구리/금", "±60bp", "참고 배분"):
+        assert token in readme, token
