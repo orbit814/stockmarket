@@ -3068,9 +3068,9 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert "function navItems()" in app and '$$("#top-nav [data-nav-tab][data-nav-sub]")' in app
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
-    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-15 (15차)
-    assert 'href="assets/style.css?v=20261231-15"' in html
-    assert 'src="assets/app.js?v=20261231-15"' in html
+    # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-16 (16차)
+    assert 'href="assets/style.css?v=20261231-16"' in html
+    assert 'src="assets/app.js?v=20261231-16"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3346,3 +3346,220 @@ def test_update_leaders_stores_daily_and_weekly_volumes(monkeypatch):
     assert all(v is None or v == 1200 for v in daily["ETFV"])  # 천 주 단위로 저장
     hist = data["history"]["ETFV"]
     assert hist.get("vol") and len(hist["vol"]) == len(hist["d"])
+
+
+# ---------------------------------------------------------------------------
+# 16차: 🔄 섹터 로테이션(순환매) RRG 지도 · 4국면 요약 · 바통 터치 타임라인
+# ---------------------------------------------------------------------------
+import re as _re  # noqa: E402
+
+_ROT_GROUP_RE = _re.compile(
+    r'\{ key: "([a-z0-9_]+)", label: "([^"]+)", kind: "([^"]+)", symbols: \[([^\]]*)\], members: \[([^\]]*)\] \}'
+)
+
+
+def _parse_rot_groups(app: str, name: str):
+    """app.js 의 ROT_GROUPS_* 정의를 그대로 읽어 — 화면이 쓰는 섹터·테마 정의와 테스트가 같은지 확인한다."""
+    start = app.index(f"const {name} = [")
+    block = app[start:app.index("];", start)]
+    out = []
+    for m in _ROT_GROUP_RE.finditer(block):
+        out.append({
+            "key": m.group(1), "label": m.group(2), "kind": m.group(3),
+            "symbols": _re.findall(r'"([^"]+)"', m.group(4)),
+            "members": _re.findall(r'"([^"]+)"', m.group(5)),
+        })
+    return out
+
+
+def _rot_composite(closes, dates, symbols):
+    """JS rotCompositeOf 와 같은 규칙: 구성 ETF·종목 일간 수익률 동일가중 합성(시작 100)."""
+    n = len(dates)
+    out = [None] * n
+    prev = {}
+    idx, started = 100.0, False
+    for t in range(n):
+        s, cnt = 0.0, 0
+        for sym in symbols:
+            arr = closes.get(sym)
+            x = arr[t] if arr is not None else None
+            if x is None:
+                continue
+            if prev.get(sym):
+                s += x / prev[sym] - 1.0
+                cnt += 1
+            prev[sym] = x
+        if cnt:
+            idx *= 1 + s / cnt
+            started = True
+            out[t] = idx
+        elif started:
+            out[t] = out[t - 1]
+    return out
+
+
+def _rot_rrg(comp, bench, lookback=70, lag=10, min_window=21):
+    """JS rotGroupCalc 와 같은 규칙: RS-Ratio = 100×RS÷최근 70거래일 평균 RS, RS-Momentum = 100×RS-Ratio(t)/RS-Ratio(t−10)."""
+    n = len(comp)
+    rs = [comp[t] / bench[t] if comp[t] and bench[t] else None for t in range(n)]
+    ratio = [None] * n
+    mom = [None] * n
+    for t in range(n):
+        if rs[t] is None:
+            continue
+        win = [rs[j] for j in range(max(0, t - lookback + 1), t + 1) if rs[j] is not None]
+        if len(win) < min_window:
+            continue
+        ratio[t] = 100.0 * rs[t] / (sum(win) / len(win))
+    for t in range(n):
+        p = t - lag
+        if ratio[t] is not None and p >= 0 and ratio[p]:
+            mom[t] = 100.0 * ratio[t] / ratio[p]
+    last = max((t for t in range(n) if ratio[t] is not None and mom[t] is not None), default=-1)
+    return ratio, mom, last
+
+
+def _rot_quad(x, y):
+    if x is None or y is None:
+        return None
+    if x >= 100:
+        return "leading" if y >= 100 else "weakening"
+    return "improving" if y >= 100 else "lagging"
+
+
+def test_rotation_rrg_computation_on_real_daily_data():
+    """앱의 RRG 상수·그룹 정의를 그대로 읽어 실제 market_data.json 일간 종가로 계산 —
+    지어낸 종목 없이 90개 추적 유니버스 안에서 모든 섹터·테마(미국 20 · 한국 9)가 유효한 좌표·국면을 갖는지 확인."""
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    assert "const ROT_LOOKBACK = 70, ROT_MOM_LAG = 10, ROT_MIN_WINDOW = 21;" in app
+    closes = data["daily"]["closes"]
+    dates = data["daily"]["dates"]
+
+    us = _parse_rot_groups(app, "ROT_GROUPS_US")
+    kr = _parse_rot_groups(app, "ROT_GROUPS_KR")
+    assert len(us) == 20 and len(kr) == 9
+    labels = {g["label"] for g in us}
+    for must in ("반도체", "AI·빅테크", "사이버보안", "소프트웨어", "전력·인프라", "바이오테크", "금융", "에너지", "방산·국방"):
+        assert must in labels, must
+    assert len({g["key"] for g in us + kr}) == 29
+    universe_syms = {it["symbol"] for it in data["leaders"]["mega"] + data["leaders"]["etfs"] + data["leaders"]["kr"]}
+    quads = set()
+    for groups, market, bench in ((us, "US", "SPY"), (kr, "KR", "069500.KS")):
+        axis = dates[market]
+        assert bench in closes and len(closes[bench]) == len(axis)
+        for g in groups:
+            assert g["symbols"], g
+            for sym in g["symbols"] + g["members"]:
+                assert sym in closes, (g["key"], sym)
+                assert sym in universe_syms, (g["key"], sym)
+            comp = _rot_composite(closes, axis, g["symbols"])
+            ratio, mom, last = _rot_rrg(comp, closes[bench])
+            assert last == len(axis) - 1, (g["key"], last)  # 최신 거래일까지 계산된다
+            x, y = ratio[last], mom[last]
+            assert x is not None and y is not None and 60 < x < 160 and 80 < y < 120, (g["key"], x, y)
+            quads.add(_rot_quad(x, y))
+            # 1개월·3개월 수익률의 기준점(21·63거래일 전)이 실제로 존재한다
+            assert comp[last - 21] and comp[last - 63], g["key"]
+            # 12주 꼬리(주 단위 5거래일 간격) 표본이 모두 유효하다
+            for k in range(13):
+                t = last - 5 * k
+                assert ratio[t] is not None and mom[t] is not None, (g["key"], k)
+    # 20개 섹터가 한 국면에 몰리지 않고 실제로 국면이 나뉜다
+    assert len(quads) >= 2
+
+
+def test_rotation_monthly_timeline_ranks_are_complete():
+    """월별 바통 터치 타임라인: 최근 12개월 × 미국 20개 섹터의 월 수익률과 1..20 순위가 빠짐없이 계산된다."""
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    closes = data["daily"]["closes"]
+    axis = data["daily"]["dates"]["US"]
+    us = _parse_rot_groups(app, "ROT_GROUPS_US")
+    month_end = {}
+    order = []
+    for i, d in enumerate(axis):
+        ym = d[:7]
+        if ym not in month_end:
+            order.append(ym)
+        month_end[ym] = i
+    cols = order[-12:]
+    assert len(cols) == 12 and cols[-1] == axis[-1][:7]
+    comps = {g["key"]: _rot_composite(closes, axis, g["symbols"]) for g in us}
+    leaders = []
+    for ci in range(len(cols)):
+        i = order.index(cols[ci])
+        prev_end = month_end[order[i - 1]]
+        end = month_end[order[i]]
+        rets = []
+        for g in us:
+            c = comps[g["key"]]
+            assert c[prev_end] and c[end]
+            rets.append((c[end] / c[prev_end] - 1) * 100)
+        assert all(-60 < r < 120 for r in rets)
+        ranks = sorted(range(len(rets)), key=lambda k: -rets[k])  # 0-based → 1위부터
+        assert len(set(ranks)) == 20
+        leaders.append(us[ranks[0]]["label"])
+    # 12개월 동안 여러 섹터가 번갈아 1위를 차지한다(순환매)
+    assert len(leaders) == 12 and len(set(leaders)) >= 3
+
+
+def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    # 1) RRG 계산·모델 (100% 클라이언트 · daily 만 사용)
+    for token in ("function rotCompositeOf(", "function rotGroupCalc(", "function rotModel(", "function rotQuadOf(",
+                  "ROT_LOOKBACK = 70, ROT_MOM_LAG = 10, ROT_MIN_WINDOW = 21",
+                  "ROT_MARKETS", "ROT_TAILS", "ROT_TIMELINES", "rotCache = {}",
+                  "rotClosesMap", "rotDateAxis", "rotTailWeeks", "rotTimelineMonths"):
+        assert token in app, token
+    # 로테이션 블록은 daily.dates/closes 만 읽고 외부 API 호출이 없다
+    rot_block = app[app.index("16차: 섹터 로테이션"):app.index("③ 종목 검색 · 랭킹")]
+    assert "fetch(" not in rot_block and "XMLHttpRequest" not in rot_block
+    assert "rotClosesMap" in rot_block and "DATA.daily" in rot_block
+    # 2) 4국면 라벨·설명·100 기준
+    for token in ("주도", "쉬는 중", "반등 준비", "소외", "Leading", "Weakening", "Improving", "Lagging",
+                  "RS-Ratio", "RS-Momentum", "지금 붐인 섹터", "주도였다가 잠시 숨 고르기",
+                  "바닥에서 다음 붐으로", "시장 대비 약하고"):
+        assert token in app, token
+    # 3) RRG 차트: 꼬리 4주/8주/12주 · 시장 전환 · 섹터 강조 · 호버/터치 툴팁 · 라벨 겹침 회피
+    for token in ('{ key: "4w", label: "4주", weeks: 4 }', '{ key: "8w", label: "8주", weeks: 8 }', '{ key: "12w", label: "12주", weeks: 12 }',
+                  '{ key: "US", label: "🇺🇸 미국 섹터·테마"', '{ key: "KR", label: "🇰🇷 한국 대표 업종"',
+                  'data-action="rot-tail"', 'data-action="rot-market"', 'data-action="rot-focus"', 'data-action="rot-focus-clear"',
+                  'data-action="rot-tl-period"', "rotApplyFocus", "refreshRotation", "rotRrgSvg", "rotLabelLayout",
+                  "rotShowTip", "rotTipHtml", "rotFocusBarHtml", "rotDotFromEvent", 'classList.toggle("dim"', 'classList.toggle("on"'):
+        assert token in app, token
+    for handler in ('action === "rot-market"', 'action === "rot-tail"', 'action === "rot-focus"',
+                    'action === "rot-focus-clear"', 'action === "rot-tl-period"'):
+        assert handler in app, handler
+    # 4) 4국면 요약 카드 — 국면별 섹터 + 대표 종목 + 1개월·3개월 수익률 + 한 줄 요약
+    for token in ("rotSummaryBodyHtml", "rotSummaryItemHtml", "rotReps", "rot-sum-line", "rot-sum-grid", "rot-qcol",
+                  "지금 주도", "다음 붐 후보", "1M ", "3M "):
+        assert token in app, token
+    # 5) 바통 터치 타임라인 — 월별 순위 히트맵 · 6개월/1년 · 1위 바통
+    for token in ("rotTimelineModel", "rotTimelineInnerHtml", "rotMonthCols", "rotHeatColor", "rot-baton",
+                  "rot-tl-wrap", "rt-cell", "rt-rank", "rt-ret", "rt-mw",
+                  '{ key: "6m", label: "6개월", months: 6 }', '{ key: "1y", label: "1년", months: 12 }'):
+        assert token in app, token
+    # 6) 히트맵 화면 배치: RRG 카드 + 4국면 요약이 히트맵 그룹보다 위, 타임라인은 히트맵 아래
+    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillHtml()")]
+    assert heat_fn.index("rotRotationTopHtml()") < heat_fn.index("heatmap-groupbar")
+    assert heat_fn.index("blocks +") < heat_fn.index("rotTimelineCardHtml()")
+    for token in ('id="rot-rrg-card"', 'id="rot-summary-card"', 'id="rot-timeline-card"'):
+        assert token in app, token
+    # 7) 반응형 CSS — 모바일에서 월 수익률·'월' 글자 숨김 · 1열 요약 · 표 고정 레이아웃(넘침 방지)
+    for token in (".rot-card", ".rot-svg", ".rot-tip", ".rot-sum-grid", ".rot-tl-wrap", "table.rot-tl",
+                  ".rot-group.dim", "table-layout: fixed", ".rt-cell.top", "@media (max-width: 700px)", ".rt-mw { display: none; }"):
+        assert token in css, token
+    assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
+    # 8) 캐시 방지 쿼리 16차
+    assert 'href="assets/style.css?v=20261231-16"' in html
+    assert 'src="assets/app.js?v=20261231-16"' in html
+
+
+def test_readme_documents_sixteenth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("16차 업그레이드", "섹터 로테이션", "RRG", "RS-Ratio", "RS-Momentum", "4국면",
+                  "바통 터치", "4주 / 8주 / 12주", "6개월 / 1년", "사이버보안"):
+        assert token in readme, token

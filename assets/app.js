@@ -87,6 +87,10 @@ const state = {
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
   quadPeriod: "1y", // 15차: 4사분면 궤적 표시 기간 (3m / 6m / 1y)
+  rotMarket: "US", // 16차: 섹터 로테이션(RRG) 시장 (US / KR)
+  rotTail: "12w", // 16차: RRG 꼬리 기간 (4w / 8w / 12w)
+  rotFocus: null, // 16차: RRG에서 궤적을 강조할 섹터 key
+  rotTimeline: "1y", // 16차: 바통 터치 타임라인 기간 (6m / 1y)
   detail: { symbol: null, range: "2y", showMA: true, flowBasis: "annual", flowDate: null, finMetric: "income" },
   portfolio: { period: "1y", query: "" },
   radar: { tab: "nearHigh", expanded: false },
@@ -368,6 +372,7 @@ function buildUniverse() {
   IND_BY_ID = {};
   ((DATA && DATA.indicators) || []).forEach(i => { IND_BY_ID[i.id] = i; });
   goldenCache = null;
+  rotCache = {}; // 16차: 로테이션 합성지수·RRG 캐시 초기화
 }
 function IND(id) { return IND_BY_ID[id] || null; }
 function seriesById(id) { return ((DATA && DATA.series) || {})[id] || []; }
@@ -1588,13 +1593,16 @@ function heatmapSubviewHtml() {
     ? (hm.groups || []).map(g => groupHtmlByKey[g.key]).join("")
     : (groupHtmlByKey[gk] || '<div class="empty-state"><b>이 히트맵 그룹의 데이터가 없습니다</b>다른 그룹을 선택해 보세요.</div>');
 
+  // 16차: 히트맵 화면 상단에 🔄 섹터 로테이션 지도(RRG) + 4국면 요약, 맨 아래에 바통 터치 타임라인
   return '<div class="subview-stack">' +
+    rotRotationTopHtml() +
     '<div class="heatmap-groupbar"><span class="toolbar-label">그룹</span><div class="seg seg-sm" role="tablist" aria-label="히트맵 그룹">' + groupBtns + "</div></div>" +
     '<div class="heatmap-legend"><span>하락</span><span class="heat-legend-bar" aria-hidden="true"></span><span>상승</span>' +
     '<span class="note">· 색 농도는 절대 등락폭에 비례 (0% 근처는 옅은 회색)</span>' +
     '<span class="note">· 기준 ' + esc(kst(hm.asOf || ((DATA.leaders || {}).asOf))) + " KST</span></div>" +
     '<div id="heatmap-drill">' + heatDrillHtml() + "</div>" +
     blocks +
+    rotTimelineCardHtml() +
     "</div>";
 }
 
@@ -1650,6 +1658,627 @@ function heatDrillHtml() {
     '<button type="button" class="btn btn-sm" data-action="close-drill" aria-label="드릴다운 닫기">✕ 닫기</button></div></div>' +
     '<div class="drill-stats">' + stats + "</div>" + etfChart + memberTable + relatedHtml + "</div>";
 }
+
+/* ==========================================================================
+   🔄 16차: 섹터 로테이션(순환매) RRG 지도 · 4국면 요약 · 바통 터치 타임라인
+   - 100% 클라이언트 계산: data/market_data.json 의 daily.dates / daily.closes 만 사용(추가 외부 호출 0건)
+   - 기준(벤치마크): 미국 = S&P 500(SPY) · 한국 = 코스피200(KODEX 200 069500.KS)
+   - 섹터·테마 지수: 구성 ETF·종목의 일간 수익률을 동일가중 합성(단일 ETF는 그 ETF의 종가 그대로)
+   - RS-Ratio    = 100 × (상대강도 RS = 섹터지수 ÷ 기준지수) ÷ 최근 70거래일(14주) 평균 RS → 100 위 = 시장보다 강함
+   - RS-Momentum = 100 × RS-Ratio(오늘) ÷ RS-Ratio(10거래일 전)                     → 100 위 = 상대강도 가속
+   - 4국면: 주도(≥100, ≥100) · 쉬는 중(≥100, <100) · 반등 준비(<100, ≥100) · 소외(<100, <100)
+   ========================================================================== */
+const ROT_LOOKBACK = 70, ROT_MOM_LAG = 10, ROT_MIN_WINDOW = 21;
+const ROT_MARKETS = [
+  { key: "US", label: "🇺🇸 미국 섹터·테마", short: "미국", bench: "SPY", benchLabel: "S&P 500 (SPY)" },
+  { key: "KR", label: "🇰🇷 한국 대표 업종", short: "한국", bench: "069500.KS", benchLabel: "코스피200 (KODEX 200)" },
+];
+const ROT_TAILS = [
+  { key: "4w", label: "4주", weeks: 4 },
+  { key: "8w", label: "8주", weeks: 8 },
+  { key: "12w", label: "12주", weeks: 12 },
+];
+const ROT_TIMELINES = [
+  { key: "6m", label: "6개월", months: 6 },
+  { key: "1y", label: "1년", months: 12 },
+];
+const ROT_QUADS = {
+  leading: { label: "주도", en: "Leading", emoji: "🔥", short: "지금 붐 — 강하고 탄력↑", desc: "지금 붐인 섹터 — 강하고 탄력도 좋음", ink: "#b91c1c", soft: "#fef2f2", edge: "#fecaca" },
+  weakening: { label: "쉬는 중", en: "Weakening", emoji: "😴", short: "숨 고르기·차익실현", desc: "주도였다가 잠시 숨 고르기·차익실현 중인 섹터", ink: "#b45309", soft: "#fffbeb", edge: "#fde68a" },
+  improving: { label: "반등 준비", en: "Improving", emoji: "🌱", short: "다음 붐 후보", desc: "바닥에서 다음 붐으로 올라오는 차기 주도 후보", ink: "#15803d", soft: "#f0fdf4", edge: "#bbf7d0" },
+  lagging: { label: "소외", en: "Lagging", emoji: "💤", short: "약하고 힘 없음", desc: "시장 대비 약하고 힘도 없는 섹터", ink: "#1d4ed8", soft: "#eff6ff", edge: "#bfdbfe" },
+};
+const ROT_QUAD_ORDER = ["leading", "weakening", "improving", "lagging"];
+// 섹터·테마 정의: symbols = 가격 합성 원천(ETF 또는 종목 바스켓), members = 대표 종목 후보(1개월 수익률 상위순으로 표시)
+const ROT_GROUPS_US = [
+  { key: "tech", label: "기술", kind: "섹터", symbols: ["XLK"], members: ["AAPL", "MSFT", "NVDA", "AVGO", "TSM", "MU", "AMD", "PLTR", "ORCL", "CRM"] },
+  { key: "comm", label: "커뮤니케이션", kind: "섹터", symbols: ["XLC"], members: ["GOOGL", "META", "NFLX"] },
+  { key: "disc", label: "경기소비재", kind: "섹터", symbols: ["XLY"], members: ["AMZN", "TSLA", "HD"] },
+  { key: "fin", label: "금융", kind: "섹터", symbols: ["XLF"], members: ["BRK-B", "V", "JPM", "MA", "BAC"] },
+  { key: "health", label: "헬스케어", kind: "섹터", symbols: ["XLV"], members: ["LLY", "JNJ", "ABBV", "UNH"] },
+  { key: "energy", label: "에너지", kind: "섹터", symbols: ["XLE"], members: ["XOM"] },
+  { key: "indust", label: "산업재", kind: "섹터", symbols: ["XLI"], members: [] },
+  { key: "staples", label: "필수소비재", kind: "섹터", symbols: ["XLP"], members: ["WMT", "COST", "KO", "PG"] },
+  { key: "materials", label: "소재", kind: "섹터", symbols: ["XLB"], members: [] },
+  { key: "util", label: "유틸리티", kind: "섹터", symbols: ["XLU"], members: [] },
+  { key: "realest", label: "부동산", kind: "섹터", symbols: ["XLRE"], members: [] },
+  { key: "semis", label: "반도체", kind: "테마", symbols: ["SMH"], members: ["NVDA", "AVGO", "TSM", "AMD", "MU"] },
+  { key: "aibig", label: "AI·빅테크", kind: "바스켓", symbols: ["NVDA", "MSFT", "AAPL", "GOOGL", "AMZN", "META", "AVGO", "TSM"], members: ["NVDA", "MSFT", "AAPL", "GOOGL", "AMZN", "META", "AVGO", "TSM"] },
+  { key: "cyber", label: "사이버보안", kind: "테마", symbols: ["BUG"], members: [] },
+  { key: "software", label: "소프트웨어", kind: "테마", symbols: ["IGV"], members: ["CRM", "ORCL"] },
+  { key: "cloud", label: "클라우드", kind: "테마", symbols: ["SKYY"], members: [] },
+  { key: "grid", label: "전력·인프라", kind: "테마", symbols: ["GRID"], members: [] },
+  { key: "nuclear", label: "원자력·우라늄", kind: "테마", symbols: ["URA"], members: [] },
+  { key: "defense", label: "방산·국방", kind: "테마", symbols: ["SHLD"], members: [] },
+  { key: "biotech", label: "바이오테크", kind: "테마", symbols: ["XBI"], members: ["LLY", "ABBV"] },
+];
+const ROT_GROUPS_KR = [
+  { key: "kr_semis", label: "반도체", kind: "업종", symbols: ["005930.KS", "000660.KS"], members: ["005930.KS", "000660.KS"] },
+  { key: "kr_batt", label: "2차전지", kind: "업종", symbols: ["373220.KS"], members: ["373220.KS"] },
+  { key: "kr_bio", label: "바이오", kind: "업종", symbols: ["207940.KS"], members: ["207940.KS"] },
+  { key: "kr_auto", label: "자동차", kind: "업종", symbols: ["005380.KS"], members: ["005380.KS"] },
+  { key: "kr_defense", label: "방산", kind: "업종", symbols: ["012450.KS"], members: ["012450.KS"] },
+  { key: "kr_power", label: "전력기기", kind: "업종", symbols: ["267260.KS"], members: ["267260.KS"] },
+  { key: "kr_internet", label: "인터넷", kind: "업종", symbols: ["035420.KS"], members: ["035420.KS"] },
+  { key: "kr_fin", label: "금융", kind: "업종", symbols: ["105560.KS"], members: ["105560.KS"] },
+  { key: "kr_steel", label: "철강·소재", kind: "업종", symbols: ["005490.KS"], members: ["005490.KS"] },
+];
+const ROT_COLORS = ["#2563eb", "#dc2626", "#059669", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#65a30d", "#ea580c", "#4338ca", "#0d9488", "#be123c", "#a16207", "#1d4ed8", "#9333ea", "#15803d", "#b45309", "#0369a1", "#e11d48", "#64748b"];
+let rotCache = {};
+let rotTipPinned = false;
+
+function rotCfgOf(market) { return market === "KR" ? ROT_MARKETS[1] : ROT_MARKETS[0]; }
+function rotGroupsFor(market) { return market === "KR" ? ROT_GROUPS_KR : ROT_GROUPS_US; }
+function rotDateAxis(market) { const dd = (DATA && DATA.daily) || {}; return ((dd.dates || {})[market]) || []; }
+function rotClosesMap() { return (DATA && DATA.daily && DATA.daily.closes) || {}; }
+function rotTailWeeks() { const t = ROT_TAILS.filter(x => x.key === state.rotTail)[0] || ROT_TAILS[2]; return t.weeks; }
+function rotTimelineMonths() { const t = ROT_TIMELINES.filter(x => x.key === state.rotTimeline)[0] || ROT_TIMELINES[1]; return t.months; }
+
+function rotQuadOf(x, y) {
+  if (!isNum(x) || !isNum(y)) return null;
+  if (x >= 100) return y >= 100 ? "leading" : "weakening";
+  return y >= 100 ? "improving" : "lagging";
+}
+
+// 섹터·테마 합성지수: 구성 ETF·종목의 일간 수익률을 동일가중 평균해 이어 붙인다(시작 100).
+function rotCompositeOf(market, g) {
+  const ck = market + "|comp|" + g.key;
+  if (rotCache[ck]) return rotCache[ck];
+  const dates = rotDateAxis(market), closes = rotClosesMap(), n = dates.length;
+  const out = new Array(n).fill(null);
+  const prev = {};
+  let idx = 100, started = false;
+  for (let t = 0; t < n; t++) {
+    let sum = 0, cnt = 0;
+    for (let j = 0; j < g.symbols.length; j++) {
+      const s = g.symbols[j], arr = closes[s];
+      if (!arr) continue;
+      const x = arr[t];
+      if (!isNum(x)) continue;
+      if (isNum(prev[s]) && prev[s] > 0) { sum += x / prev[s] - 1; cnt += 1; }
+      prev[s] = x;
+    }
+    if (cnt > 0) { idx *= 1 + sum / cnt; started = true; out[t] = idx; }
+    else if (started) out[t] = out[t - 1];
+  }
+  rotCache[ck] = out;
+  return out;
+}
+
+function rotGroupCalc(market, g) {
+  const ck = market + "|rrg|" + g.key;
+  if (rotCache[ck]) return rotCache[ck];
+  const dates = rotDateAxis(market), n = dates.length;
+  const comp = rotCompositeOf(market, g);
+  const bench = rotClosesMap()[rotCfgOf(market).bench] || [];
+  const rs = new Array(n).fill(null);
+  for (let t = 0; t < n; t++) if (isNum(comp[t]) && isNum(bench[t]) && bench[t] > 0) rs[t] = comp[t] / bench[t];
+  const ratio = new Array(n).fill(null), mom = new Array(n).fill(null);
+  for (let t = 0; t < n; t++) {
+    if (!isNum(rs[t])) continue;
+    let sum = 0, cnt = 0;
+    const from = Math.max(0, t - ROT_LOOKBACK + 1);
+    for (let j = from; j <= t; j++) { if (isNum(rs[j])) { sum += rs[j]; cnt += 1; } }
+    if (cnt < ROT_MIN_WINDOW) continue;
+    ratio[t] = 100 * rs[t] / (sum / cnt);
+  }
+  for (let t = 0; t < n; t++) {
+    const p = t - ROT_MOM_LAG;
+    if (isNum(ratio[t]) && p >= 0 && isNum(ratio[p]) && ratio[p] > 0) mom[t] = 100 * ratio[t] / ratio[p];
+  }
+  let last = -1;
+  for (let t = n - 1; t >= 0; t--) { if (isNum(ratio[t]) && isNum(mom[t])) { last = t; break; } }
+  const retOf = days => { if (last < 0 || last - days < 0) return null; const a = comp[last - days], b = comp[last]; return isNum(a) && isNum(b) && a > 0 ? (b / a - 1) * 100 : null; };
+  const res = {
+    key: g.key, label: g.label, kind: g.kind, symbols: g.symbols, members: g.members || [],
+    comp: comp, ratio: ratio, mom: mom, last: last,
+    x: last >= 0 ? ratio[last] : null, y: last >= 0 ? mom[last] : null,
+    m1: retOf(21), m3: retOf(63), date: last >= 0 ? dates[last] : null, tail: [],
+  };
+  res.quad = rotQuadOf(res.x, res.y);
+  rotCache[ck] = res;
+  return res;
+}
+
+// 현재 시장의 전체 모델 — 각 섹터의 지금 위치(x, y)와 최근 N주 꼬리(주 단위 5거래일 간격)
+function rotModel(market) {
+  market = market === "KR" ? "KR" : "US";
+  if (!DATA || !DATA.daily) return null;
+  const dates = rotDateAxis(market);
+  if (!dates.length) return null;
+  const weeks = rotTailWeeks();
+  const groups = rotGroupsFor(market).map((g, i) => {
+    const c = rotGroupCalc(market, g);
+    c.color = ROT_COLORS[i % ROT_COLORS.length];
+    c.tail = [];
+    if (c.last >= 0) {
+      for (let k = weeks; k >= 0; k--) {
+        const t = c.last - 5 * k;
+        if (t < 0 || !isNum(c.ratio[t]) || !isNum(c.mom[t])) continue;
+        c.tail.push({ t: t, x: c.ratio[t], y: c.mom[t], d: dates[t], now: k === 0 });
+      }
+    }
+    return c;
+  });
+  return { market: market, dates: dates, asOf: dates[dates.length - 1], cfg: rotCfgOf(market), weeks: weeks, groups: groups };
+}
+
+function rotFocusKey(m) {
+  if (!m || !state.rotFocus) return null;
+  return m.groups.some(g => g.key === state.rotFocus) ? state.rotFocus : null;
+}
+function rotGroupByKey(market, key) {
+  const m = rotModel(market);
+  if (!m) return null;
+  return m.groups.filter(g => g.key === key)[0] || null;
+}
+function rotRepLabel(sym) {
+  const it = BY_SYMBOL[sym];
+  if (!it) return displaySym(sym);
+  if (it.kind === "etf") return (it.theme || it.name || sym) + " ETF";
+  return stockName(it);
+}
+// 대표 종목: members 중 1개월 수익률 상위 limit개. members가 비어 있는 테마 ETF는 그 ETF 자체를 대표로.
+function rotReps(g, limit) {
+  const arr = (g.members || []).map(s => BY_SYMBOL[s]).filter(it => it && it.ret);
+  arr.sort((a, b) => (isNum(b.ret.m1) ? b.ret.m1 : -1e9) - (isNum(a.ret.m1) ? a.ret.m1 : -1e9));
+  if (arr.length) return arr.slice(0, limit || 3).map(it => ({ sym: it.symbol, name: stockName(it), ret1: it.ret.m1, ret3: it.ret.m3 }));
+  return (g.symbols || []).map(s => BY_SYMBOL[s]).filter(Boolean).slice(0, 1).map(it => ({ sym: it.symbol, name: rotRepLabel(it.symbol), ret1: it.ret ? it.ret.m1 : null, ret3: it.ret ? it.ret.m3 : null }));
+}
+
+/* ------------------------------ RRG 차트 (SVG) ------------------------------ */
+function rotNiceAxis(lo, hi, minSpan) {
+  let span = hi - lo;
+  if (!(span >= minSpan)) { const mid = (hi + lo) / 2; lo = mid - minSpan / 2; hi = mid + minSpan / 2; span = minSpan; }
+  const pad = span * 0.07;
+  lo -= pad; hi += pad;
+  const rawStep = (hi - lo) / 4;
+  const mag = Math.pow(10, Math.floor(Math.log(rawStep) / Math.LN10));
+  const norm = rawStep / mag;
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+  // 축 끝은 눈금 간격의 절반 단위까지만 넓혀 빈 공간을 줄인다(눈금 자체는 step 배수)
+  const half = step / 2;
+  const dlo = Math.floor(lo / half) * half, dhi = Math.ceil(hi / half) * half;
+  const ticks = [];
+  for (let v = Math.ceil(dlo / step) * step; v <= dhi + step * 1e-6; v += step) ticks.push(Math.round(v * 1e4) / 1e4);
+  if (ticks.indexOf(100) < 0) { ticks.push(100); ticks.sort((a, b) => a - b); }
+  if (dhi <= dlo) return { lo: dlo, hi: dlo + step, step: step, ticks: ticks };
+  return { lo: dlo, hi: dhi, step: step, ticks: ticks };
+}
+function rotTickTxt(v, step) { return Math.abs(step) < 0.999 ? String(Math.round(v * 10) / 10) : String(Math.round(v)); }
+
+// 라벨 겹침을 피해 점 주변(가까운 곳 → 먼 곳)에 섹터 이름을 배치. 먼 라벨은 가는 꼬리선으로 점과 잇는다.
+function rotLabelLayout(groups, px, py, L, T, W, H, focus) {
+  const fs = 11;
+  const placed = [];
+  const addBox = (x0, y0, x1, y1) => placed.push({ x0: x0, y0: y0, x1: x1, y1: y1 });
+  // 4국면 라벨이 놓이는 모서리도 장애물로
+  addBox(L + 4, T + 2, L + 4 + 96, T + 34);
+  addBox(L + W - 4 - 96, T + 2, L + W - 4, T + 34);
+  addBox(L + 4, T + H - 36, L + 4 + 96, T + H - 2);
+  addBox(L + W - 4 - 96, T + H - 36, L + W - 4, T + H - 2);
+  groups.forEach(g => addBox(px(g.x) - 6, py(g.y) - 6, px(g.x) + 6, py(g.y) + 6));
+  const hit = box => placed.some(o => !(box.x1 <= o.x0 || box.x0 >= o.x1 || box.y1 <= o.y0 || box.y0 >= o.y1));
+  const inPlot = box => box.x0 >= L + 2 && box.x1 <= L + W - 2 && box.y0 >= T + 2 && box.y1 <= T + H - 2;
+  const out = {};
+  const order = groups.slice().sort((a, b) => {
+    if (focus === a.key || focus === b.key) return focus === a.key ? -1 : 1;
+    return ((b.x - 100) + Math.abs(b.y - 100)) - ((a.x - 100) + Math.abs(a.y - 100));
+  });
+  order.forEach(g => {
+    const w = g.label.length * fs * 0.98 + 4, h = fs + 3;
+    const X = px(g.x), Y = py(g.y);
+    const radii = [9, 19, 30, 43, 58, 74];
+    const angs = [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.2, -2.2, 2.75, -2.75, 3.14];
+    let best = null;
+    for (let ri = 0; ri < radii.length && !best; ri++) {
+      const r = radii[ri];
+      for (let ai = 0; ai < angs.length; ai++) {
+        const a = angs[ai];
+        const dx = Math.cos(a) * r, dy = Math.sin(a) * r;
+        const lx = X + dx, base = Y + dy + 4;
+        const anchor = dx > r * 0.35 ? "start" : dx < -r * 0.35 ? "end" : "middle";
+        const x0 = anchor === "start" ? lx : anchor === "end" ? lx - w : lx - w / 2;
+        const box = { x0: x0, y0: base - fs + 1, x1: x0 + w, y1: base - fs + 1 + h };
+        if (!inPlot(box) || hit(box)) continue;
+        const ax = anchor === "start" ? x0 - 1 : anchor === "end" ? x0 + w + 1 : lx;
+        const ay = anchor === "middle" ? (dy < 0 ? box.y0 - 1 : box.y1 + 1) : base - fs / 2 + 1;
+        best = { x: lx, y: base, anchor: anchor, box: box, ax: ax, ay: ay, r: r };
+        break;
+      }
+    }
+    if (!best) {
+      // 자리를 못 찾으면: 강조 중인 섹터만 가까운 곳에라도 얹고, 나머지는 라벨을 숨긴다(겹침 방지)
+      if (focus !== g.key) { out[g.key] = null; return; }
+      let anchor = "start", lx = X + 9;
+      if (lx + w > L + W - 2) { anchor = "end"; lx = X - 9; }
+      if (anchor === "end" && lx - w < L + 2) { anchor = "middle"; lx = X; }
+      const base = Math.max(T + fs + 1, Math.min(T + H - 3, Y + 4));
+      best = { x: lx, y: base, anchor: anchor, box: null, ax: lx, ay: base - fs / 2, r: 9 };
+    }
+    if (best.box) placed.push(best.box);
+    out[g.key] = best;
+  });
+  return out;
+}
+
+function rotRrgSvg(m, focus) {
+  const VB = 500, L = 44, T = 10, W = 444, H = 444;
+  const R = L + W, B = T + H;
+  const valid = m.groups.filter(g => isNum(g.x) && isNum(g.y));
+  if (!valid.length) return '<div class="empty-state">RRG를 계산할 일간 종가가 부족합니다.</div>';
+  let xmin = 100, xmax = 100, ymin = 100, ymax = 100;
+  const acc = (x, y) => { if (!isNum(x) || !isNum(y)) return; xmin = Math.min(xmin, x); xmax = Math.max(xmax, x); ymin = Math.min(ymin, y); ymax = Math.max(ymax, y); };
+  m.groups.forEach(g => { acc(g.x, g.y); (g.tail || []).forEach(p => acc(p.x, p.y)); });
+  const ax = rotNiceAxis(xmin, xmax, 6), ay = rotNiceAxis(ymin, ymax, 6);
+  const px = x => L + ((x - ax.lo) / (ax.hi - ax.lo)) * W;
+  const py = y => T + (1 - (y - ay.lo) / (ay.hi - ay.lo)) * H;
+  const x100 = px(100), y100 = py(100);
+
+  // 1) 4국면 배경 + 국면 라벨
+  const quadDefs = [
+    { q: "improving", x: L, y: T, w: Math.max(0, x100 - L), h: Math.max(0, y100 - T), tx: L + 7, ty: T + 17, anchor: "start" },
+    { q: "leading", x: x100, y: T, w: Math.max(0, R - x100), h: Math.max(0, y100 - T), tx: R - 7, ty: T + 17, anchor: "end" },
+    { q: "lagging", x: L, y: y100, w: Math.max(0, x100 - L), h: Math.max(0, B - y100), tx: L + 7, ty: B - 24, anchor: "start" },
+    { q: "weakening", x: x100, y: y100, w: Math.max(0, R - x100), h: Math.max(0, B - y100), tx: R - 7, ty: B - 24, anchor: "end" },
+  ];
+  const quadEls = quadDefs.map(o => {
+    const inf = ROT_QUADS[o.q];
+    return '<rect x="' + o.x.toFixed(1) + '" y="' + o.y.toFixed(1) + '" width="' + o.w.toFixed(1) + '" height="' + o.h.toFixed(1) + '" fill="' + inf.soft + '"/>' +
+      '<text x="' + o.tx.toFixed(1) + '" y="' + o.ty.toFixed(1) + '" font-size="13" font-weight="800" fill="' + inf.ink + '" text-anchor="' + o.anchor + '" pointer-events="none">' + inf.emoji + " " + esc(inf.label) + "</text>" +
+      '<text x="' + o.tx.toFixed(1) + '" y="' + (o.ty + 13.5).toFixed(1) + '" font-size="9.5" font-weight="700" fill="' + inf.ink + '" opacity="0.78" text-anchor="' + o.anchor + '" pointer-events="none">' + esc(inf.short) + "</text>";
+  }).join("");
+
+  // 2) 눈금 + 100 기준선 + 축 설명
+  const gridX = ax.ticks.filter(v => v !== 100).map(v => '<line x1="' + px(v).toFixed(1) + '" y1="' + T + '" x2="' + px(v).toFixed(1) + '" y2="' + B + '" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2 4"/>' +
+    '<text x="' + px(v).toFixed(1) + '" y="' + (B + 14) + '" font-size="9.5" fill="#64748b" text-anchor="middle">' + rotTickTxt(v, ax.step) + "</text>").join("");
+  const gridY = ay.ticks.filter(v => v !== 100).map(v => '<line x1="' + L + '" y1="' + py(v).toFixed(1) + '" x2="' + R + '" y2="' + py(v).toFixed(1) + '" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2 4"/>' +
+    '<text x="' + (L - 4) + '" y="' + (py(v) + 3.3).toFixed(1) + '" font-size="9.5" fill="#64748b" text-anchor="end">' + rotTickTxt(v, ay.step) + "</text>").join("");
+  const center = '<line x1="' + x100.toFixed(1) + '" y1="' + T + '" x2="' + x100.toFixed(1) + '" y2="' + B + '" stroke="#94a3b8" stroke-width="1.4"/>' +
+    '<line x1="' + L + '" y1="' + y100.toFixed(1) + '" x2="' + R + '" y2="' + y100.toFixed(1) + '" stroke="#94a3b8" stroke-width="1.4"/>' +
+    '<text x="' + (L + W / 2) + '" y="' + (B + 30) + '" font-size="10.5" font-weight="800" fill="#475569" text-anchor="middle">상대 강도 (RS-Ratio) →</text>' +
+    '<text x="' + L + '" y="' + (B + 30) + '" font-size="9.5" fill="#94a3b8" text-anchor="start">← 약함</text>' +
+    '<text x="' + R + '" y="' + (B + 30) + '" font-size="9.5" fill="#94a3b8" text-anchor="end">강함 →</text>' +
+    '<text transform="rotate(-90 12 ' + (T + H / 2) + ')" x="12" y="' + (T + H / 2) + '" font-size="10.5" font-weight="800" fill="#475569" text-anchor="middle">상대 모멘텀 (RS-Momentum) ↑</text>';
+
+  // 3) 섹터 꼬리(주 단위 궤적) + 현재 점
+  const order = m.groups.slice().sort((a, b) => (focus === a.key ? 1 : 0) - (focus === b.key ? 1 : 0));
+  const marks = order.map(g => {
+    if (!isNum(g.x) || !isNum(g.y)) return "";
+    const dim = !!focus && focus !== g.key;
+    const cls = "rot-group" + (dim ? " dim" : "") + (focus === g.key ? " on" : "");
+    const gx = px(g.x), gy = py(g.y);
+    const tail = (g.tail || []).filter(p => isNum(p.x) && isNum(p.y));
+    const tpts = tail.map(p => px(p.x).toFixed(1) + "," + py(p.y).toFixed(1)).join(" ");
+    const tdots = tail.filter(p => !p.now).map(p => '<circle cx="' + px(p.x).toFixed(1) + '" cy="' + py(p.y).toFixed(1) + '" r="2" fill="#fff" stroke="' + g.color + '" stroke-width="1.2"/>').join("");
+    const poly = tail.length > 1 ? '<polyline points="' + tpts + '" fill="none" stroke="' + g.color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity="0.58"/>' : "";
+    const qLabel = g.quad ? ROT_QUADS[g.quad].label : "—";
+    const title = g.label + " · " + qLabel + " · RS-Ratio " + g.x.toFixed(1) + " · RS-Momentum " + g.y.toFixed(1);
+    return '<g class="' + cls + '" data-key="' + esc(g.key) + '">' + poly + tdots +
+      '<circle class="rot-dot" data-action="rot-focus" data-key="' + esc(g.key) + '" cx="' + gx.toFixed(1) + '" cy="' + gy.toFixed(1) + '" r="5.2" fill="' + g.color + '" stroke="#ffffff" stroke-width="1.8"><title>' + esc(title) + "</title></circle>" +
+      '<circle class="rot-hit" data-action="rot-focus" data-key="' + esc(g.key) + '" cx="' + gx.toFixed(1) + '" cy="' + gy.toFixed(1) + '" r="12" fill="transparent"/>' + "</g>";
+  }).join("");
+
+  // 4) 섹터 라벨(겹침 회피) — 점 주변에 흰 헤일로로 얹고, 먼 라벨은 꼬리선으로 연결
+  const layout = rotLabelLayout(valid, px, py, L, T, W, H, focus);
+  const labels = order.map(g => {
+    const p = layout[g.key]; if (!p) return "";
+    const dim = !!focus && focus !== g.key;
+    const leader = p.r >= 19 ? '<line x1="' + px(g.x).toFixed(1) + '" y1="' + py(g.y).toFixed(1) + '" x2="' + p.ax.toFixed(1) + '" y2="' + p.ay.toFixed(1) + '" stroke="' + g.color + '" stroke-width="0.9" opacity="0.55" pointer-events="none"/>' : "";
+    return '<g class="rot-group rot-label' + (dim ? " dim" : "") + (focus === g.key ? " on" : "") + '" data-key="' + esc(g.key) + '">' + leader +
+      '<text x="' + p.x.toFixed(1) + '" y="' + p.y.toFixed(1) + '" font-size="11" font-weight="800" fill="' + g.color + '" text-anchor="' + p.anchor + '" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke" pointer-events="none">' + esc(g.label) + "</text></g>";
+  }).join("");
+
+  const lead = valid.filter(g => g.quad === "leading").map(g => g.label);
+  const aria = "섹터 로테이션 지도(RRG). " + m.cfg.short + " · 기준 " + m.cfg.benchLabel + " · 기준일 " + m.asOf + " · 주도: " + (lead.join(", ") || "없음") + " · 섹터 " + valid.length + "개";
+  return '<svg class="rot-svg" viewBox="0 0 ' + VB + " " + VB + '" role="img" aria-label="' + esc(aria) + '">' +
+    '<defs><clipPath id="rot-plot-clip"><rect x="' + L + '" y="' + T + '" width="' + W + '" height="' + H + '" rx="10"/></clipPath></defs>' +
+    '<g clip-path="url(#rot-plot-clip)">' + quadEls + "</g>" + gridX + gridY + center + marks + labels +
+    '<rect x="' + L + '" y="' + T + '" width="' + W + '" height="' + H + '" rx="10" fill="none" stroke="#cbd5e1" stroke-width="1.2"/>' +
+    "</svg>";
+}
+
+/* ------------------------------ RRG 카드 본문 · 4국면 요약 ------------------------------ */
+function rotChipsHtml(m, focus) {
+  const all = '<button type="button" class="chip rot-chip' + (focus ? "" : " active") + '" data-action="rot-focus-clear" aria-pressed="' + (focus ? "false" : "true") + '">전체 보기</button>';
+  return '<div class="rot-chips" role="group" aria-label="섹터 강조 선택">' + all +
+    m.groups.map(g => '<button type="button" class="chip rot-chip' + (focus === g.key ? " active" : "") + '" data-action="rot-focus" data-key="' + esc(g.key) + '" aria-pressed="' + (focus === g.key ? "true" : "false") + '"><span class="rot-dotc" style="background:' + g.color + '"></span>' + esc(g.label) + "</button>").join("") + "</div>";
+}
+
+function rotFocusBarHtml(g) {
+  const q = ROT_QUADS[g.quad] || ROT_QUADS.lagging;
+  const reps = rotReps(g, 3);
+  const repTxt = reps.length ? reps.map(r => '<button type="button" class="rot-rep" data-action="open-detail" data-sym="' + esc(r.sym) + '">' + esc(r.name) + ' <b class="num ' + pctCls(r.ret1) + '">' + fmtPct(r.ret1, 1) + "</b></button>").join('<span class="rot-rep-sep">·</span>') : "—";
+  return '<div class="rot-focus-bar" id="rot-focus-bar" style="border-color:' + q.edge + ";background:" + q.soft + '">' +
+    '<span class="rot-fb-title"><span class="rot-dotc" style="background:' + g.color + '"></span>' + esc(g.label) + "</span>" +
+    '<span class="badge" style="background:#fff;color:' + q.ink + ";box-shadow:inset 0 0 0 1px " + q.edge + '">' + q.emoji + " " + esc(q.label) + " · " + esc(q.en) + "</span>" +
+    '<span class="num rot-fb-num">RS-Ratio <b>' + g.x.toFixed(1) + "</b> · RS-Momentum <b>" + g.y.toFixed(1) + "</b></span>" +
+    '<span class="num rot-fb-num">1개월 <b class="' + pctCls(g.m1) + '">' + fmtPct(g.m1, 1) + '</b> · 3개월 <b class="' + pctCls(g.m3) + '">' + fmtPct(g.m3, 1) + "</b></span>" +
+    '<span class="rot-fb-reps">대표 ' + repTxt + "</span>" +
+    '<button type="button" class="btn btn-xs rot-fb-clear" data-action="rot-focus-clear" aria-label="섹터 강조 해제">✕ 해제</button>' +
+    "</div>";
+}
+
+function rotSummaryItemHtml(g) {
+  const reps = rotReps(g, 2);
+  const on = state.rotFocus === g.key;
+  const repHtml = reps.map(r => '<button type="button" class="rot-rep" data-action="open-detail" data-sym="' + esc(r.sym) + '" title="' + esc(r.name) + ' 상세 보기">' + esc(r.name) + ' <b class="num ' + pctCls(r.ret1) + '">' + fmtPct(r.ret1, 1) + "</b></button>").join('<span class="rot-rep-sep">·</span>');
+  return '<div class="rot-sum-item' + (on ? " on" : "") + '" data-fkey="' + esc(g.key) + '">' +
+    '<button type="button" class="rot-sum-btn" data-action="rot-focus" data-key="' + esc(g.key) + '" aria-pressed="' + (on ? "true" : "false") + '" title="위 지도에서 이 섹터 궤적만 강조">' +
+      '<span class="rot-dotc" style="background:' + g.color + '"></span>' +
+      '<span class="rot-sum-name">' + esc(g.label) + "</span>" +
+      '<span class="rot-sum-rets"><span class="num ' + pctCls(g.m1) + '">1M ' + fmtPct(g.m1, 1) + '</span> <span class="num ' + pctCls(g.m3) + '">3M ' + fmtPct(g.m3, 1) + "</span></span>" +
+    "</button>" +
+    '<div class="rot-sum-reps"><span class="rot-reps-label">대표</span>' + (repHtml || '<span class="rot-rep-none">—</span>') + "</div></div>";
+}
+
+function rotSummaryBodyHtml() {
+  const m = rotModel(state.rotMarket);
+  if (!m) return '<div class="empty-state">요약할 로테이션 데이터가 없습니다.</div>';
+  const by = { leading: [], weakening: [], improving: [], lagging: [] };
+  m.groups.forEach(g => { if (g.quad) by[g.quad].push(g); });
+  const names = arr => (arr.length ? arr.slice().sort((a, b) => b.x - a.x).map(g => g.label).join(" · ") : "없음");
+  const line = '<div class="rot-sum-line">' +
+    '<span class="rot-sl"><b>🔥 지금 주도</b> ' + esc(names(by.leading)) + "</span>" +
+    '<span class="rot-sl"><b>😴 쉬는 중</b> ' + esc(names(by.weakening)) + "</span>" +
+    '<span class="rot-sl"><b>🌱 다음 붐 후보</b> ' + esc(names(by.improving)) + "</span>" +
+    '<span class="rot-sl"><b>💤 소외</b> ' + esc(names(by.lagging)) + "</span></div>";
+  const cols = ROT_QUAD_ORDER.map(qk => {
+    const inf = ROT_QUADS[qk];
+    const arr = by[qk].slice().sort((a, b) => b.x - a.x);
+    const items = arr.map(rotSummaryItemHtml).join("") || '<div class="rot-sum-empty">이 국면에 있는 섹터가 없습니다</div>';
+    return '<div class="rot-qcol rot-q-' + qk + '" style="--q-soft:' + inf.soft + ";--q-ink:" + inf.ink + ";--q-edge:" + inf.edge + '">' +
+      '<div class="rot-qhead"><span class="rot-qemoji" aria-hidden="true">' + inf.emoji + '</span><b class="rot-qname">' + inf.label + '</b><span class="rot-qen">' + inf.en + '</span><span class="rot-qcount num">' + arr.length + "</span></div>" +
+      '<p class="rot-qdesc">' + esc(inf.desc) + "</p>" +
+      '<div class="rot-qlist">' + items + "</div></div>";
+  }).join("");
+  return line + '<div class="rot-sum-grid">' + cols + "</div>" +
+    '<p class="note rot-sum-note">기준일 ' + esc(m.asOf) + " (" + esc(m.cfg.short) + ", 기준 " + esc(m.cfg.benchLabel) + ") · 국면은 위 RRG의 지금 위치(RS-Ratio·RS-Momentum 100 기준) · 1M·3M은 섹터 합성지수의 21·63거래일 수익률 · 대표 종목 옆 숫자는 1개월 수익률(1개월 상위 2개) · 투자 권유 아님 · 섹터를 누르면 위 지도에서 그 궤적만 강조됩니다.</p>";
+}
+
+function rotRrgBodyHtml() {
+  const m = rotModel(state.rotMarket);
+  if (!m) return '<div class="empty-state">일간 종가가 없어 로테이션 지도를 계산할 수 없습니다.</div>';
+  const focus = rotFocusKey(m);
+  const mkTabs = ROT_MARKETS.map(mk => '<button type="button" class="' + (state.rotMarket === mk.key ? "active" : "") + '" data-action="rot-market" data-val="' + mk.key + '" aria-pressed="' + (state.rotMarket === mk.key ? "true" : "false") + '">' + esc(mk.label) + "</button>").join("");
+  const tailTabs = ROT_TAILS.map(t => '<button type="button" class="' + (state.rotTail === t.key ? "active" : "") + '" data-action="rot-tail" data-val="' + t.key + '" aria-pressed="' + (state.rotTail === t.key ? "true" : "false") + '">' + t.label + "</button>").join("");
+  const fg = focus ? m.groups.filter(g => g.key === focus)[0] : null;
+  return '<div class="rot-ctl">' +
+      '<div class="seg seg-sm" role="tablist" aria-label="로테이션 시장">' + mkTabs + "</div>" +
+      '<div class="rot-tail-wrap"><span class="toolbar-label">꼬리</span><div class="seg seg-sm" role="tablist" aria-label="궤적 기간">' + tailTabs + "</div></div>" +
+      '<span class="note rot-ctl-note">기준 ' + esc(m.cfg.benchLabel) + " · RS-Ratio = 최근 " + ROT_LOOKBACK + "거래일 평균 대비 상대강도 · RS-Momentum = " + ROT_MOM_LAG + "거래일 변화 · " + esc(m.asOf) + " 종가</span>" +
+    "</div>" +
+    '<div class="rot-map-wrap"><div class="rot-map">' + rotRrgSvg(m, focus) + '</div><div class="rot-tip scatter-tip" id="rot-tip" hidden></div></div>' +
+    '<div class="rot-map-foot">' +
+      '<span class="rot-lg"><i class="rot-lg-dot"></i>점 = 오늘 위치</span>' +
+      '<span class="rot-lg"><i class="rot-lg-tail"></i>꼬리 = 최근 ' + m.weeks + "주 궤적 (흰 점 = 주 단위)</span>" +
+      '<span class="rot-lg">점·섹터 칩을 클릭/탭하면 그 섹터만 강조</span>' +
+      '<span class="rot-lg">기준 100: 오른쪽·위로 갈수록 시장 대비 강함·가속</span>' +
+    "</div>" +
+    '<div id="rot-focus-slot">' + (fg ? rotFocusBarHtml(fg) : "") + "</div>" +
+    '<div class="rot-chips-wrap"><span class="toolbar-label">섹터 강조</span>' + rotChipsHtml(m, focus) + "</div>";
+}
+
+/* ------------------------------ 바통 터치 타임라인 ------------------------------ */
+function rotMonthCols(market, months) {
+  const dates = rotDateAxis(market);
+  if (!dates.length) return [];
+  const list = [];
+  for (let i = 0; i < dates.length; i++) {
+    const ym = dates[i].slice(0, 7);
+    if (!list.length || list[list.length - 1].ym !== ym) list.push({ ym: ym, end: i });
+    else list[list.length - 1].end = i;
+  }
+  if (list.length < 2) return [];
+  const take = Math.min(months, list.length - 1);
+  const start = list.length - take;
+  const cols = [];
+  for (let i = start; i < list.length; i++) {
+    const prevEnd = i === start ? list[start - 1].end : list[i - 1].end;
+    cols.push({ ym: list[i].ym, y: Number(list[i].ym.slice(0, 4)), m: Number(list[i].ym.slice(5, 7)), end: list[i].end, prevEnd: prevEnd });
+  }
+  return cols;
+}
+
+function rotHeatColor(v, scale) {
+  if (!isNum(v)) return { bg: "#f8fafc", fg: "#94a3b8" };
+  const t = Math.min(1, Math.abs(v) / (scale || 12));
+  if (Math.abs(v) < 0.05) return { bg: "#f1f5f9", fg: "#475569" };
+  if (v > 0) return { bg: "hsl(2 74% " + (95 - t * 44).toFixed(0) + "%)", fg: t > 0.5 ? "#ffffff" : "#7f1d1d" };
+  return { bg: "hsl(221 74% " + (95 - t * 44).toFixed(0) + "%)", fg: t > 0.5 ? "#ffffff" : "#1e3a8a" };
+}
+
+function rotTimelineModel(market) {
+  const m = rotModel(market);
+  if (!m) return null;
+  const cols = rotMonthCols(market, rotTimelineMonths());
+  if (!cols.length) return null;
+  const rows = m.groups.map(g => {
+    const rets = cols.map(c => { const a = g.comp[c.prevEnd], b = g.comp[c.end]; return isNum(a) && isNum(b) && a > 0 ? (b / a - 1) * 100 : null; });
+    return { g: g, rets: rets, ranks: cols.map(() => null) };
+  });
+  cols.forEach((c, ci) => {
+    const arr = [];
+    rows.forEach((r, ri) => { if (isNum(r.rets[ci])) arr.push({ ri: ri, v: r.rets[ci] }); });
+    arr.sort((a, b) => b.v - a.v);
+    arr.forEach((o, k) => { rows[o.ri].ranks[ci] = k + 1; });
+    c.leader = arr.length ? rows[arr[0].ri].g : null;
+    c.count = arr.length;
+  });
+  let maxAbs = 6;
+  rows.forEach(r => r.rets.forEach(v => { if (isNum(v)) maxAbs = Math.max(maxAbs, Math.abs(v)); }));
+  const lastCi = cols.length - 1;
+  rows.sort((a, b) => {
+    const av = a.rets[lastCi], bv = b.rets[lastCi];
+    if (isNum(av) && isNum(bv)) return bv - av;
+    if (isNum(av)) return -1;
+    if (isNum(bv)) return 1;
+    return a.g.label < b.g.label ? -1 : 1;
+  });
+  return { market: market, cfg: m.cfg, asOf: m.asOf, cols: cols, rows: rows, scale: Math.min(30, Math.max(6, maxAbs)) };
+}
+
+function rotTimelineInnerHtml() {
+  const tl = rotTimelineModel(state.rotMarket);
+  if (!tl) return '<div class="empty-state">타임라인을 계산할 일간 종가가 부족합니다.</div>';
+  const segs = ROT_TIMELINES.map(t => '<button type="button" class="' + (state.rotTimeline === t.key ? "active" : "") + '" data-action="rot-tl-period" data-val="' + t.key + '" aria-pressed="' + (state.rotTimeline === t.key ? "true" : "false") + '">' + t.label + "</button>").join("");
+  const baton = tl.cols.map(c => '<span class="rot-baton-step"><b class="num">' + c.m + "월</b> " + esc(c.leader ? c.leader.label : "—") + "</span>").join('<span class="rot-baton-arrow" aria-hidden="true">→</span>');
+  let prevYear = null;
+  const head = tl.cols.map(c => {
+    const showY = prevYear === null || prevYear !== c.y;
+    prevYear = c.y;
+    return '<th class="rt-mh" scope="col"><span class="rt-mm num">' + c.m + '<span class="rt-mw">월</span></span>' + (showY ? '<span class="rt-yy num">' + String(c.y).slice(2) + "</span>" : "") + "</th>";
+  }).join("");
+  const body = tl.rows.map(r => {
+    const cells = r.rets.map((v, i) => {
+      const col = rotHeatColor(v, tl.scale);
+      const rank = r.ranks[i];
+      const top = rank === 1;
+      const title = r.g.label + " · " + tl.cols[i].ym + " · " + (rank == null ? "자료 없음" : rank + "위") + " · " + fmtPct(v, 1);
+      return '<td class="rt-cell' + (top ? " top" : "") + '" style="background:' + col.bg + ";color:" + col.fg + '" title="' + esc(title) + '">' +
+        '<b class="rt-rank num">' + (rank == null ? "—" : rank) + '</b><span class="rt-ret num">' + fmtPct(v, 0) + "</span></td>";
+    }).join("");
+    return '<tr><th class="rt-name" scope="row" title="' + esc(r.g.label) + '"><span class="rot-dotc" style="background:' + r.g.color + '"></span>' + esc(r.g.label) + "</th>" + cells + "</tr>";
+  }).join("");
+  return '<div class="rot-tl-ctl">' +
+      '<div class="seg seg-sm" role="tablist" aria-label="타임라인 기간">' + segs + "</div>" +
+      '<span class="note rot-ctl-note">' + esc(tl.cfg.short) + " 섹터·테마 " + tl.rows.length + "개 · 월별 수익률(합성지수) 순위 · 최신 " + esc(tl.asOf) + " · 칸 색은 월 수익률(±" + Math.round(tl.scale) + "% 기준)</span>" +
+    "</div>" +
+    '<div class="rot-baton" aria-label="월별 1위 바통"><span class="rot-baton-label">👑 1위 바통</span>' + baton + "</div>" +
+    '<div class="rot-tl-wrap"><table class="rot-tl" aria-label="월별 섹터 수익률 순위 히트맵"><thead><tr><th class="rt-name rt-corner" scope="col">섹터</th>' + head + "</tr></thead><tbody>" + body + "</tbody></table></div>" +
+    '<p class="note rot-tl-note">숫자 = 그 달 수익률 순위(1이 가장 높음) · 👑 테두리 = 그 달 1등 · 색 = 월 수익률(빨강 상승 · 파랑 하락) · 맨 오른쪽이 가장 최근 달. 그 달 1등이 다음 달에 밀려나고 다른 섹터가 바통을 이어받는 흐름이 순환매입니다. · 투자 권유 아님</p>';
+}
+
+/* ------------------------------ 카드 껍데기 · 강조 · 새로고침 · 툴팁 ------------------------------ */
+function rotRotationTopHtml() {
+  return '<section class="card card-pad rot-card" id="rot-rrg-card" aria-label="섹터 로테이션 지도 (RRG 4사분면 회전 차트)">' +
+    '<div class="card-head"><div><h2 class="card-title">🔄 섹터 로테이션 지도 <span class="rot-tag">RRG</span></h2>' +
+    '<p class="card-sub">가로 = 상대 강도(RS-Ratio) · 세로 = 상대 모멘텀(RS-Momentum), 둘 다 100 기준. 시계방향(반등 준비 → 주도 → 쉬는 중 → 소외 → 반등 준비)으로 도는 흐름이 섹터 순환매입니다.</p></div></div>' +
+    '<div id="rot-rrg-body">' + rotRrgBodyHtml() + "</div></section>" +
+    '<section class="card card-pad rot-summary-card" id="rot-summary-card" aria-label="한눈에 보는 4국면 요약">' +
+    '<div class="card-head"><div><h2 class="card-title">🧩 한눈에 보는 4국면 요약</h2>' +
+    '<p class="card-sub">지금 어느 국면에 어떤 섹터가 있는지 — 국면별 섹터와 대표 종목, 최근 1개월·3개월 수익률. 섹터를 누르면 위 지도에서 그 궤적만 강조합니다.</p></div></div>' +
+    '<div id="rot-summary-body">' + rotSummaryBodyHtml() + "</div></section>";
+}
+function rotTimelineCardHtml() {
+  return '<section class="card card-pad rot-tl-card" id="rot-timeline-card" aria-label="섹터 순환매 바통 터치 타임라인">' +
+    '<div class="card-head"><div><h2 class="card-title">🏁 섹터 순환매 바통 터치 타임라인</h2>' +
+    '<p class="card-sub">월별 수익률 순위 히트맵 — 그 달 1등이 바통을 이어받습니다. “3개월 전엔 A가 1등, 지난달엔 B, 지금은 C” 하는 순환매 흐름을 한눈에.</p></div></div>' +
+    '<div id="rot-timeline-inner">' + rotTimelineInnerHtml() + "</div></section>";
+}
+
+// 섹터 강조(포커스) — 다시 그리지 않고 클래스만 바꿔 궤적만 남기고 나머지는 흐리게
+function rotApplyFocus() {
+  const m = rotModel(state.rotMarket);
+  const focus = rotFocusKey(m);
+  $$(".rot-group[data-key]").forEach(el => {
+    const k = el.getAttribute("data-key");
+    el.classList.toggle("dim", !!focus && k !== focus);
+    el.classList.toggle("on", !!focus && k === focus);
+  });
+  $$(".rot-chip[data-key]").forEach(b => {
+    const on = b.getAttribute("data-key") === focus;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  $$(".rot-chip[data-action='rot-focus-clear']").forEach(b => {
+    b.classList.toggle("active", !focus);
+    b.setAttribute("aria-pressed", !focus ? "true" : "false");
+  });
+  $$(".rot-sum-item").forEach(el => el.classList.toggle("on", !!focus && el.getAttribute("data-fkey") === focus));
+  $$(".rot-sum-btn").forEach(b => b.setAttribute("aria-pressed", b.getAttribute("data-key") === focus ? "true" : "false"));
+  const slot = $("#rot-focus-slot");
+  if (slot) {
+    const g = focus && m ? m.groups.filter(x => x.key === focus)[0] : null;
+    slot.innerHTML = g ? rotFocusBarHtml(g) : "";
+  }
+}
+
+// 시장·꼬리 기간·타임라인 기간이 바뀌면 세 카드의 내용만 다시 그린다(스크롤 위치 유지)
+function refreshRotation() {
+  const rb = $("#rot-rrg-body"), sb = $("#rot-summary-body"), tb = $("#rot-timeline-inner");
+  if (!rb || !sb || !tb) { if (DATA) renderSector(); return; }
+  rotTipPinned = false;
+  rb.innerHTML = rotRrgBodyHtml();
+  sb.innerHTML = rotSummaryBodyHtml();
+  tb.innerHTML = rotTimelineInnerHtml();
+  rotApplyFocus();
+}
+
+function rotTipHtml(g) {
+  const q = ROT_QUADS[g.quad] || ROT_QUADS.lagging;
+  const reps = rotReps(g, 2);
+  const repTxt = reps.length ? reps.map(r => r.name + " " + fmtPct(r.ret1, 1)).join(" · ") : "—";
+  return '<div class="rt-name">' + esc(g.label) + ' <span class="rt-kind">' + esc(g.kind) + "</span></div>" +
+    '<div class="rt-row"><span>국면</span><b>' + q.emoji + " " + esc(q.label) + " (" + esc(q.en) + ")</b></div>" +
+    '<div class="rt-row"><span>RS-Ratio</span><b class="num">' + g.x.toFixed(1) + "</b></div>" +
+    '<div class="rt-row"><span>RS-Momentum</span><b class="num">' + g.y.toFixed(1) + "</b></div>" +
+    '<div class="rt-row"><span>1개월 수익률</span><b class="num ' + pctCls(g.m1) + '">' + fmtPct(g.m1, 1) + "</b></div>" +
+    '<div class="rt-row"><span>3개월 수익률</span><b class="num ' + pctCls(g.m3) + '">' + fmtPct(g.m3, 1) + "</b></div>" +
+    '<div class="rt-reps"><span>대표 주도주</span> ' + esc(repTxt) + "</div>";
+}
+function rotDotFromEvent(ev) {
+  const t = ev.target;
+  if (!(t instanceof Element) || !t.closest) return null;
+  return t.closest(".rot-dot, .rot-hit");
+}
+function rotShowTip(g, clientX, clientY) {
+  const tip = $("#rot-tip");
+  if (!tip || !g) return false;
+  const wrap = tip.parentNode;
+  if (!wrap) return false;
+  tip.innerHTML = rotTipHtml(g);
+  tip.hidden = false;
+  const wr = wrap.getBoundingClientRect();
+  let x = clientX - wr.left + 14, y = clientY - wr.top - 12;
+  const tw = tip.offsetWidth || 210, th = tip.offsetHeight || 120;
+  if (x + tw > wr.width - 4) x = Math.max(4, clientX - wr.left - tw - 12);
+  if (y < 4) y = 4;
+  if (y + th > wr.height - 4) y = Math.max(4, wr.height - th - 4);
+  tip.style.left = x + "px";
+  tip.style.top = y + "px";
+  return true;
+}
+document.addEventListener("pointermove", function (ev) {
+  const tip = $("#rot-tip");
+  if (!tip) return;
+  if (rotTipPinned) return;
+  const dot = rotDotFromEvent(ev);
+  if (!dot) { if (!tip.hidden) tip.hidden = true; return; }
+  const g = rotGroupByKey(state.rotMarket, dot.getAttribute("data-key"));
+  if (!g) { tip.hidden = true; return; }
+  rotShowTip(g, ev.clientX, ev.clientY);
+});
+document.addEventListener("pointerdown", function (ev) {
+  const tip = $("#rot-tip");
+  if (!tip) return;
+  const dot = rotDotFromEvent(ev);
+  if (!dot) { if (rotTipPinned) { rotTipPinned = false; tip.hidden = true; } return; }
+  const g = rotGroupByKey(state.rotMarket, dot.getAttribute("data-key"));
+  if (!g) return;
+  rotShowTip(g, ev.clientX, ev.clientY);
+  if (ev.pointerType === "touch") rotTipPinned = true;
+});
 
 /* ==========================================================================
    ③ 종목 검색 · 랭킹
@@ -4335,6 +4964,33 @@ document.addEventListener("click", function (ev) {
     if (!QUAD_PERIODS.some(p => p.key === v)) return;
     state.quadPeriod = v;
     if (DATA) renderBriefing();
+    return;
+  }
+  if (action === "rot-market") {
+    const v = el.getAttribute("data-val") === "KR" ? "KR" : "US";
+    if (state.rotMarket !== v) { state.rotMarket = v; state.rotFocus = null; refreshRotation(); }
+    return;
+  }
+  if (action === "rot-tail") {
+    const v = el.getAttribute("data-val");
+    if (ROT_TAILS.some(t => t.key === v) && state.rotTail !== v) { state.rotTail = v; refreshRotation(); }
+    return;
+  }
+  if (action === "rot-focus") {
+    const k = el.getAttribute("data-key") || "";
+    if (!k) return;
+    state.rotFocus = state.rotFocus === k ? null : k;
+    rotApplyFocus();
+    return;
+  }
+  if (action === "rot-focus-clear") {
+    state.rotFocus = null;
+    rotApplyFocus();
+    return;
+  }
+  if (action === "rot-tl-period") {
+    const v = el.getAttribute("data-val") === "6m" ? "6m" : "1y";
+    if (state.rotTimeline !== v) { state.rotTimeline = v; refreshRotation(); }
     return;
   }
   if (action === "set-period") {
