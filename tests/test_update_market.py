@@ -3641,7 +3641,11 @@ def test_readme_documents_sixteenth_upgrade():
 # ---------------------------------------------------------------------------
 def test_rotation_snapshot_points_on_real_daily_data():
     """17차: 과거 시점 스냅샷(4·8·12주 전 = 20·40·60거래일 전)의 좌표·국면·수익률이
-    미국 20개·한국 9개 모두 유효하고, 지금과 다른 국면 구성을 보인다(시점 전환이 실제로 점을 옮긴다)."""
+    미국 20개·한국 9개 모두 유효하고, 지금과 다른 국면 구성을 보인다(시점 전환이 실제로 점을 옮긴다).
+
+    일간 데이터가 매 갱신마다 굴러가므로 '어느 시점에 어느 섹터가 무슨 국면'이라는 라벨은 고정하지 않는다.
+    대신 스냅샷 위치(거래일 인덱스·날짜 정렬), 유효한 국면 이름, 임계값(100) 일치, 시점까지의 데이터만으로
+    다시 계산한 좌표·국면과의 일치(룩어헤드 없음), 좌표가 실제로 이동한다는 구조적 불변만 검증한다."""
     app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
     data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
     closes = data["daily"]["closes"]
@@ -3649,43 +3653,57 @@ def test_rotation_snapshot_points_on_real_daily_data():
     assert "const ROT_SNAP_WEEK_STEP = 5;" in app
     us = _parse_rot_groups(app, "ROT_GROUPS_US")
     kr = _parse_rot_groups(app, "ROT_GROUPS_KR")
+    assert {"cyber", "semis"} <= {g["key"] for g in us}
+    assert "kr_semis" in {g["key"] for g in kr}
+    valid_quads = {"leading", "weakening", "improving", "lagging"}
+    week_offsets = (0, 4, 8, 12)
     for groups, market, bench in ((us, "US", "SPY"), (kr, "KR", "069500.KS")):
         axis = dates[market]
         before = after = None
+        moved_12w = 0
         for g in groups:
             comp = _rot_composite(closes, axis, g["symbols"])
             ratio, mom, last = _rot_rrg(comp, closes[bench])
-            for w in (0, 4, 8, 12):
+            assert last == len(axis) - 1, (market, g["key"], last, len(axis) - 1)
+            latest_date = datetime.strptime(axis[last], "%Y-%m-%d")
+            for w in week_offsets:
                 t = last - 5 * w
+                assert t >= 0, (market, g["key"], w)
+                # 스냅샷은 최신 거래일에서 정확히 5거래일(=1주) 간격 — 날짜도 w주 전과 맞는다(주말·공휴일 여유 포함)
+                delta_days = (latest_date - datetime.strptime(axis[t], "%Y-%m-%d")).days
+                if w == 0:
+                    assert t == last and delta_days == 0 and axis[t] == axis[-1]
+                else:
+                    assert 7 * w <= delta_days <= 7 * w + 15, (market, g["key"], w, delta_days)
                 assert ratio[t] is not None and mom[t] is not None, (market, g["key"], w)
                 assert 60 < ratio[t] < 160 and 60 < mom[t] < 140, (market, g["key"], w, ratio[t], mom[t])
                 # 그 시점의 1개월·3개월 수익률 기준점이 존재한다
                 assert comp[t - 21] and comp[t - 63], (market, g["key"], w)
+                # 국면은 4개 중 하나의 유효한 이름이고, 100 기준 사분면 규칙과 일치한다
+                q = _rot_quad(ratio[t], mom[t])
+                assert q in valid_quads, (market, g["key"], w, q)
+                assert q == ("leading" if ratio[t] >= 100 and mom[t] >= 100 else
+                             "weakening" if ratio[t] >= 100 else
+                             "improving" if mom[t] >= 100 else "lagging")
+                # 스냅샷 시점까지의 데이터만으로 다시 계산해도 같은 좌표·국면 — 미래 데이터 참조 없음
+                r_t, m_t, l_t = _rot_rrg(comp[:t + 1], closes[bench][:t + 1])
+                assert l_t == t, (market, g["key"], w, l_t, t)
+                assert r_t[t] == pytest.approx(ratio[t], abs=1e-9)
+                assert m_t[t] == pytest.approx(mom[t], abs=1e-9)
+                assert _rot_quad(r_t[t], m_t[t]) == q
                 if w == 0:
                     before = before or []
-                    before.append(_rot_quad(ratio[t], mom[t]))
+                    before.append(q)
                 if w == 12:
                     after = after or []
-                    after.append(_rot_quad(ratio[t], mom[t]))
+                    after.append(q)
+            if abs(ratio[last] - ratio[last - 60]) > 1.0 or abs(mom[last] - mom[last - 60]) > 1.0:
+                moved_12w += 1
         # 지금과 12주 전의 국면 배치가 달라진다 — 스냅샷 전환이 의미 있는 비교가 된다
         assert before != after, market
         assert any(a != b for a, b in zip(before, after)), market
-    # 미국: 12주 전 '쉬는 중'이던 사이버보안이 지금 '주도', 12주 전 '주도'던 반도체가 지금 '소외'
-    us_axis = dates["US"]
-    def _quad_at(group_key, w):
-        g = [x for x in us if x["key"] == group_key][0]
-        comp = _rot_composite(closes, us_axis, g["symbols"])
-        ratio, mom, last = _rot_rrg(comp, closes["SPY"])
-        return _rot_quad(ratio[last - 5 * w], mom[last - 5 * w])
-    assert _quad_at("cyber", 0) == "leading" and _quad_at("cyber", 12) == "weakening"
-    assert _quad_at("semis", 12) == "leading" and _quad_at("semis", 0) == "improving"
-    # 한국: 8주 전 '주도'던 반도체가 지금 '소외'
-    kr_axis = dates["KR"]
-    kr_semis = [x for x in kr if x["key"] == "kr_semis"][0]
-    comp = _rot_composite(closes, kr_axis, kr_semis["symbols"])
-    ratio, mom, last = _rot_rrg(comp, closes["069500.KS"])
-    assert _rot_quad(ratio[last - 40], mom[last - 40]) == "leading"
-    assert _rot_quad(ratio[last], mom[last]) == "lagging"
+        # 절반 이상의 섹터·테마 좌표가 12주 사이 1포인트 넘게 이동한다 (정지한 그림이 아니다)
+        assert moved_12w >= len(groups) // 2, (market, moved_12w, len(groups))
 
 
 def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
