@@ -3069,8 +3069,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20261231-18"' in html
-    assert 'src="assets/app.js?v=20261231-18"' in html
+    assert 'href="assets/style.css?v=20261231-19"' in html
+    assert 'src="assets/app.js?v=20261231-19"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3554,8 +3554,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-18"' in html
-    assert 'src="assets/app.js?v=20261231-18"' in html
+    assert 'href="assets/style.css?v=20261231-19"' in html
+    assert 'src="assets/app.js?v=20261231-19"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3684,8 +3684,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-18"' in html
-    assert 'src="assets/app.js?v=20261231-18"' in html
+    assert 'href="assets/style.css?v=20261231-19"' in html
+    assert 'src="assets/app.js?v=20261231-19"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -3992,7 +3992,7 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
     css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     # 1) 선택지: 지수 3종 · 기간 5종 · 지표 15종(매수/매도/유동성/추세 태그)
-    for token in ('overlay: { index: "spx", indicator: "vix", period: "10y" }',
+    for token in ('overlay: { index: "spx", indicator: "vix", period: "10y", range: null }',
                   'const OV_INDICES = [', '{ id: "spx", label: "S&P 500"', '{ id: "ndx", label: "나스닥 100"', '{ id: "dji", label: "다우존스"',
                   'const OV_PERIODS = [', '{ key: "1y", label: "1년"', '{ key: "3y", label: "3년"', '{ key: "5y", label: "5년"',
                   '{ key: "10y", label: "10년"', '{ key: "all", label: "전체(최대)"',
@@ -4039,8 +4039,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20261231-18"' in html
-    assert 'src="assets/app.js?v=20261231-18"' in html
+    assert 'href="assets/style.css?v=20261231-19"' in html
+    assert 'src="assets/app.js?v=20261231-19"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4050,4 +4050,103 @@ def test_readme_documents_eighteenth_upgrade():
     for token in ("18차 업그레이드", "증시 지수 × 핵심 지표 겹쳐보기", "회색", "NBER", "M1", "M2",
                   "스테이블코인", "MVRV", "DBnomics", "ECOS", "OECD CLI", "DefiLlama", "Coin Metrics",
                   "20261231-18"):
+        assert token in readme, token
+
+
+def test_repository_data_supports_nineteenth_overlay_zoom_ranges():
+    """19차: 확대·축소 구간이 실제 데이터 도메인 안에서 성립하는지 — 기본 10년 구간, 2020 코로나 확대 구간, 최소 14일."""
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    ov = data["overlay"]
+    idx = um.expand_compact(ov["indices"]["spx"])
+    ind = um.expand_compact(ov["indicators"]["vix"])
+    dom_start = min(idx[0]["d"], ind[0]["d"])
+    dom_end = max(idx[-1]["d"], ind[-1]["d"])
+    assert dom_start <= "1992-01-01" and dom_end >= "2026-01-01"
+    # 전체 도메인은 3만일이 넘고, 기본 10년(3652일) 구간은 도메인 안에 들어온다
+    from datetime import date
+    d0 = date.fromisoformat(dom_start)
+    d1 = date.fromisoformat(dom_end)
+    assert (d1 - d0).days > 13000
+    ten_y_start = date.fromordinal(d1.toordinal() - 3652).isoformat()
+    assert dom_start < ten_y_start < dom_end
+    # 2019-06-01 ~ 2020-12-31 확대 구간에 코로나 침체 띠가 실제로 걸친다
+    bands = ov["recessions"]
+    corona = [b for b in bands if "코로나" in b["label"]]
+    assert corona and corona[0]["start"] <= "2020-12-31" and corona[0]["end"] >= "2019-06-01"
+    assert corona[0]["start"] >= "2020-01-01"
+    # 1990~현재 사이의 침체·급락 띠가 브러시 미리보기에 모두 그려질 수 있어야 한다(도메인 안)
+    inside = [b for b in bands if b["end"] >= dom_start and b["start"] <= dom_end]
+    assert len(inside) >= 5
+
+
+def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    # 1) 상태·상수: 사용자 지정 구간(custom) · 최소 확대 14일 · 드래그 임계 12px
+    for token in ('overlay: { index: "spx", indicator: "vix", period: "10y", range: null }',
+                  'const OV_CUSTOM_PERIOD = { key: "custom", label: "사용자 지정", days: 0 };',
+                  "const OV_MIN_SPAN = 14;", "const OV_DRAG_PX = 12;",
+                  'state.overlay.period = "custom"; state.overlay.range = { sT:', 'state.overlay.period = "all"; state.overlay.range = null;'):
+        assert token in app, token
+    # 2) 모델: [sT, eT] 구간 슬라이스 · 도메인 정규화 · 도메인/전체 시계열 반환
+    for token in ("function ovSliceRange(rows, sT, eT)", "function ovNormRange(sT, eT, domS, domE)",
+                  "ovNormRange(st.range.sT, st.range.eT, dataStart, dataEnd)",
+                  "domStart: dataStart, domEnd: dataEnd, fullIdx: idxAll",
+                  "if (eT != null && rows[i].t > eT) break;",
+                  "g.br = { W: W, H: brH, padL: padL, padR: padR"):
+        assert token in app, token
+    # 3) FRED 스타일 미니 타임라인 브러시: 전체 시계열 미리보기 · 회색 침체 띠 · 선택 창 · 좌우 손잡이 · 트랙 · 연도 눈금
+    for token in ("function ovBrushSvg(m)", 'class="ov-brush" id="ov-brush"', 'data-ov-br="track"',
+                  'class="ov-br-win" data-ov-br="pan"', 'class="ov-br-handle"', 'class="ov-br-hit" data-ov-br=',
+                  'class="ov-br-panhit" data-ov-br="pan"', "const tinyWin = selW < 14;",
+                  "rgba(148,163,184,0.32)", "stroke-opacity=\"0.5\" stroke-width=\"1.2\"",
+                  "const yrStep = yrSpan > 26 ? (g.narrow ? 10 : 5)", "role=\"group\" aria-label=\"기간 선택 미니 타임라인"):
+        assert token in app, token
+    # 4) 메인 차트 직접 드래그 확대 + 선택 사각형
+    for token in ('id="ov-zoom-sel" class="ov-zoom-sel"', 'ovDrag = { kind: "zoom", svg: svg, startX: ev.clientX, startVx: vx, curVx: vx, moved: false }',
+                  "Math.abs(ev.clientX - ovDrag.startX) < OV_DRAG_PX", 'svg.classList.add("ov-dragging")',
+                  "if (t1 - t0 >= Math.min(OV_MIN_SPAN, (g.endT - g.startT) * 0.5)) {", "ovSetRange(t0, t1);"):
+        assert token in app, token
+    # 5) 브러시 드래그(손잡이 2개 + 가운데 패닝 + 트랙 클릭) — 포인터/터치 공통
+    for token in ("function ovBrushDown(ev)", "function ovDocPointerMove(ev)", "function ovDocPointerUp(ev)",
+                  'document.addEventListener("pointermove", ovDocPointerMove);',
+                  'document.addEventListener("pointerup", ovDocPointerUp);',
+                  'document.addEventListener("pointercancel", ovDocPointerUp);',
+                  'if (d.role === "l") sT = Math.max(d.domStart, Math.min(t, d.endT - OV_MIN_SPAN));',
+                  'else if (d.role === "r") eT = Math.min(d.domEnd, Math.max(t, d.startT + OV_MIN_SPAN));',
+                  "let ns = d.startT + (t - d.t0);", "ovScheduleRefresh();"):
+        assert token in app, token
+    # 6) 확대/축소/이전/다음/전체 초기화 버튼 + 시작일~종료일 date input 2개
+    for token in ("function ovZoomRowHtml(m)", 'data-action="overlay-zoom-in"', 'data-action="overlay-zoom-out"',
+                  'data-action="overlay-pan" data-val="-1"', 'data-action="overlay-pan" data-val="1"',
+                  'data-action="overlay-reset"', "＋ 확대", "－ 축소", "◀ 이전", "▶ 다음", "↺ 전체 초기화",
+                  'id="ov-date-from" class="ov-date num"', 'id="ov-date-to" class="ov-date num"',
+                  ">시작일</label>", ">종료일</label>", 'action === "overlay-zoom-in"', 'action === "overlay-zoom-out"',
+                  'action === "overlay-pan"', 'action === "overlay-reset"', "function ovZoomBy(factor)", "function ovPanBy(dir)",
+                  "function ovApplyDateInput(isFrom, val)", 't.id === "ov-date-from" || t.id === "ov-date-to"'):
+        assert token in app, token
+    # 7) 프리셋 동기화 · 부분 리렌더 · 동적 범례/해설/안내
+    for token in ("function ovRefreshView()", "function ovScheduleRefresh()", "function ovSetRange(sT, eT)",
+                  "function ovLegendHtml(m)", "function ovReadHtml(m)", "function ovNoteHtml(m)",
+                  "$$('#brief-relation [data-action=\"overlay-period\"]')",
+                  "state.overlay.range = null; // 19차: 프리셋을 누르면 사용자 지정 확대 구간 해제(브러시도 즉시 동기화)",
+                  'id="ov-legend"', 'id="ov-view"', 'id="ov-zoom-row"', 'id="ov-note"',
+                  "ovChartSvg(m) + ovBrushSvg(m)"):
+        assert token in app, token
+    # 8) 반응형 CSS — 브러시 · 손잡이 · 확대 도구 · 날짜 입력
+    for token in (".ov-brush { display: block; width: 100%;", "touch-action: none", ".ov-brush .ov-br-win { cursor: grab; }",
+                  ".ov-brush .ov-br-hit { cursor: ew-resize; }", ".ov-brush .ov-br-panhit { cursor: grab; }",
+                  ".ov-svg.ov-dragging", ".ov-zoom-sel { pointer-events: none; }", ".ov-zoom-btns", ".ov-zoom-btn",
+                  ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
+        assert token in css, token
+    # 9) 캐시 방지 쿼리 19차
+    assert 'href="assets/style.css?v=20261231-19"' in html
+    assert 'src="assets/app.js?v=20261231-19"' in html
+
+
+def test_readme_documents_nineteenth_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("19차 업그레이드", "미니 타임라인", "브러시", "＋ 확대", "－ 축소", "◀ 이전", "▶ 다음",
+                  "↺ 전체 초기화", "시작일", "종료일", "20261231-19"):
         assert token in readme, token

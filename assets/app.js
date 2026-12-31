@@ -87,7 +87,7 @@ const state = {
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
   quadPeriod: "1y", // 15차: 4사분면 궤적 표시 기간 (3m / 6m / 1y)
-  overlay: { index: "spx", indicator: "vix", period: "10y" }, // 18차: 증시 지수 × 핵심 지표 겹쳐보기 선택
+  overlay: { index: "spx", indicator: "vix", period: "10y", range: null }, // 18차: 증시 지수 × 핵심 지표 겹쳐보기 선택 · 19차: range = 확대 구간 {sT,eT}(일 수)
   rotMarket: "US", // 16차: 섹터 로테이션(RRG) 시장 (US / KR)
   rotTail: "none", // 17차: RRG 꼬리 기간 — 기본은 없음(점·라벨만 깔끔하게) · 4w / 8w / 12w
   rotSnap: "now", // 17차: RRG 시점 스냅샷 — now(지금·기본) / 4w / 8w / 12w 전
@@ -1041,6 +1041,10 @@ const OV_PERIODS = [
   { key: "10y", label: "10년", days: 3652 },
   { key: "all", label: "전체(최대)", days: 0 },
 ];
+// 19차: 브러시·드래그·날짜 입력으로 고른 사용자 지정 확대 구간
+const OV_CUSTOM_PERIOD = { key: "custom", label: "사용자 지정", days: 0 };
+const OV_MIN_SPAN = 14; // 최소 확대 구간(일) — 이보다 좁아지지 않는다
+const OV_DRAG_PX = 12; // 메인 차트 드래그 확대 최소 이동 거리(px) — 짧은 움직임은 호버 툴팁으로 둔다
 const OV_TAGS = [
   { key: "buy", label: "🟢 매수 타이밍 참고" },
   { key: "sell", label: "🔴 매도/과열 경계 참고" },
@@ -1127,7 +1131,10 @@ const OV_INDICATORS = [
 
 function ovIdxCfg(id) { return OV_INDICES.filter(x => x.id === id)[0] || OV_INDICES[0]; }
 function ovIndCfg(id) { return OV_INDICATORS.filter(x => x.id === id)[0] || OV_INDICATORS[0]; }
-function ovPeriodCfg(key) { return OV_PERIODS.filter(x => x.key === key)[0] || OV_PERIODS[3]; }
+function ovPeriodCfg(key) {
+  if (key === "custom") return OV_CUSTOM_PERIOD;
+  return OV_PERIODS.filter(x => x.key === key)[0] || OV_PERIODS[3];
+}
 function ovExpand(compact) {
   const out = [];
   if (!compact || !compact.t || !compact.v) return out;
@@ -1151,28 +1158,66 @@ function ovSliceTail(rows, cutT) {
   let i = 0; while (i < rows.length && rows[i].t < cutT) i++;
   return rows.slice(Math.max(0, i - 1));
 }
+// 19차: [sT, eT] 구간만 — 왼쪽 경계는 선이 끊기지 않게 바로 앞 점 1개를 포함
+function ovSliceRange(rows, sT, eT) {
+  if (!rows.length) return [];
+  if (sT == null && eT == null) return rows.slice();
+  let lo = 0, hi = rows.length;
+  if (sT != null) { while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid].t < sT) lo = mid + 1; else hi = mid; } }
+  const out = [];
+  for (let i = Math.max(0, lo - 1); i < rows.length; i++) {
+    if (eT != null && rows[i].t > eT) break;
+    out.push(rows[i]);
+  }
+  return out;
+}
+// 19차: 확대 구간을 전체 도메인 안으로 정규화 — 최소 14일, 도메인 밖으로 못 나간다
+function ovNormRange(sT, eT, domS, domE) {
+  let s = Math.round(sT), e = Math.round(eT);
+  if (!isFinite(s) || !isFinite(e) || !(e > s)) return null;
+  const maxSpan = Math.max(1, domE - domS);
+  const span = Math.max(Math.min(OV_MIN_SPAN, maxSpan), Math.min(e - s, maxSpan));
+  e = s + span;
+  if (e > domE) { e = domE; s = e - span; }
+  if (s < domS) { s = domS; e = Math.min(domE, s + span); }
+  return { sT: s, eT: e };
+}
 function ovModel() {
   const st = state.overlay || {};
-  const idxCfg = ovIdxCfg(st.index), indCfg = ovIndCfg(st.indicator), per = ovPeriodCfg(st.period);
+  const idxCfg = ovIdxCfg(st.index), indCfg = ovIndCfg(st.indicator);
   const idxAll = ovSeries(idxCfg.id), indAll = ovSeries(indCfg.id);
   if (idxAll.length < 2) return null;
-  const endT = Math.max(idxAll[idxAll.length - 1].t, indAll.length ? indAll[indAll.length - 1].t : -Infinity);
-  const cutT = per.days ? endT - per.days : null;
-  const idxRows = ovSliceTail(idxAll, cutT);
-  const indRows = ovSliceTail(indAll, cutT);
-  const startT = cutT != null ? cutT : Math.min(idxRows[0].t, indRows.length ? indRows[0].t : idxRows[0].t);
+  const dataEnd = Math.max(idxAll[idxAll.length - 1].t, indAll.length ? indAll[indAll.length - 1].t : -Infinity);
+  const dataStart = Math.min(idxAll[0].t, indAll.length ? indAll[0].t : idxAll[0].t);
   const bands = (((DATA.overlay || {}).recessions) || []).map(b => ({
     s: Math.round(Date.parse(b.start + "T00:00:00Z") / 86400000),
     e: Math.round(Date.parse(b.end + "T00:00:00Z") / 86400000),
     label: b.label || "", nber: !!b.nber, dd: b.dd,
   })).filter(b => isFinite(b.s) && isFinite(b.e));
+  const nr = (st.period === "custom" && st.range && isNum(st.range.sT) && isNum(st.range.eT))
+    ? ovNormRange(st.range.sT, st.range.eT, dataStart, dataEnd) : null;
+  const per = nr ? OV_CUSTOM_PERIOD : ovPeriodCfg(st.period === "custom" ? "10y" : st.period);
+  let idxRows, indRows, startT, endT;
+  if (nr) {
+    // 19차: 브러시·드래그·날짜 입력으로 고른 사용자 지정 확대 구간
+    startT = nr.sT; endT = nr.eT;
+    idxRows = ovSliceRange(idxAll, startT, endT);
+    indRows = ovSliceRange(indAll, startT, endT);
+  } else {
+    const cutT = per.days ? dataEnd - per.days : null;
+    endT = dataEnd;
+    idxRows = ovSliceTail(idxAll, cutT);
+    indRows = ovSliceTail(indAll, cutT);
+    startT = cutT != null ? cutT : Math.min(idxRows[0].t, indRows.length ? indRows[0].t : idxRows[0].t);
+  }
   return { idxCfg: idxCfg, indCfg: indCfg, per: per, idxRows: idxRows, indRows: indRows,
-           startT: startT, endT: endT, bands: bands,
+           startT: startT, endT: endT, domStart: dataStart, domEnd: dataEnd, fullIdx: idxAll, bands: bands,
            lastIdx: idxRows[idxRows.length - 1], lastInd: indRows.length ? indRows[indRows.length - 1] : null };
 }
 
 let ovGeom = null;
 function ovChartSvg(m) {
+  ovGeom = null;
   const narrow = typeof window !== "undefined" && window.innerWidth <= 640;
   const W = narrow ? 430 : 860, H = narrow ? 300 : 340;
   const padL = narrow ? 42 : 58, padR = narrow ? 46 : 66, padT = narrow ? 36 : 40, padB = narrow ? 26 : 30;
@@ -1194,7 +1239,15 @@ function ovChartSvg(m) {
   const g = { W: W, H: H, padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH,
               startT: m.startT, endT: m.endT, minIdx: mn, maxIdx: mx, minInd: jn, maxInd: jx,
               idxCfg: m.idxCfg, indCfg: m.indCfg, idxRows: m.idxRows, indRows: m.indRows,
-              bands: m.bands, hasInd: hasInd };
+              bands: m.bands, hasInd: hasInd, narrow: narrow, domStart: m.domStart, domEnd: m.domEnd };
+  // 19차: 하단 미니 타임라인 브러시 기하 — 전체 시계열 도메인[domStart, domEnd]을 가로 한 줄로
+  let fmn = Infinity, fmx = -Infinity;
+  (m.fullIdx || []).forEach(p => { if (p.v < fmn) fmn = p.v; if (p.v > fmx) fmx = p.v; });
+  if (!isFinite(fmn) || !isFinite(fmx)) { fmn = 0; fmx = 1; }
+  if (fmn === fmx) fmx = fmn + 1;
+  const brH = narrow ? 58 : 64, brPadT = 5, brPadB = 14;
+  g.br = { W: W, H: brH, padL: padL, padR: padR, padT: brPadT, padB: brPadB, plotW: plotW, plotH: brH - brPadT - brPadB,
+           domStart: m.domStart, domEnd: m.domEnd, minV: fmn, maxV: fmx };
   ovGeom = g;
   const X = t => padL + (Math.max(m.startT, Math.min(m.endT, t)) - m.startT) / Math.max(1, m.endT - m.startT) * plotW;
   const YI = v => padT + (1 - (v - mn) / (mx - mn)) * plotH;
@@ -1244,15 +1297,29 @@ function ovChartSvg(m) {
       s += '<text x="' + (W - padR + 7) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="start" font-size="' + fs + '" font-weight="700" fill="' + m.indCfg.color + '">' + esc(txt) + '</text>';
     }
   }
-  // X축 눈금
+  // X축 눈금 — 구간 길이에 따라 연도 경계(10년 이상) · YYYY.MM(6개월 초과) · MM.DD
   const spanD = m.endT - m.startT;
-  const fmtX = t => { const d = ovDay(Math.round(t)); return spanD > 730 ? d.slice(0, 4) : d.slice(0, 7).replace("-", "."); };
+  const fmtX = t => { const d = ovDay(Math.round(t)); return spanD > 730 ? d.slice(0, 4) : (spanD > 180 ? d.slice(0, 7).replace("-", ".") : d.slice(5).replace("-", ".")); };
   const xticks = narrow ? 3 : 5;
-  for (let k = 0; k <= xticks; k++) {
-    const t = m.startT + spanD * (k / xticks);
-    const x = X(t);
-    const anchor = k === 0 ? "start" : (k === xticks ? "end" : "middle");
-    s += '<text x="' + x.toFixed(1) + '" y="' + (H - 9) + '" text-anchor="' + anchor + '" font-size="' + fs + '" fill="#94a3b8">' + esc(fmtX(t)) + '</text>';
+  if (spanD > 730) {
+    // 19차: 임의 구간(예: 3.7년)에서도 같은 연도가 두 번 찍히지 않게 연도 경계에만 눈금을 놓는다
+    const y0 = new Date(m.startT * 86400000).getUTCFullYear(), y1 = new Date(m.endT * 86400000).getUTCFullYear();
+    const stepY = Math.max(1, Math.ceil(Math.max(1, y1 - y0) / (narrow ? 3 : 6)));
+    for (let y = y0; y <= y1; y++) {
+      if ((y - y0) % stepY !== 0) continue;
+      const ty = Math.round(Date.UTC(y, 0, 1) / 86400000);
+      if (ty < m.startT - 2 || ty > m.endT) continue;
+      const x = X(ty);
+      const anchor = x < padL + 20 ? "start" : (x > padL + plotW - 20 ? "end" : "middle");
+      s += '<text x="' + x.toFixed(1) + '" y="' + (H - 9) + '" text-anchor="' + anchor + '" font-size="' + fs + '" fill="#94a3b8">' + y + '</text>';
+    }
+  } else {
+    for (let k = 0; k <= xticks; k++) {
+      const t = m.startT + spanD * (k / xticks);
+      const x = X(t);
+      const anchor = k === 0 ? "start" : (k === xticks ? "end" : "middle");
+      s += '<text x="' + x.toFixed(1) + '" y="' + (H - 9) + '" text-anchor="' + anchor + '" font-size="' + fs + '" fill="#94a3b8">' + esc(fmtX(t)) + '</text>';
+    }
   }
   // 기준선(점선) — 라벨은 선·점 위에 다시 그려 가리지 않게 한다
   let refLabels = "";
@@ -1292,6 +1359,8 @@ function ovChartSvg(m) {
   s += '<circle id="ov-dot-idx" cx="0" cy="0" r="4.6" fill="#fff" stroke="' + m.idxCfg.color + '" stroke-width="2.2" opacity="0"/>';
   if (hasInd) s += '<circle id="ov-dot-ind" cx="0" cy="0" r="4.6" fill="#fff" stroke="' + m.indCfg.color + '" stroke-width="2.2" opacity="0"/>';
   s += '<rect class="ov-hit" x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="transparent"/>';
+  // 19차: 메인 차트 직접 드래그 확대 선택 사각형 (처음엔 숨김 · pointer-events 없음)
+  s += '<rect id="ov-zoom-sel" class="ov-zoom-sel" x="' + padL + '" y="' + padT + '" width="0" height="' + plotH + '" fill="rgba(79,70,229,0.14)" stroke="#4f46e5" stroke-width="1.2" opacity="0" pointer-events="none"/>';
   s += '</svg>';
   return s;
 }
@@ -1363,16 +1432,296 @@ function ovShowAt(ev) {
   tip.style.left = left.toFixed(1) + "px";
   tip.style.top = top.toFixed(1) + "px";
 }
+/* ==========================================================================
+   19차: 차트 기간 확대·축소 — FRED 스타일 미니 타임라인 브러시 · 메인 차트 드래그 확대 · 버튼 · 날짜 입력
+   - state.overlay.period === "custom" 이면 state.overlay.range = { sT, eT } (에포크 일 수) 구간을 그린다
+   - 브러시/드래그 중에는 화면 일부(#ov-view · 범례 · 도구 줄)만 다시 그리고 나머지 카드 버튼은 그대로 둔다
+   ========================================================================== */
+function ovBrushSvg(m) {
+  const g = ovGeom, b = g && g.br;
+  if (!g || !b || !m.fullIdx || m.fullIdx.length < 2) return "";
+  const W = b.W, H = b.H, padL = b.padL, padT = b.padT, plotW = b.plotW, plotH = b.plotH;
+  const ds = b.domStart, de = b.domEnd;
+  const BX = t => padL + (Math.max(ds, Math.min(de, t)) - ds) / Math.max(1, de - ds) * plotW;
+  const BY = v => padT + (1 - (v - b.minV) / Math.max(1e-9, b.maxV - b.minV)) * plotH;
+  let s = '<svg class="ov-brush" id="ov-brush" viewBox="0 0 ' + W + ' ' + H + '" role="group" aria-label="기간 선택 미니 타임라인 — 양쪽 손잡이나 가운데 선택 창을 드래그해 확대 구간을 바꿉니다">';
+  s += '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="#f8fafc"/>';
+  // 회색 침체·급락 띠 (전체 기간)
+  m.bands.forEach(bd => {
+    if (bd.e < ds || bd.s > de) return;
+    const x0 = BX(Math.max(bd.s, ds)), x1 = Math.max(x0 + 1, BX(Math.min(bd.e, de)));
+    s += '<rect x="' + x0.toFixed(1) + '" y="' + padT + '" width="' + (x1 - x0).toFixed(1) + '" height="' + plotH + '" fill="rgba(148,163,184,0.32)"/>';
+  });
+  // 전체 시계열 미니 프리뷰 (최대 ~360점으로 솎아 그린다)
+  const n = m.fullIdx.length, step = Math.max(1, Math.ceil(n / 360));
+  let d = "";
+  for (let i = 0; i < n; i += step) { const p = m.fullIdx[i]; d += (d ? "L" : "M") + BX(p.t).toFixed(1) + " " + BY(p.v).toFixed(1) + " "; }
+  const lp = m.fullIdx[n - 1];
+  d += "L" + BX(lp.t).toFixed(1) + " " + BY(lp.v).toFixed(1);
+  s += '<path d="' + d + '" fill="none" stroke="' + m.idxCfg.color + '" stroke-opacity="0.5" stroke-width="1.2" stroke-linejoin="round"/>';
+  // 연도 눈금
+  const y0 = new Date(ds * 86400000).getUTCFullYear(), y1 = new Date(de * 86400000).getUTCFullYear();
+  const yrSpan = y1 - y0;
+  const yrStep = yrSpan > 26 ? (g.narrow ? 10 : 5) : (yrSpan > (g.narrow ? 14 : 10) ? (g.narrow ? 5 : 2) : (g.narrow ? 2 : 1));
+  for (let y = Math.ceil(y0 / yrStep) * yrStep; y <= y1; y += yrStep) {
+    const ty = Math.round(Date.UTC(y, 0, 1) / 86400000);
+    if (ty < ds || ty > de) continue;
+    const x = BX(ty);
+    const anchor = x > padL + plotW - 26 ? "end" : "start";
+    s += '<text x="' + (anchor === "end" ? x - 2 : x + 2).toFixed(1) + '" y="' + (H - 3) + '" text-anchor="' + anchor + '" font-size="9.5" fill="#94a3b8">' + y + '</text>';
+  }
+  const sx0 = BX(m.startT), sx1 = Math.max(sx0 + 2, BX(m.endT));
+  // 선택 구간 밖은 옅게 가림
+  s += '<rect x="' + padL + '" y="' + padT + '" width="' + Math.max(0, sx0 - padL).toFixed(1) + '" height="' + plotH + '" fill="#ffffff" opacity="0.6" pointer-events="none"/>';
+  s += '<rect x="' + sx1.toFixed(1) + '" y="' + padT + '" width="' + Math.max(0, padL + plotW - sx1).toFixed(1) + '" height="' + plotH + '" fill="#ffffff" opacity="0.6" pointer-events="none"/>';
+  // 트랙(선택 밖 누르면 그 위치로 창 이동)
+  s += '<rect class="ov-br-track" data-ov-br="track" x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="transparent"/>';
+  // 선택 창(가운데 드래그 = 좌우 이동/패닝)
+  s += '<rect class="ov-br-win" data-ov-br="pan" x="' + sx0.toFixed(1) + '" y="' + padT + '" width="' + (sx1 - sx0).toFixed(1) + '" height="' + plotH + '" fill="rgba(79,70,229,0.14)" stroke="#4f46e5" stroke-width="1.5" rx="2"/>';
+  // 좌우 손잡이 + 터치 영역 — 창이 좁을수록 손잡이 영역을 줄여 가운데(패닝)를 잡을 수 있게 한다
+  const selW = sx1 - sx0;
+  const tinyWin = selW < 14; // 아주 좁은 창: 손잡이 대신 가운데 패닝만 (크기는 버튼·날짜 입력으로)
+  const hW = 10, hHit = Math.min(22, Math.max(10, selW / 2));
+  [['l', sx0], ['r', sx1]].forEach(h => {
+    const cx = h[1];
+    s += '<rect class="ov-br-handle" x="' + (cx - hW / 2).toFixed(1) + '" y="' + (padT - 2) + '" width="' + hW + '" height="' + (plotH + 4) + '" rx="3" fill="#4f46e5" pointer-events="none"/>';
+    s += '<line x1="' + cx.toFixed(1) + '" x2="' + cx.toFixed(1) + '" y1="' + (padT + plotH * 0.28).toFixed(1) + '" y2="' + (padT + plotH * 0.72).toFixed(1) + '" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" opacity="0.9" pointer-events="none"/>';
+    if (!tinyWin) s += '<rect class="ov-br-hit" data-ov-br="' + h[0] + '" x="' + (cx - hHit / 2).toFixed(1) + '" y="' + (padT - 4) + '" width="' + hHit.toFixed(1) + '" height="' + (plotH + 8) + '" fill="transparent"/>';
+  });
+  if (tinyWin) {
+    const pw = 28, cxw = (sx0 + sx1) / 2;
+    const px = Math.max(padL, Math.min(padL + plotW - pw, cxw - pw / 2));
+    s += '<rect class="ov-br-panhit" data-ov-br="pan" x="' + px.toFixed(1) + '" y="' + (padT - 4) + '" width="' + pw + '" height="' + (plotH + 8) + '" fill="transparent"/>';
+  }
+  s += '</svg>';
+  return s;
+}
+
+let ovDrag = null, ovDocDragBound = false, ovRafPending = false;
+function ovVxOf(el, clientX, vw) {
+  const r = el.getBoundingClientRect();
+  return (clientX - r.left) / Math.max(1, r.width) * vw;
+}
+function ovBrushTimeAt(vx) {
+  const b = ovGeom && ovGeom.br;
+  if (!b) return null;
+  const x = Math.max(b.padL, Math.min(b.padL + b.plotW, vx));
+  return b.domStart + (x - b.padL) / Math.max(1, b.plotW) * (b.domEnd - b.domStart);
+}
+// 상태에 구간 저장 — 도메인 전체를 덮으면 "전체(최대)" 프리셋으로 표시한다
+function ovStoreRange(sT, eT) {
+  const g = ovGeom; if (!g) return;
+  const s = Math.round(sT), e = Math.round(eT);
+  if (s <= g.domStart && e >= g.domEnd) { state.overlay.period = "all"; state.overlay.range = null; }
+  else { state.overlay.period = "custom"; state.overlay.range = { sT: s, eT: e }; }
+}
+function ovRefreshView() {
+  const view = $("#ov-view");
+  const m = ovModel();
+  if (!view || !m) return;
+  view.innerHTML = ovChartSvg(m) + ovBrushSvg(m);
+  const tip = $("#ov-tip"); if (tip) tip.hidden = true;
+  const lg = $("#ov-legend"); if (lg) lg.innerHTML = ovLegendHtml(m);
+  const zr = $("#ov-zoom-row"); if (zr) zr.innerHTML = ovZoomRowHtml(m);
+  const rd = $("#ov-read"); if (rd) rd.innerHTML = ovReadHtml(m);
+  const nt = $("#ov-note"); if (nt) nt.innerHTML = ovNoteHtml(m);
+  $$('#brief-relation [data-action="overlay-period"]').forEach(b => {
+    const on = !state.overlay.range && b.getAttribute("data-val") === state.overlay.period;
+    b.classList.toggle("active", on); b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  bindOverlayChart();
+}
+function ovScheduleRefresh() {
+  if (ovRafPending) return;
+  ovRafPending = true;
+  requestAnimationFrame(function () { ovRafPending = false; ovRefreshView(); });
+}
+function ovSetRange(sT, eT) {
+  const g = ovGeom; if (!g) return;
+  const r = ovNormRange(sT, eT, g.domStart, g.domEnd);
+  if (!r) return;
+  ovStoreRange(r.sT, r.eT);
+  ovRefreshView();
+}
+function ovZoomBy(factor) {
+  const g = ovGeom; if (!g) return;
+  const span = g.endT - g.startT, c = (g.startT + g.endT) / 2;
+  const full = g.domEnd - g.domStart;
+  const ns = Math.max(Math.min(OV_MIN_SPAN, full), Math.min(full, span * factor));
+  if (Math.round(ns) === Math.round(span)) { if (factor > 1) return; }
+  const s = Math.round(c - ns / 2);
+  ovSetRange(s, s + Math.round(ns));
+}
+function ovPanBy(dir) {
+  const g = ovGeom; if (!g) return;
+  const span = g.endT - g.startT;
+  const step = Math.max(1, Math.round(span * 0.8));
+  const s = g.startT + dir * step;
+  if (dir < 0 && g.startT <= g.domStart) return;
+  if (dir > 0 && g.endT >= g.domEnd) return;
+  ovSetRange(s, s + span);
+}
+function ovDateToT(v) {
+  const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || ""));
+  if (!m2) return null;
+  return Math.round(Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3])) / 86400000);
+}
+function ovApplyDateInput(isFrom, val) {
+  const g = ovGeom; if (!g) return;
+  const t = ovDateToT(val);
+  if (t == null) { ovRefreshView(); return; }
+  let s = g.startT, e = g.endT;
+  if (isFrom) { s = t; if (s >= e) e = s + OV_MIN_SPAN; }
+  else { e = t; if (e <= s) s = e - OV_MIN_SPAN; }
+  ovSetRange(s, e);
+}
+function ovBrushDown(ev) {
+  const g = ovGeom, b = g && g.br;
+  const brush = ev.currentTarget;
+  if (!g || !b) return;
+  const roleEl = ev.target instanceof Element ? ev.target.closest("[data-ov-br]") : null;
+  const role = roleEl ? roleEl.getAttribute("data-ov-br") : null;
+  if (!role) return;
+  if (ev.pointerType === "mouse" && ev.button !== 0) return;
+  if (ev.cancelable) ev.preventDefault();
+  ovTouchPinned = false;
+  ovHideTip();
+  const t = ovBrushTimeAt(ovVxOf(brush, ev.clientX, b.W));
+  if (t == null) return;
+  let sT = g.startT, eT = g.endT, r = role;
+  if (role === "track") {
+    const span = eT - sT;
+    let ns = t - span / 2;
+    ns = Math.max(b.domStart, Math.min(b.domEnd - span, ns));
+    sT = ns; eT = ns + span; r = "pan";
+    ovStoreRange(sT, eT);
+    ovScheduleRefresh();
+  }
+  ovDrag = { kind: "brush", role: r, t0: t, startT: sT, endT: eT, domStart: b.domStart, domEnd: b.domEnd,
+             brW: b.W, lastS: Math.round(sT), lastE: Math.round(eT), moved: false };
+}
+function ovDocPointerMove(ev) {
+  if (!ovDrag) return;
+  const g = ovGeom;
+  if (!g) return;
+  if (ovDrag.kind === "zoom") {
+    const svg = ovDrag.svg;
+    if (!svg || !svg.isConnected) return;
+    const vx = ovVxOf(svg, ev.clientX, g.W);
+    ovDrag.curVx = vx;
+    if (!ovDrag.moved) {
+      if (Math.abs(ev.clientX - ovDrag.startX) < OV_DRAG_PX) return;
+      ovDrag.moved = true;
+      ovTouchPinned = false;
+      ovHideTip();
+      svg.classList.add("ov-dragging");
+    }
+    const sel = svg.querySelector("#ov-zoom-sel");
+    if (sel) {
+      const x0 = Math.max(g.padL, Math.min(g.padL + g.plotW, Math.min(ovDrag.startVx, vx)));
+      const x1 = Math.max(g.padL, Math.min(g.padL + g.plotW, Math.max(ovDrag.startVx, vx)));
+      sel.setAttribute("x", x0.toFixed(1));
+      sel.setAttribute("width", Math.max(0, x1 - x0).toFixed(1));
+      sel.setAttribute("opacity", "1");
+    }
+    if (ev.cancelable) ev.preventDefault();
+    return;
+  }
+  if (ovDrag.kind === "brush") {
+    const bs = $("#ov-brush");
+    if (!bs) return;
+    const t = ovBrushTimeAt(ovVxOf(bs, ev.clientX, ovDrag.brW));
+    if (t == null) return;
+    const d = ovDrag;
+    let sT = d.startT, eT = d.endT;
+    if (d.role === "l") sT = Math.max(d.domStart, Math.min(t, d.endT - OV_MIN_SPAN));
+    else if (d.role === "r") eT = Math.min(d.domEnd, Math.max(t, d.startT + OV_MIN_SPAN));
+    else if (d.role === "pan") {
+      const span = d.endT - d.startT;
+      let ns = d.startT + (t - d.t0);
+      ns = Math.max(d.domStart, Math.min(d.domEnd - span, ns));
+      sT = ns; eT = ns + span;
+    }
+    if (Math.round(sT) === d.lastS && Math.round(eT) === d.lastE) return;
+    d.lastS = Math.round(sT); d.lastE = Math.round(eT);
+    d.moved = true;
+    ovStoreRange(sT, eT);
+    ovScheduleRefresh();
+    if (ev.cancelable) ev.preventDefault();
+  }
+}
+function ovDocPointerUp(ev) {
+  const d = ovDrag;
+  if (!d) return;
+  const cancelled = !!(ev && ev.type === "pointercancel");
+  if (d.kind === "brush" && ev && ev.type === "pointerup" && ev.clientX != null) ovDocPointerMove(ev);
+  ovDrag = null;
+  if (d.kind !== "zoom") return;
+  const svg = d.svg;
+  if (svg && svg.isConnected) {
+    svg.classList.remove("ov-dragging");
+    if (cancelled) {
+      const sel0 = svg.querySelector("#ov-zoom-sel");
+      if (sel0) sel0.setAttribute("opacity", "0");
+      return;
+    }
+    if (d.moved) {
+      const g = ovGeom;
+      if (g) {
+        const x0 = Math.max(g.padL, Math.min(g.padL + g.plotW, Math.min(d.startVx, d.curVx)));
+        const x1 = Math.max(g.padL, Math.min(g.padL + g.plotW, Math.max(d.startVx, d.curVx)));
+        const t0 = g.startT + (x0 - g.padL) / Math.max(1, g.plotW) * (g.endT - g.startT);
+        const t1 = g.startT + (x1 - g.padL) / Math.max(1, g.plotW) * (g.endT - g.startT);
+        if (t1 - t0 >= Math.min(OV_MIN_SPAN, (g.endT - g.startT) * 0.5)) {
+          ovSetRange(t0, t1);
+          ovHideTip();
+          return;
+        }
+        const sel = svg.querySelector("#ov-zoom-sel");
+        if (sel) sel.setAttribute("opacity", "0");
+      }
+    }
+  }
+  // 드래그 없이 터치로 짧게 누르면 기존처럼 툴팁 고정
+  if (!d.moved && ev && ev.type === "pointerup" && ev.pointerType === "touch") {
+    ovTouchPinned = true;
+    ovShowAt(ev);
+  }
+}
+function ovBindDocDrag() {
+  if (ovDocDragBound) return;
+  ovDocDragBound = true;
+  document.addEventListener("pointermove", ovDocPointerMove);
+  document.addEventListener("pointerup", ovDocPointerUp);
+  document.addEventListener("pointercancel", ovDocPointerUp);
+}
 function bindOverlayChart() {
+  ovBindDocDrag();
   const wrap = $("#ov-chart-wrap");
   if (!wrap) return;
   const svg = wrap.querySelector(".ov-svg");
-  if (!svg) return;
-  const at = ev => ovShowAt(ev);
-  const leave = ev => { if (ev && ev.pointerType === "touch" && ovTouchPinned) return; ovHideTip(); };
-  svg.addEventListener("pointermove", at);
-  svg.addEventListener("pointerdown", ev => { if (ev.pointerType === "touch") ovTouchPinned = true; at(ev); });
-  svg.addEventListener("pointerleave", leave);
+  if (svg) {
+    const at = ev => ovShowAt(ev);
+    const leave = ev => { if (ev && ev.pointerType === "touch" && ovTouchPinned) return; ovHideTip(); };
+    svg.addEventListener("pointermove", ev => {
+      if (ovDrag && ovDrag.kind === "zoom" && ovDrag.moved) return;
+      if (ovDrag && ovDrag.kind === "brush") return;
+      at(ev);
+    });
+    // 19차: 메인 차트 위를 가로로 쭉 드래그하면 그 구간으로 확대 (12px 이상 움직일 때만 — 짧으면 호버 툴팁)
+    svg.addEventListener("pointerdown", ev => {
+      const g = ovGeom;
+      if (!g) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      const vx = ovVxOf(svg, ev.clientX, g.W);
+      if (vx < g.padL - 8 || vx > g.padL + g.plotW + 8) return;
+      ovDrag = { kind: "zoom", svg: svg, startX: ev.clientX, startVx: vx, curVx: vx, moved: false };
+      if (ev.pointerType === "touch") at(ev);
+    });
+    svg.addEventListener("pointerleave", leave);
+  }
+  const brush = wrap.querySelector("#ov-brush");
+  if (brush) brush.addEventListener("pointerdown", ovBrushDown);
   if (!ovDocBound) {
     ovDocBound = true;
     document.addEventListener("pointerdown", ev => {
@@ -1398,25 +1747,59 @@ function ovControlHtml(m) {
     '</div>';
 }
 
+function ovLegendHtml(m) {
+  const idxLast = m.lastIdx, indLast = m.lastInd;
+  return '<span class="lg"><span class="sw" style="background:' + m.idxCfg.color + '"></span>' + esc(m.idxCfg.label) + ' <span class="note">(왼쪽 축)</span> <b class="num">' + esc(idxLast ? fmtNum(idxLast.v, 2) : "—") + '</b> <span class="note">' + (idxLast ? ovDay(idxLast.t) : "") + '</span></span>' +
+    '<span class="lg"><span class="sw" style="background:' + m.indCfg.color + '"></span>' + esc(m.indCfg.label) + ' <span class="note">(오른쪽 축)</span> <b class="num">' + (indLast ? esc(m.indCfg.fmt(indLast.v)) : "—") + '</b> <span class="note">' + (indLast ? ovDay(indLast.t) : "") + '</span></span>' +
+    '<span class="lg"><span class="sw ov-sw-gray"></span>회색 영역: 경기침체·주요 급락기 <span class="note">(NBER 공식 침체 + S&amp;P 500 15% 이상 급락)</span></span>';
+}
+function ovReadHtml(m) {
+  const indLast = m.lastInd;
+  if (!indLast) return "";
+  const zone = ovZone(m.indCfg, indLast.v);
+  return '<p class="ov-read"><b>' + esc(m.indCfg.label) + ' ' + esc(m.indCfg.fmt(indLast.v)) + '</b>' + (zone ? ' — ' + esc(zone) : '') + (m.indCfg.note ? ' · <span class="note">' + esc(m.indCfg.note) + '</span>' : '') + '</p>';
+}
+function ovNoteHtml(m) {
+  const spanTxt = ovDay(m.startT) + " ~ " + ovDay(m.endT);
+  return '<p class="note mt-8">표시 구간 ' + esc(spanTxt) + ' (' + esc(m.per.label) + ') · 최근 3년은 일간, 그 이전은 주간 종가로 압축 · 출처: 지수·VIX·MOVE = Yahoo Finance, 금리차 = US Treasury 일간 금리, 경기선행지표 = OECD CLI YoY, 실업률 = US BLS, 통화량 = FRED H.6(DBnomics 경유) · IMF IFS, 스테이블코인 = DefiLlama, MVRV Z = Coin Metrics 자체 계산 · 회색 영역은 NBER 공식 경기침체와 S&amp;P 500 고점 대비 15% 이상 하락 구간만 실제 차트 범위에 맞춰 표시합니다 · 참고용이며 투자 권유가 아닙니다.</p>';
+}
+// 19차: 확대·축소 도구 줄 — 버튼 5개 + 시작일~종료일 직접 입력(input type=date)
+function ovZoomRowHtml(m) {
+  const from = ovDay(m.startT), to = ovDay(m.endT), dS = ovDay(m.domStart), dE = ovDay(m.domEnd);
+  const span = Math.round(m.endT - m.startT);
+  const spanTxt = span >= 365 ? (span / 365.25).toFixed(1) + "년" : span + "일";
+  return '<div class="ov-ctl-row ov-zoom-row">' +
+    '<span class="ov-ctl-label">🔍 확대·축소 <span class="note">차트 위 드래그</span></span>' +
+    '<div class="ov-zoom-tools">' +
+      '<div class="ov-zoom-btns" role="group" aria-label="차트 기간 확대·축소">' +
+        '<button type="button" class="ov-btn ov-zoom-btn" data-action="overlay-zoom-in" title="현재 구간 가운데를 기준으로 2배 확대">＋ 확대</button>' +
+        '<button type="button" class="ov-btn ov-zoom-btn" data-action="overlay-zoom-out" title="현재 구간을 2배로 축소">－ 축소</button>' +
+        '<button type="button" class="ov-btn ov-zoom-btn" data-action="overlay-pan" data-val="-1" title="이전 기간으로 이동">◀ 이전</button>' +
+        '<button type="button" class="ov-btn ov-zoom-btn" data-action="overlay-pan" data-val="1" title="다음 기간으로 이동">▶ 다음</button>' +
+        '<button type="button" class="ov-btn ov-zoom-btn ov-zoom-reset" data-action="overlay-reset" title="전체 기간으로 되돌리기">↺ 전체 초기화</button>' +
+      '</div>' +
+      '<div class="ov-date-range">' +
+        '<label class="ov-date-lbl" for="ov-date-from">시작일</label><input type="date" id="ov-date-from" class="ov-date num" min="' + dS + '" max="' + dE + '" value="' + from + '" aria-label="표시 시작일">' +
+        '<span class="ov-date-sep" aria-hidden="true">~</span>' +
+        '<label class="ov-date-lbl" for="ov-date-to">종료일</label><input type="date" id="ov-date-to" class="ov-date num" min="' + dS + '" max="' + dE + '" value="' + to + '" aria-label="표시 종료일">' +
+        '<span class="ov-span num" id="ov-span">' + esc(spanTxt) + '</span>' +
+      '</div>' +
+    '</div></div>';
+}
 function relationCardHtml(r) {
   const m = ovModel();
   const head = '<div class="card-head"><div><h2 class="card-title">📉 증시 지수 × 핵심 지표 겹쳐보기</h2>' +
-    '<p class="card-sub">기존 <b>종합위험도와 증시 관계</b> 차트를 업그레이드 — 왼쪽에서 시장 지수(S&amp;P 500 · 나스닥 100 · 다우존스)를, 아래에서 겹쳐 볼 지표를 골라 보세요. 회색 세로 영역은 경기침체·주요 급락기입니다.</p></div></div>';
+    '<p class="card-sub">기존 <b>종합위험도와 증시 관계</b> 차트를 업그레이드 — 왼쪽에서 시장 지수(S&amp;P 500 · 나스닥 100 · 다우존스)를, 아래에서 겹쳐 볼 지표를 골라 보세요. 회색 세로 영역은 경기침체·주요 급락기입니다. 차트를 가로로 드래그하거나 차트 아래 미니 타임라인의 손잡이로 기간을 확대·축소할 수 있습니다.</p></div></div>';
   if (!m) return '<section class="card card-pad overlay-card" id="brief-relation" aria-label="증시 지수 × 핵심 지표 겹쳐보기">' + head + '<div class="empty-state">겹쳐보기용 장기 시계열이 아직 없습니다. 다음 데이터 갱신 후 표시됩니다.</div></section>';
-  const idxLast = m.lastIdx, indLast = m.lastInd;
-  const zone = indLast ? ovZone(m.indCfg, indLast.v) : "";
-  const legend = '<div class="rel-legend ov-legend">' +
-    '<span class="lg"><span class="sw" style="background:' + m.idxCfg.color + '"></span>' + esc(m.idxCfg.label) + ' <span class="note">(왼쪽 축)</span> <b class="num">' + esc(idxLast ? fmtNum(idxLast.v, 2) : "—") + '</b> <span class="note">' + (idxLast ? ovDay(idxLast.t) : "") + '</span></span>' +
-    '<span class="lg"><span class="sw" style="background:' + m.indCfg.color + '"></span>' + esc(m.indCfg.label) + ' <span class="note">(오른쪽 축)</span> <b class="num">' + (indLast ? esc(m.indCfg.fmt(indLast.v)) : "—") + '</b> <span class="note">' + (indLast ? ovDay(indLast.t) : "") + '</span></span>' +
-    '<span class="lg"><span class="sw ov-sw-gray"></span>회색 영역: 경기침체·주요 급락기 <span class="note">(NBER 공식 침체 + S&amp;P 500 15% 이상 급락)</span></span>' +
-    '</div>';
-  const readLine = indLast ? '<p class="ov-read"><b>' + esc(m.indCfg.label) + ' ' + esc(m.indCfg.fmt(indLast.v)) + '</b>' + (zone ? ' — ' + esc(zone) : '') + (m.indCfg.note ? ' · <span class="note">' + esc(m.indCfg.note) + '</span>' : '') + '</p>' : "";
-  const spanTxt = ovDay(m.startT) + " ~ " + ovDay(m.endT);
-  const note = '<p class="note mt-8">표시 구간 ' + esc(spanTxt) + ' (' + esc(m.per.label) + ') · 최근 3년은 일간, 그 이전은 주간 종가로 압축 · 출처: 지수·VIX·MOVE = Yahoo Finance, 금리차 = US Treasury 일간 금리, 경기선행지표 = OECD CLI YoY, 실업률 = US BLS, 통화량 = FRED H.6(DBnomics 경유) · IMF IFS, 스테이블코인 = DefiLlama, MVRV Z = Coin Metrics 자체 계산 · 회색 영역은 NBER 공식 경기침체와 S&amp;P 500 고점 대비 15% 이상 하락 구간만 실제 차트 범위에 맞춰 표시합니다 · 참고용이며 투자 권유가 아닙니다.</p>';
-  return '<section class="card card-pad overlay-card" id="brief-relation" aria-label="증시 지수 × 핵심 지표 겹쳐보기">' + head + ovControlHtml(m) + legend +
-    '<div class="ov-chart-wrap chart-box" id="ov-chart-wrap"><div class="ov-tip" id="ov-tip" hidden></div>' + ovChartSvg(m) + '</div>' +
-    readLine + note + '</section>';
+  return '<section class="card card-pad overlay-card" id="brief-relation" aria-label="증시 지수 × 핵심 지표 겹쳐보기">' + head + ovControlHtml(m) +
+    '<div class="rel-legend ov-legend" id="ov-legend">' + ovLegendHtml(m) + '</div>' +
+    '<div class="ov-chart-wrap chart-box" id="ov-chart-wrap"><div class="ov-tip" id="ov-tip" hidden></div><div id="ov-view">' + ovChartSvg(m) + ovBrushSvg(m) + '</div></div>' +
+    '<div class="ov-zoom-wrap" id="ov-zoom-row">' + ovZoomRowHtml(m) + '</div>' +
+    '<div id="ov-read">' + ovReadHtml(m) + '</div>' +
+    '<div id="ov-note">' + ovNoteHtml(m) + '</div>' +
+    '</section>';
 }
+
 
 /* ==========================================================================
    18차: 💧 한·미 유동성(통화량) 한눈에 보기 — 오늘의 브리핑
@@ -5507,6 +5890,17 @@ document.addEventListener("click", function (ev) {
     const v = el.getAttribute("data-val") || "10y";
     if (!OV_PERIODS.some(x => x.key === v)) return;
     state.overlay.period = v;
+    state.overlay.range = null; // 19차: 프리셋을 누르면 사용자 지정 확대 구간 해제(브러시도 즉시 동기화)
+    if (DATA) renderBriefing();
+    return;
+  }
+  // 19차: 확대·축소 · 이전/다음 · 전체 초기화
+  if (action === "overlay-zoom-in") { ovZoomBy(0.5); return; }
+  if (action === "overlay-zoom-out") { ovZoomBy(2); return; }
+  if (action === "overlay-pan") { ovPanBy(Number(el.getAttribute("data-val")) < 0 ? -1 : 1); return; }
+  if (action === "overlay-reset") {
+    state.overlay.period = "all";
+    state.overlay.range = null;
     if (DATA) renderBriefing();
     return;
   }
@@ -5768,6 +6162,11 @@ document.addEventListener("input", function (ev) {
 document.addEventListener("change", function (ev) {
   const t = ev.target;
   if (!(t instanceof Element)) return;
+  // 19차: 겹쳐보기 시작일·종료일 직접 입력
+  if (t.id === "ov-date-from" || t.id === "ov-date-to") {
+    ovApplyDateInput(t.id === "ov-date-from", t.value);
+    return;
+  }
   if (t.id === "filter-nearhigh") {
     state.screener.nearHigh = !!t.checked;
     renderScreener();
