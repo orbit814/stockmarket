@@ -3318,3 +3318,31 @@ def test_readme_documents_fifteenth_upgrade():
     for token in ("15차 업그레이드", "쉬운 설명", "1년 전", "3개월 / 6개월 / 1년", "시즌 미리보기",
                   "거래량", "RSI", "호버", "50일·200일"):
         assert token in readme, token
+
+
+def test_update_leaders_stores_daily_and_weekly_volumes(monkeypatch):
+    data = {
+        "leaders": {
+            "etfs": [{"symbol": "ETFV", "theme": "거래량테마", "group": "테마", "price": 10.0, "ret": {}, "ytd": 1.0,
+                      "drawdown": -1, "asOf": None}],
+            "mega": [],
+            "ytd": {},
+        },
+        "risk": {},
+    }
+
+    def fake(symbol, range_="3y", interval="1d", session=None):
+        base = _chart(symbol, 100.0, n=60, step=0.1)
+        base["volumes"] = [{"d": p["d"], "v": 1_200_000.0} for p in base["series"]]
+        return base
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake)
+    monkeypatch.setattr(um, "fetch_index_membership", lambda session=None: {"sp500": [], "nasdaq100": []})
+    status = {}
+    um.update_leaders(data, session=object(), status=status)
+
+    daily = data["daily"]["volumes"]
+    assert "ETFV" in daily and len(daily["ETFV"]) == len(data["daily"]["dates"]["US"])
+    assert all(v is None or v == 1200 for v in daily["ETFV"])  # 천 주 단위로 저장
+    hist = data["history"]["ETFV"]
+    assert hist.get("vol") and len(hist["vol"]) == len(hist["d"])
