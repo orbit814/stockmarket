@@ -425,7 +425,22 @@ market-dashboard/
   - `index.html` `<meta name="market-pulse-support-url" content="">` — 비어 있으면 후원 버튼은 숨김(가짜 링크 금지). `https://buymeacoffee.com/...` 형식(`SUPPORT_URL_RE`)을 넣으면 푸터에 **`☕ 커피 한 잔 응원하기`** 버튼이 자동 표시(`initSupportLink()`).
   - 푸터에 **항상 실제로 동작하는 링크 3개** — `💬 의견·지표 요청`(기존 GitHub Issues, 인코딩 URL 그대로) · **`🤝 광고·제휴 문의`**(`https://github.com/orbit814/stockmarket/issues/new?title=[제휴·광고문의]%20&body=...` URL 인코딩 · `INQUIRY_TITLE`·`INQUIRY_BODY`·`INQUIRY_URL`·`syncInquiryLinks()` 가 `[data-inquiry-link]` 에 적용) · **`개인정보처리방침 · 면책 고지`**(`privacy.html`).
 - **수익화 가이드 `MONETIZATION.md`** — ① 무료 도메인(`orbit814.github.io/stockmarket`)으로 가능한 것(후원·제휴·스폰서 문의·뉴스레터) vs ② 커스텀 도메인(연 1~2만원) 연결 후 애드센스 신청 4단계(도메인·DNS → Search Console → 애드센스 계정·소유권 → `ads.txt`·`meta` 한 줄), ③ `ads.txt`/`meta` 한 줄 켜는 법, ④ 데이터 약관·투자 권유 금지·표시광고법·개인정보 주의.
-- **검증** — `pytest` 전체 통과(22차 회귀 테스트: `robots.txt`·`sitemap.xml`·`privacy.html` 존재·필수 문구, 빈 meta 시 광고·후원·추적 요청 0건, 광고·제휴 문의 링크 유효 인코딩, 가짜 `pub-` ID·광고 스크립트 없음) + Playwright 데스크톱(1440×900)·모바일(390×844)로 메인 푸터 링크 3개·`privacy.html` 진입/뒤로가기·가로 넘침 0px·콘솔 오류 0건·외부 광고/후원 요청 0건을 확인했습니다. 캐시 방지 쿼리 `?v=20261231-22` 로 갱신.
+- **검증** — `pytest` 전체 통과(22차 회귀 테스트: `robots.txt`·`sitemap.xml`·`privacy.html` 존재·필수 문구, 빈 meta 시 광고·후원·추적 요청 0건, 광고·제휴 문의 링크 유효 인코딩, 가짜 `pub-` ID·광고 스크립트 없음) + Playwright 데스크톱(1440×900)·모바일(390×844)로 메인 푸터 링크 3개·`privacy.html` 진입/뒤로가기·가로 넘침 0px·콘솔 오류 0건·외부 광고/후원 요청 0건을 확인했습니다. 캐시 방지 쿼리 `?v=20270101-23` 로 갱신.
+
+### 23차 업그레이드 (2027-01-01) — 📊 종목 유니버스 분리(`data/universe.json`) · 국내외 250~300종목 확충
+
+정윤호님 질문("마켓펄스 종목이 너무 적은거 같아. 다 조회는 되는거 맞지?")에 답한 뒤 승인("응 그럼")으로, 기존 `data/market_data.json` 의 3MB 상한과 기존 화면·시그널 감시 스크립트 호환을 지키면서 **검색·비교·포트폴리오·상세 모달용 전체 종목 스냅샷을 `data/universe.json` 으로 분리**했습니다. 실제 Yahoo Finance chart API 로 조회 성공한 종목만 넣으며, 실패·상장폐지·오타 티커는 추정하지 않고 제외합니다.
+
+- **전체 292종목** — 한국 110 / 미국 182 · 주식 222 / ETF 70
+  - 미국 주식 132 (기존 mega 32 + 신규 100: INTC·QCOM·ASML·ARM·SMCI·CRWD·SNOW·DDOG·NOW·ADBE·IBM·APP·UBER·ABNB·SHOP·COIN·MSTR·HOOD·SOFI·PYPL·GS·BLK·NVO·MRK·PFE·TMO·ISRG·LOW·NKE·SBUX·MCD·PEP·CAT·GE·RTX·LMT·BA·HON·NEE·CEG·VST·CVX·COP·OXY·LIN·FCX·DIS·SPOT·RBLX·TMUS·VZ·T·F·GM·RIVN 등)
+  - 미국 ETF 50 (기존 42 + 신규 8: VOO·QQQM·SCHD·JEPI·TQQQ·SOXL·VTI·IBIT)
+  - 국내 주식 90 (기존 10 + 신규 80: 카카오·셀트리온·기아·현대모비스·삼성SDI·삼성물산·신한지주·한국전력·LG전자·LG화학·두산에너빌리티·HD현대중공업·한화오션·LIG넥스원·현대로템·고려아연·크래프톤·하이브·대한항공·HMM·삼양식품·에이피알·알테오젠·에코프로비엠·HLB·리가켐바이오·레인보우로보틱스·휴젤·클래시스·파마리서치·펄어비스·JYP Ent.·에스엠·리노공업·HPSP·이오테크닉스·주성엔지니어링·ISC 등 KOSPI 58 + KOSDAQ 22)
+  - 국내 ETF 20 (기존 6 + 신규 14: KODEX 코스닥150·레버리지·인버스, TIGER 200·미국배당다우존스·AI반도체핵심공정, ACE KRX금현물, KODEX AI전력핵심설비 등)
+- **데이터 파일 분리** — `data/market_data.json` 은 기존 그대로 2.89MB(상한 3MB 이내, `leaders.mega` 32 · `leaders.etfs` 42 · `leaders.kr` 16 유지, OPEN DART 공식 재무 10/10 보존). 새 `data/universe.json` 은 **1.07MB(raw) · 375KB(gzip)** 로 종목별 핵심 지표(`price`·`ret`·`ytd`·`drawdown`·`rsi14`·`maDev`·`high52`·`low52`·`pos52`·`vol1y`·`asOf`·`stale`·`exchange`)와 **최근 1년(252거래일) 일간 종가·거래량(천 주)** 을 시장별 공통 날짜 축으로 압축 저장합니다.
+- **수집 파이프라인** — `scripts/update_market.py` `update_universe()` 가 `ThreadPoolExecutor`(기본 8워커)로 병렬 수집하고 실패 시 지수 백오프로 2회 재시도합니다. 일부 실패 시 직전 `universe.json` 값(+ 일간 시세)을 보존하고 `stale: true`, 직전 값도 없으면 `excluded` 에 기록해 제외합니다. `update_status.sources["yahoo:universe"]` 에 `ok (292 ok, 0 fallback)` 형식으로 결과를 남깁니다. `--skip-leaders` 시 유니버스도 건너뜁니다.
+- **프런트엔드** — 첫 화면은 `market_data.json` 90종목으로 즉시 그리고 `data/universe.json` 을 비동기로 받아 `UNIVERSE`/`BY_SYMBOL`·`DATA.daily`(최근 1년 시세)에 합칩니다. 로딩 실패 시 기존 90종목으로 우아하게 폴백합니다. 종목 검색 상단에 **전체 292종목 · 한국 110 / 미국 182** 배지와 **전체 / 한국 / 미국 / ETF** 필터(`filter-quick`)를 추가했고, 확충 종목은 `universeOnly` 로 표시해 상세 모달에서 "최근 1년 일간 시세 기준" 안내와 재무 미수집 안내를 정직하게 보여줍니다(2년 비교는 모든 종목을 1년 구간으로 맞춰 표시, 포트폴리오 백테스트는 공통 시작일로 자동 축소).
+- **워크플로우** — `.github/update-market.yml.template` 의 커밋 단계는 `git add data/market_data.json data/universe.json` 으로 두 파일을 함께 커밋합니다. GitHub App 에 workflows 파일 수정 권한이 없어 실제 YAML 을 직접 바꿀 수 없을 때를 대비해, `update_universe()` 는 `GITHUB_ACTIONS=true` 환경에서 `data/universe.json` 을 git index 에 자동으로 올려 기존 커밋 단계가 함께 커밋하게 합니다(수동 반영 시 템플릿과 동일).
+- **검증** — `pytest` 전체 통과(23차 회귀 테스트: 설정 목표 범위·중복 0, 유니버스 생성·폴백·제외, 저장 파일 스키마·크기, 프런트 훅, 워크플로우 커밋) + Playwright 데스크톱(1440×900)·모바일(390×844)로 신규 종목(카카오·AMD·알테오젠·PLTR) 검색·상세 모달·비교 추가·포트폴리오 검색·가로 넘침 0px·콘솔 오류 0건을 확인했습니다. 캐시 방지 쿼리 `?v=20270101-23` 로 갱신.
 
 ## 5. 종합위험도 산식 (규칙 기반 참고값)
 
@@ -486,7 +501,7 @@ python -m http.server 8000
   - `0 21 * * 1-5` → 06:00 KST (미국 장 마감 직후)
   - `0 22 * * 1-5` → 07:00 KST (미국 장 마감 후 정리)
 - **권한**: `permissions: contents: write` (GITHUB_TOKEN 으로 자동 커밋·푸시)
-- **단계**: 체크아웃 → Python 3.12 → `pip install -r requirements.txt` → `pytest -q` → `python scripts/update_market.py` → `data/market_data.json` 변경 시 커밋 후 `git push origin HEAD:main`
+- **단계**: 체크아웃 → Python 3.12 → `pip install -r requirements.txt` → `pytest -q` → `python scripts/update_market.py` → `data/market_data.json`·`data/universe.json` 변경 시 커밋 후 `git push origin HEAD:main`
 - **OPEN DART 키(선택)**: 저장소 **Settings → Secrets and variables → Actions → New repository secret** 에 `OPENDART_API_KEY` 를 등록하면 국내 종목 재무분석이 금융감독원 OPEN DART 공식 공시로 갱신됩니다. 시크릿이 없으면 이미 DART 로 저장된 재무 블록은 그대로 보존(`dart_preserved_existing`)하고, DART 블록이 전혀 없는 종목만 기존 Yahoo 파이프라인으로 폴백하며 워크플로우는 정상 동작합니다.
 - **동시 실행 방지**: `concurrency: update-market`
 - **수동 실행**: 저장소 **Actions** 탭 → **Update market data** → **Run workflow**

@@ -415,6 +415,8 @@ th.sortable.active button { color: var(--brand); }
 .filter-card { position: relative; z-index: 5; }
 .filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .filter-row + .filter-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.universe-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 10px; }
+.universe-head .note { font-size: 11.5px; }
 .toggle-chip {
   display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line);
   background: #fff; font-size: 12px; font-weight: 700; color: #475569; cursor: pointer; white-space: nowrap;

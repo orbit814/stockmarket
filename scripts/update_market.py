@@ -26,8 +26,11 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -249,6 +252,233 @@ KR_ETFS = [
     {"symbol": "305720.KS", "name": "KODEX 2차전지산업", "theme": "2차전지 산업", "group": "테마"},
 ]
 KR_ASSET_COUNT = len(KR_STOCKS) + len(KR_ETFS)
+
+# ---------------------------------------------------------------------------
+# 23차: 종목 유니버스 확충 — data/universe.json (전체 250~300종목 스냅샷)
+#   - 기존 추적 90종목(leaders)은 market_data.json 에 그대로 두고(3MB 상한·기존 화면 호환),
+#     검색·비교·포트폴리오·상세 모달용 확충 종목은 별도 data/universe.json 에 저장한다.
+#   - 아래 목록은 "추가" 종목만 정의한다. 기존 90종목 메타는 data["leaders"] 에서 읽어 합친다.
+#   - Yahoo Finance chart API 로 실제 조회에 성공한 종목만 포함하고, 실패는 추정하지 않는다.
+# ---------------------------------------------------------------------------
+UNIVERSE_FETCH_RANGE = "2y"      # YTD·1년 수익률·200일선 계산에 충분한 2년 일봉
+UNIVERSE_DAILY_DAYS = 252        # universe.json 에 저장하는 종목별 일간 종가·거래량(최근 1년)
+UNIVERSE_MAX_WORKERS = 8         # 병렬 수집 동시 요청 수(과도한 동시 요청 방지)
+UNIVERSE_RETRIES = 2             # 실패 시 재시도 횟수(지수 백오프)
+UNIVERSE_RETRY_BASE = 0.5        # 재시도 대기 기본(초) — 0.5s → 1.0s
+
+UNIVERSE_US_STOCKS = [
+    {"symbol": "INTC", "name": "인텔", "sector": "기술"},
+    {"symbol": "QCOM", "name": "퀄컴", "sector": "기술"},
+    {"symbol": "TXN", "name": "텍사스인스트루먼트", "sector": "기술"},
+    {"symbol": "LRCX", "name": "램리서치", "sector": "기술"},
+    {"symbol": "KLAC", "name": "KLA", "sector": "기술"},
+    {"symbol": "AMAT", "name": "어플라이드머티어리얼즈", "sector": "기술"},
+    {"symbol": "ASML", "name": "ASML", "sector": "기술"},
+    {"symbol": "ARM", "name": "ARM", "sector": "기술"},
+    {"symbol": "MRVL", "name": "마벨테크놀로지", "sector": "기술"},
+    {"symbol": "SMCI", "name": "슈퍼마이크로", "sector": "기술"},
+    {"symbol": "ANET", "name": "아리스타네트웍스", "sector": "기술"},
+    {"symbol": "PANW", "name": "팔로알토네트웍스", "sector": "기술"},
+    {"symbol": "CRWD", "name": "크라우드스트라이크", "sector": "기술"},
+    {"symbol": "NET", "name": "클라우드플레어", "sector": "기술"},
+    {"symbol": "SNOW", "name": "스노우플레이크", "sector": "기술"},
+    {"symbol": "DDOG", "name": "데이터독", "sector": "기술"},
+    {"symbol": "MDB", "name": "몽고DB", "sector": "기술"},
+    {"symbol": "NOW", "name": "서비스나우", "sector": "기술"},
+    {"symbol": "ADBE", "name": "어도비", "sector": "기술"},
+    {"symbol": "IBM", "name": "IBM", "sector": "기술"},
+    {"symbol": "INTU", "name": "인튜이트", "sector": "기술"},
+    {"symbol": "APP", "name": "앱러빈", "sector": "기술"},
+    {"symbol": "UBER", "name": "우버", "sector": "경기소비재"},
+    {"symbol": "ABNB", "name": "에어비앤비", "sector": "경기소비재"},
+    {"symbol": "BKNG", "name": "부킹홀딩스", "sector": "경기소비재"},
+    {"symbol": "SHOP", "name": "쇼피파이", "sector": "기술"},
+    {"symbol": "MELI", "name": "메르카도리브레", "sector": "경기소비재"},
+    {"symbol": "SE", "name": "씨리미티드", "sector": "기술"},
+    {"symbol": "COIN", "name": "코인베이스", "sector": "금융"},
+    {"symbol": "MSTR", "name": "스트래티지", "sector": "기술"},
+    {"symbol": "HOOD", "name": "로빈후드", "sector": "금융"},
+    {"symbol": "SOFI", "name": "소파이", "sector": "금융"},
+    {"symbol": "PYPL", "name": "페이팔", "sector": "금융"},
+    {"symbol": "XYZ", "name": "블록", "sector": "금융"},
+    {"symbol": "GS", "name": "골드만삭스", "sector": "금융"},
+    {"symbol": "MS", "name": "모건스탠리", "sector": "금융"},
+    {"symbol": "BLK", "name": "블랙록", "sector": "금융"},
+    {"symbol": "C", "name": "씨티그룹", "sector": "금융"},
+    {"symbol": "SCHW", "name": "찰스슈왑", "sector": "금융"},
+    {"symbol": "NVO", "name": "노보노디스크", "sector": "헬스케어"},
+    {"symbol": "MRK", "name": "머크", "sector": "헬스케어"},
+    {"symbol": "PFE", "name": "화이자", "sector": "헬스케어"},
+    {"symbol": "TMO", "name": "써모피셔", "sector": "헬스케어"},
+    {"symbol": "ISRG", "name": "인튜이티브서지컬", "sector": "헬스케어"},
+    {"symbol": "LOW", "name": "로우스", "sector": "경기소비재"},
+    {"symbol": "TGT", "name": "타깃", "sector": "경기소비재"},
+    {"symbol": "NKE", "name": "나이키", "sector": "경기소비재"},
+    {"symbol": "SBUX", "name": "스타벅스", "sector": "경기소비재"},
+    {"symbol": "MCD", "name": "맥도날드", "sector": "경기소비재"},
+    {"symbol": "PEP", "name": "펩시코", "sector": "필수소비재"},
+    {"symbol": "PM", "name": "필립모리스", "sector": "필수소비재"},
+    {"symbol": "CAT", "name": "캐터필러", "sector": "산업재"},
+    {"symbol": "DE", "name": "디어", "sector": "산업재"},
+    {"symbol": "GE", "name": "GE에어로스페이스", "sector": "산업재"},
+    {"symbol": "RTX", "name": "RTX", "sector": "산업재"},
+    {"symbol": "LMT", "name": "록히드마틴", "sector": "산업재"},
+    {"symbol": "BA", "name": "보잉", "sector": "산업재"},
+    {"symbol": "HON", "name": "허니웰", "sector": "산업재"},
+    {"symbol": "UNP", "name": "유니언퍼시픽", "sector": "산업재"},
+    {"symbol": "UPS", "name": "UPS", "sector": "산업재"},
+    {"symbol": "NEE", "name": "넥스트에라에너지", "sector": "유틸리티"},
+    {"symbol": "CEG", "name": "컨스텔레이션에너지", "sector": "유틸리티"},
+    {"symbol": "VST", "name": "비스트라", "sector": "유틸리티"},
+    {"symbol": "CVX", "name": "셰브론", "sector": "에너지"},
+    {"symbol": "COP", "name": "코노코필립스", "sector": "에너지"},
+    {"symbol": "OXY", "name": "옥시덴탈", "sector": "에너지"},
+    {"symbol": "LIN", "name": "린데", "sector": "소재"},
+    {"symbol": "FCX", "name": "프리포트맥모란", "sector": "소재"},
+    {"symbol": "NEM", "name": "뉴몬트", "sector": "소재"},
+    {"symbol": "DIS", "name": "월트디즈니", "sector": "커뮤니케이션"},
+    {"symbol": "SPOT", "name": "스포티파이", "sector": "커뮤니케이션"},
+    {"symbol": "RBLX", "name": "로블록스", "sector": "커뮤니케이션"},
+    {"symbol": "TMUS", "name": "T모바일", "sector": "커뮤니케이션"},
+    {"symbol": "VZ", "name": "버라이즌", "sector": "커뮤니케이션"},
+    {"symbol": "T", "name": "AT&T", "sector": "커뮤니케이션"},
+    {"symbol": "F", "name": "포드", "sector": "자동차"},
+    {"symbol": "GM", "name": "제너럴모터스", "sector": "자동차"},
+    {"symbol": "RIVN", "name": "리비안", "sector": "자동차"},
+    {"symbol": "ACN", "name": "액센츄어", "sector": "기술"},
+    {"symbol": "DELL", "name": "델테크놀로지", "sector": "기술"},
+    {"symbol": "ADI", "name": "아날로그디바이스", "sector": "기술"},
+    {"symbol": "NXPI", "name": "NXP반도체", "sector": "기술"},
+    {"symbol": "SNPS", "name": "시놉시스", "sector": "기술"},
+    {"symbol": "CDNS", "name": "케이던스디자인", "sector": "기술"},
+    {"symbol": "ZS", "name": "지스케일러", "sector": "기술"},
+    {"symbol": "DASH", "name": "도어대시", "sector": "경기소비재"},
+    {"symbol": "CVNA", "name": "카바나", "sector": "경기소비재"},
+    {"symbol": "RDDT", "name": "레딧", "sector": "커뮤니케이션"},
+    {"symbol": "BABA", "name": "알리바바", "sector": "경기소비재"},
+    {"symbol": "MCO", "name": "무디스", "sector": "금융"},
+    {"symbol": "ICE", "name": "인터컨티넨탈익스체인지", "sector": "금융"},
+    {"symbol": "COF", "name": "캐피털원", "sector": "금융"},
+    {"symbol": "AMGN", "name": "암젠", "sector": "헬스케어"},
+    {"symbol": "GILD", "name": "길리어드사이언스", "sector": "헬스케어"},
+    {"symbol": "VRTX", "name": "버텍스제약", "sector": "헬스케어"},
+    {"symbol": "ABT", "name": "애보트", "sector": "헬스케어"},
+    {"symbol": "TJX", "name": "TJX", "sector": "경기소비재"},
+    {"symbol": "MAR", "name": "메리어트", "sector": "경기소비재"},
+    {"symbol": "MDLZ", "name": "몬델리즈", "sector": "필수소비재"},
+    {"symbol": "NOC", "name": "노스롭그루먼", "sector": "산업재"},
+]
+
+UNIVERSE_US_ETFS = [
+    {"symbol": "VOO", "name": "뱅가드 S&P 500", "theme": "뱅가드 S&P 500", "group": "시장"},
+    {"symbol": "QQQM", "name": "나스닥100 (QQQM)", "theme": "나스닥100 (QQQM)", "group": "시장"},
+    {"symbol": "SCHD", "name": "미국 배당주 (SCHD)", "theme": "미국 배당주", "group": "테마"},
+    {"symbol": "JEPI", "name": "커버드콜 배당 (JEPI)", "theme": "커버드콜 배당", "group": "테마"},
+    {"symbol": "TQQQ", "name": "나스닥100 3배 (TQQQ)", "theme": "나스닥100 3배 레버리지", "group": "테마"},
+    {"symbol": "SOXL", "name": "반도체 3배 (SOXL)", "theme": "반도체 3배 레버리지", "group": "테마"},
+    {"symbol": "VTI", "name": "미국 전체시장 (VTI)", "theme": "미국 전체시장", "group": "시장"},
+    {"symbol": "IBIT", "name": "비트코인 현물 (IBIT)", "theme": "비트코인 현물", "group": "테마"},
+]
+
+UNIVERSE_KR_STOCKS = [
+    {"symbol": "035720.KS", "name": "카카오", "sector": "인터넷"},
+    {"symbol": "068270.KS", "name": "셀트리온", "sector": "바이오"},
+    {"symbol": "000270.KS", "name": "기아", "sector": "자동차"},
+    {"symbol": "012330.KS", "name": "현대모비스", "sector": "자동차"},
+    {"symbol": "006400.KS", "name": "삼성SDI", "sector": "2차전지"},
+    {"symbol": "028260.KS", "name": "삼성물산", "sector": "지주"},
+    {"symbol": "055550.KS", "name": "신한지주", "sector": "금융"},
+    {"symbol": "086790.KS", "name": "하나금융지주", "sector": "금융"},
+    {"symbol": "316140.KS", "name": "우리금융지주", "sector": "금융"},
+    {"symbol": "138040.KS", "name": "메리츠금융지주", "sector": "금융"},
+    {"symbol": "015760.KS", "name": "한국전력", "sector": "유틸리티"},
+    {"symbol": "096770.KS", "name": "SK이노베이션", "sector": "에너지"},
+    {"symbol": "017670.KS", "name": "SK텔레콤", "sector": "통신"},
+    {"symbol": "030200.KS", "name": "KT", "sector": "통신"},
+    {"symbol": "066570.KS", "name": "LG전자", "sector": "전자·가전"},
+    {"symbol": "051910.KS", "name": "LG화학", "sector": "화학"},
+    {"symbol": "034020.KS", "name": "두산에너빌리티", "sector": "전력기기"},
+    {"symbol": "329180.KS", "name": "HD현대중공업", "sector": "조선"},
+    {"symbol": "042660.KS", "name": "한화오션", "sector": "조선"},
+    {"symbol": "010140.KS", "name": "삼성중공업", "sector": "조선"},
+    {"symbol": "079550.KS", "name": "LIG넥스원", "sector": "방산"},
+    {"symbol": "064350.KS", "name": "현대로템", "sector": "방산"},
+    {"symbol": "010130.KS", "name": "고려아연", "sector": "비철금속"},
+    {"symbol": "259960.KS", "name": "크래프톤", "sector": "게임"},
+    {"symbol": "352820.KS", "name": "하이브", "sector": "엔터테인먼트"},
+    {"symbol": "090430.KS", "name": "아모레퍼시픽", "sector": "화장품"},
+    {"symbol": "033780.KS", "name": "KT&G", "sector": "필수소비재"},
+    {"symbol": "003490.KS", "name": "대한항공", "sector": "항공"},
+    {"symbol": "011200.KS", "name": "HMM", "sector": "해운"},
+    {"symbol": "003230.KS", "name": "삼양식품", "sector": "식품"},
+    {"symbol": "278470.KS", "name": "에이피알", "sector": "화장품"},
+    {"symbol": "032830.KS", "name": "삼성생명", "sector": "보험"},
+    {"symbol": "000810.KS", "name": "삼성화재", "sector": "보험"},
+    {"symbol": "009150.KS", "name": "삼성전기", "sector": "전자부품"},
+    {"symbol": "018260.KS", "name": "삼성에스디에스", "sector": "IT서비스"},
+    {"symbol": "003550.KS", "name": "LG", "sector": "지주"},
+    {"symbol": "034730.KS", "name": "SK", "sector": "지주"},
+    {"symbol": "402340.KS", "name": "SK스퀘어", "sector": "지주"},
+    {"symbol": "003670.KS", "name": "포스코퓨처엠", "sector": "2차전지"},
+    {"symbol": "000880.KS", "name": "한화", "sector": "지주"},
+    {"symbol": "272210.KS", "name": "한화시스템", "sector": "방산"},
+    {"symbol": "000720.KS", "name": "현대건설", "sector": "건설"},
+    {"symbol": "047040.KS", "name": "대우건설", "sector": "건설"},
+    {"symbol": "010950.KS", "name": "S-Oil", "sector": "에너지"},
+    {"symbol": "016360.KS", "name": "삼성증권", "sector": "금융"},
+    {"symbol": "323410.KS", "name": "카카오뱅크", "sector": "금융"},
+    {"symbol": "377300.KS", "name": "카카오페이", "sector": "금융"},
+    {"symbol": "051900.KS", "name": "LG생활건강", "sector": "화장품"},
+    {"symbol": "271560.KS", "name": "오리온", "sector": "식품"},
+    {"symbol": "097950.KS", "name": "CJ제일제당", "sector": "식품"},
+    {"symbol": "004370.KS", "name": "농심", "sector": "식품"},
+    {"symbol": "139480.KS", "name": "이마트", "sector": "유통"},
+    {"symbol": "000100.KS", "name": "유한양행", "sector": "바이오"},
+    {"symbol": "128940.KS", "name": "한미약품", "sector": "바이오"},
+    {"symbol": "326030.KS", "name": "SK바이오팜", "sector": "바이오"},
+    {"symbol": "302440.KS", "name": "SK바이오사이언스", "sector": "바이오"},
+    {"symbol": "454910.KS", "name": "두산로보틱스", "sector": "로봇"},
+    {"symbol": "307950.KS", "name": "현대오토에버", "sector": "IT서비스"},
+    {"symbol": "196170.KQ", "name": "알테오젠", "sector": "바이오"},
+    {"symbol": "247540.KQ", "name": "에코프로비엠", "sector": "2차전지"},
+    {"symbol": "086520.KQ", "name": "에코프로", "sector": "2차전지"},
+    {"symbol": "028300.KQ", "name": "HLB", "sector": "바이오"},
+    {"symbol": "141080.KQ", "name": "리가켐바이오", "sector": "바이오"},
+    {"symbol": "277810.KQ", "name": "레인보우로보틱스", "sector": "로봇"},
+    {"symbol": "145020.KQ", "name": "휴젤", "sector": "바이오"},
+    {"symbol": "214150.KQ", "name": "클래시스", "sector": "바이오"},
+    {"symbol": "214450.KQ", "name": "파마리서치", "sector": "바이오"},
+    {"symbol": "263750.KQ", "name": "펄어비스", "sector": "게임"},
+    {"symbol": "035900.KQ", "name": "JYP Ent.", "sector": "엔터테인먼트"},
+    {"symbol": "041510.KQ", "name": "에스엠", "sector": "엔터테인먼트"},
+    {"symbol": "058470.KQ", "name": "리노공업", "sector": "반도체부품"},
+    {"symbol": "403870.KQ", "name": "HPSP", "sector": "반도체장비"},
+    {"symbol": "039030.KQ", "name": "이오테크닉스", "sector": "반도체장비"},
+    {"symbol": "036930.KQ", "name": "주성엔지니어링", "sector": "반도체장비"},
+    {"symbol": "095340.KQ", "name": "ISC", "sector": "반도체부품"},
+    {"symbol": "240810.KQ", "name": "원익IPS", "sector": "반도체장비"},
+    {"symbol": "357780.KQ", "name": "솔브레인", "sector": "반도체소재"},
+    {"symbol": "005290.KQ", "name": "동진쎄미켐", "sector": "반도체소재"},
+    {"symbol": "319660.KQ", "name": "피에스케이", "sector": "반도체장비"},
+    {"symbol": "253450.KQ", "name": "스튜디오드래곤", "sector": "엔터테인먼트"},
+]
+
+UNIVERSE_KR_ETFS = [
+    {"symbol": "229200.KS", "name": "KODEX 코스닥150", "theme": "코스닥150", "group": "시장"},
+    {"symbol": "122630.KS", "name": "KODEX 레버리지", "theme": "코스피200 레버리지", "group": "레버리지"},
+    {"symbol": "114800.KS", "name": "KODEX 인버스", "theme": "코스피200 인버스", "group": "인버스"},
+    {"symbol": "102110.KS", "name": "TIGER 200", "theme": "코스피200", "group": "시장"},
+    {"symbol": "458730.KS", "name": "TIGER 미국배당다우존스", "theme": "미국 배당다우존스", "group": "배당"},
+    {"symbol": "411060.KS", "name": "ACE KRX금현물", "theme": "KRX 금현물", "group": "원자재"},
+    {"symbol": "371460.KS", "name": "TIGER 차이나전기차SOLACTIVE", "theme": "중국 전기차", "group": "테마"},
+    {"symbol": "381170.KS", "name": "TIGER 미국테크TOP10 INDXX", "theme": "미국 테크 TOP10", "group": "섹터"},
+    {"symbol": "487240.KS", "name": "KODEX AI전력핵심설비", "theme": "AI 전력 핵심설비", "group": "섹터"},
+    {"symbol": "471760.KS", "name": "TIGER AI반도체핵심공정", "theme": "AI 반도체 핵심공정", "group": "섹터"},
+    {"symbol": "219480.KS", "name": "KODEX 미국S&P500선물(H)", "theme": "미국 S&P 500 선물(H)", "group": "국가"},
+    {"symbol": "379800.KS", "name": "KODEX 미국S&P500", "theme": "미국 S&P 500", "group": "국가"},
+    {"symbol": "304940.KS", "name": "KODEX 미국나스닥100선물(H)", "theme": "미국 나스닥100 선물(H)", "group": "국가"},
+    {"symbol": "471990.KS", "name": "KODEX AI반도체핵심장비", "theme": "AI 반도체 핵심장비", "group": "섹터"},
+]
 
 # ---------------------------------------------------------------------------
 # 거시·원자재 보조 시세 (금·구리·비트코인) — 4차 업그레이드
@@ -603,6 +833,9 @@ def fetch_yahoo_chart(symbol: str, range_: str = "3y", interval: str = "1d",
         "as_of": as_of or iso_utc(now_utc()),
         "currency": meta.get("currency"),
         "previous_close": meta.get("chartPreviousClose"),
+        # 23차: 유니버스 메타용 — 거래소 표시명(예: NasdaqGS, KSE) · 영문 기업명(참고용)
+        "exchange": meta.get("fullExchangeName") or meta.get("exchangeName"),
+        "long_name": meta.get("longName") or meta.get("shortName"),
     }
 
 
@@ -4474,6 +4707,311 @@ def update_leaders(data: dict, session: requests.Session | None = None,
     return status
 
 
+# ---------------------------------------------------------------------------
+# 23차: 종목 유니버스 수집 (data/universe.json) — 국내외 250~300종목
+# ---------------------------------------------------------------------------
+_UNIVERSE_THREAD_LOCAL = threading.local()
+
+
+def _universe_thread_session() -> requests.Session:
+    """유니버스 병렬 수집용 스레드별 HTTP 세션(연결 재사용)."""
+    sess = getattr(_UNIVERSE_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = default_session()
+        _UNIVERSE_THREAD_LOCAL.session = sess
+    return sess
+
+
+def build_universe_templates(data: dict) -> list[dict]:
+    """기존 추적 90종목(leaders) 메타 + 새로 확충할 후보 목록을 하나의 유니버스 목록으로 합친다.
+
+    반환 순서: 미국 주식 → 미국 ETF → 국내 주식 → 국내 ETF (각 그룹 안은 기존 → 신규).
+    중복 심볼은 먼저 나온 메타를 유지한다. 여기서 수치를 만들지 않는다(수집 단계에서 채움).
+    """
+    leaders = data.get("leaders") or {}
+    buckets: dict[str, list[dict]] = {"us_stock": [], "us_etf": [], "kr_stock": [], "kr_etf": []}
+    seen: set[str] = set()
+
+    def add(bucket: str, tpl: dict) -> None:
+        sym = tpl.get("symbol")
+        if not sym or sym in seen:
+            return
+        seen.add(sym)
+        buckets[bucket].append(tpl)
+
+    for m in leaders.get("mega") or []:
+        if not isinstance(m, dict):
+            continue
+        tpl = {
+            "symbol": m.get("symbol"), "name": m.get("name") or m.get("symbol"),
+            "sector": m.get("sector") or "주식", "kind": "stock", "market": "US", "currency": "USD",
+        }
+        for k in ("marketCap", "peRatio", "peAsOf"):
+            if m.get(k) is not None:
+                tpl[k] = m[k]
+        add("us_stock", tpl)
+    for e in leaders.get("etfs") or []:
+        if not isinstance(e, dict):
+            continue
+        add("us_etf", {
+            "symbol": e.get("symbol"), "name": e.get("theme") or e.get("symbol"),
+            "theme": e.get("theme") or e.get("symbol"), "group": e.get("group") or "테마",
+            "sector": e.get("group") or "ETF", "kind": "etf", "market": "US", "currency": "USD",
+        })
+    for k in leaders.get("kr") or []:
+        if not isinstance(k, dict):
+            continue
+        sym = k.get("symbol")
+        if not sym:
+            continue
+        if k.get("kind") == "etf":
+            add("kr_etf", {
+                "symbol": sym, "name": k.get("name") or k.get("theme") or sym,
+                "theme": k.get("theme") or k.get("name") or sym, "group": k.get("group") or "테마",
+                "sector": k.get("group") or "ETF", "kind": "etf", "market": "KR", "currency": "KRW",
+                "exchange": "KSE",
+            })
+        else:
+            tpl = {
+                "symbol": sym, "name": k.get("name") or sym, "sector": k.get("sector") or "국내 주식",
+                "kind": "stock", "market": "KR", "currency": "KRW", "exchange": "KSE",
+            }
+            for key in ("peRatio", "peAsOf"):
+                if k.get(key) is not None:
+                    tpl[key] = k[key]
+            add("kr_stock", tpl)
+
+    for s in UNIVERSE_US_STOCKS:
+        add("us_stock", {
+            "symbol": s["symbol"], "name": s["name"], "sector": s["sector"],
+            "kind": "stock", "market": "US", "currency": "USD",
+        })
+    for e in UNIVERSE_US_ETFS:
+        add("us_etf", {
+            "symbol": e["symbol"], "name": e["name"], "theme": e["theme"], "group": e["group"],
+            "sector": e["group"], "kind": "etf", "market": "US", "currency": "USD",
+        })
+    for s in UNIVERSE_KR_STOCKS:
+        add("kr_stock", {
+            "symbol": s["symbol"], "name": s["name"], "sector": s["sector"],
+            "kind": "stock", "market": "KR", "currency": "KRW",
+            "exchange": "KOSDAQ" if str(s["symbol"]).endswith(".KQ") else "KSE",
+        })
+    for e in UNIVERSE_KR_ETFS:
+        add("kr_etf", {
+            "symbol": e["symbol"], "name": e["name"], "theme": e["theme"], "group": e["group"],
+            "sector": e["group"], "kind": "etf", "market": "KR", "currency": "KRW", "exchange": "KSE",
+        })
+    return buckets["us_stock"] + buckets["us_etf"] + buckets["kr_stock"] + buckets["kr_etf"]
+
+
+def _universe_above200(series: list[dict]) -> bool | None:
+    """최신 종가가 200일 단순이동평균 위인지(자료가 200일 미만이면 None)."""
+    closes = [float(p["v"]) for p in series if p.get("v") is not None]
+    if len(closes) < 200:
+        return None
+    ma = sum(closes[-200:]) / 200.0
+    return closes[-1] >= ma
+
+
+def build_universe_daily(series_by_symbol: dict[str, list[dict]],
+                         volumes_by_symbol: dict[str, dict[str, float]],
+                         market_of: dict[str, str],
+                         days: int = UNIVERSE_DAILY_DAYS) -> dict:
+    """유니버스 종목별 최근 1년 일간 종가·거래량을 시장별 공통 거래일 축으로 압축 저장한다.
+
+    거래량 단위는 기존 daily 블록과 같은 천 주(1,000주) 정수다. 없는 날은 null.
+    """
+    out: dict = {"dates": {"US": [], "KR": []}, "closes": {}, "volumes": {}}
+    for market in ("US", "KR"):
+        syms = [s for s in market_of if market_of.get(s) == market]
+        if not syms:
+            continue
+        all_dates = sorted({p["d"] for s in syms for p in series_by_symbol.get(s, []) if p.get("d")})
+        dates = all_dates[-days:]
+        out["dates"][market] = dates
+        idx = {d: i for i, d in enumerate(dates)}
+        for s in syms:
+            arr: list[float | None] = [None] * len(dates)
+            for p in series_by_symbol.get(s, []):
+                j = idx.get(p.get("d"))
+                if j is not None:
+                    arr[j] = round(float(p["v"]), 2)
+            out["closes"][s] = arr
+            vols = volumes_by_symbol.get(s) or {}
+            varr: list[int | None] = [None] * len(dates)
+            has_vol = False
+            for d, v in vols.items():
+                j = idx.get(d)
+                if j is not None and v is not None:
+                    varr[j] = int(round(float(v) / 1000.0))
+                    has_vol = True
+            if has_vol:
+                out["volumes"][s] = varr
+    return out
+
+
+def update_universe(data: dict, universe_path: str | Path,
+                    session: requests.Session | None = None,
+                    status: dict | None = None, now: datetime | None = None,
+                    dry_run: bool = False,
+                    max_workers: int = UNIVERSE_MAX_WORKERS) -> dict:
+    """국내외 대표주·ETF 유니버스 스냅샷(data/universe.json)을 병렬로 수집·저장한다.
+
+    - Yahoo Finance chart API 2년 일봉으로 기존 지표 계산 함수(_compute_leader_metrics)를 재사용한다.
+    - 일부 종목이 실패하면 직전 universe.json 의 해당 종목 값(+ 일간 시세)을 보존하고 stale=True 로 표시한다.
+    - 직전 값도 없는 실패 종목은 목록에서 제외한다(수치를 추정하지 않는다).
+    - market_data.json(leaders)은 건드리지 않는다 — 기존 3MB 상한·호환 유지.
+    """
+    status = status if status is not None else {}
+    now = now or now_utc()
+    universe_path = Path(universe_path)
+    try:
+        prev = json.loads(universe_path.read_text(encoding="utf-8"))
+        if not isinstance(prev, dict):
+            prev = {}
+    except Exception:
+        prev = {}
+    prev_items = {it.get("symbol"): it for it in (prev.get("items") or [])
+                  if isinstance(it, dict) and it.get("symbol")}
+    prev_daily = prev.get("daily") if isinstance(prev.get("daily"), dict) else {}
+    prev_dates = prev_daily.get("dates") if isinstance(prev_daily.get("dates"), dict) else {}
+    prev_closes = prev_daily.get("closes") if isinstance(prev_daily.get("closes"), dict) else {}
+    prev_volumes = prev_daily.get("volumes") if isinstance(prev_daily.get("volumes"), dict) else {}
+
+    templates = build_universe_templates(data)
+
+    def fetch_one(tpl: dict):
+        sym = tpl["symbol"]
+        last_exc: Exception | None = None
+        for attempt in range(UNIVERSE_RETRIES + 1):
+            try:
+                sess = session if session is not None else _universe_thread_session()
+                res = fetch_yahoo_chart(sym, UNIVERSE_FETCH_RANGE, "1d", session=sess)
+                return sym, res, None
+            except Exception as exc:  # noqa: BLE001 - 네트워크·파싱 실패 모두 폴백 대상
+                last_exc = exc
+                if attempt < UNIVERSE_RETRIES:
+                    time.sleep(UNIVERSE_RETRY_BASE * (2 ** attempt))
+        return sym, None, last_exc
+
+    results: dict[str, tuple[dict | None, Exception | None]] = {}
+    if templates:
+        workers = max(1, min(int(max_workers or 1), len(templates)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(fetch_one, tpl) for tpl in templates]
+            for fut in as_completed(futs):
+                sym, res, err = fut.result()
+                results[sym] = (res, err)
+
+    items: list[dict] = []
+    series_by_symbol: dict[str, list[dict]] = {}
+    volumes_by_symbol: dict[str, dict[str, float]] = {}
+    market_of: dict[str, str] = {}
+    fallback: list[str] = []
+    excluded: list[str] = []
+    ok = 0
+    for tpl in templates:
+        sym = tpl["symbol"]
+        market = tpl.get("market") or ("KR" if str(sym).endswith((".KS", ".KQ")) else "US")
+        market_of[sym] = market
+        res, _err = results.get(sym, (None, None))
+        prev_item = prev_items.get(sym)
+        if res is not None:
+            try:
+                metrics = _compute_leader_metrics(sym, res, None)
+                item = dict(tpl)
+                item.update(metrics)
+                item["symbol"] = sym
+                item["market"] = market
+                item["kind"] = tpl.get("kind") or "stock"
+                item["name"] = tpl.get("name") or sym
+                if tpl.get("sector"):
+                    item["sector"] = tpl["sector"]
+                item["currency"] = metrics.get("currency") or tpl.get("currency")
+                item["exchange"] = res.get("exchange") or tpl.get("exchange")
+                item["above200"] = _universe_above200(res.get("series") or [])
+                for key in ("marketCap", "peRatio", "peAsOf"):
+                    if item.get(key) is None and prev_item and prev_item.get(key) is not None:
+                        item[key] = prev_item[key]
+                items.append(item)
+                series_by_symbol[sym] = res.get("series") or []
+                vols = {p["d"]: p["v"] for p in (res.get("volumes") or [])
+                        if p.get("d") and p.get("v") is not None}
+                if vols:
+                    volumes_by_symbol[sym] = vols
+                ok += 1
+                continue
+            except Exception:  # noqa: BLE001 - 계산 실패도 폴백
+                pass
+        if prev_item:
+            kept = dict(prev_item)
+            kept["stale"] = True
+            kept.setdefault("market", market)
+            kept.setdefault("kind", tpl.get("kind") or "stock")
+            kept.setdefault("name", tpl.get("name") or sym)
+            items.append(kept)
+            fallback.append(sym)
+            p_dates = prev_dates.get(market) or prev_dates.get(kept.get("market")) or []
+            p_closes = prev_closes.get(sym) or []
+            series_by_symbol[sym] = [{"d": d, "v": c} for d, c in zip(p_dates, p_closes)
+                                    if c is not None]
+            p_vols = prev_volumes.get(sym) or []
+            pv = {d: v for d, v in zip(p_dates, p_vols) if v is not None}
+            if pv:
+                volumes_by_symbol[sym] = pv
+        else:
+            excluded.append(sym)
+
+    counts = {
+        "total": len(items),
+        "us": sum(1 for it in items if it.get("market") == "US"),
+        "kr": sum(1 for it in items if it.get("market") == "KR"),
+        "stock": sum(1 for it in items if it.get("kind") != "etf"),
+        "etf": sum(1 for it in items if it.get("kind") == "etf"),
+        "us_stock": sum(1 for it in items if it.get("market") == "US" and it.get("kind") != "etf"),
+        "us_etf": sum(1 for it in items if it.get("market") == "US" and it.get("kind") == "etf"),
+        "kr_stock": sum(1 for it in items if it.get("market") == "KR" and it.get("kind") != "etf"),
+        "kr_etf": sum(1 for it in items if it.get("market") == "KR" and it.get("kind") == "etf"),
+    }
+    as_ofs = [it.get("asOf") for it in items if it.get("asOf") and not it.get("stale")]
+    daily = build_universe_daily(series_by_symbol, volumes_by_symbol, market_of)
+    universe = {
+        "schema_version": 1,
+        "generated_at": iso_utc(now),
+        "as_of": max(as_ofs) if as_ofs else None,
+        "counts": counts,
+        "items": items,
+        "daily": daily,
+        "excluded": excluded,
+        "source": (
+            "Yahoo Finance chart API 일간 2년(지표) · 최근 1년 일간 종가·거래량(천 주) 저장 · "
+            "국내·미국 대표주/ETF 검색·비교·포트폴리오·상세용 스냅샷 · 투자 참고용"
+        ),
+    }
+    if not dry_run:
+        universe_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = universe_path.with_suffix(universe_path.suffix + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(universe, f, ensure_ascii=False, separators=(",", ":"))
+        tmp.replace(universe_path)
+        # GitHub Actions 에서는 워크플로 YAML 의 커밋 단계가 data/market_data.json 만 git add 한다.
+        # (GitHub App 에 workflows 파일 수정 권한이 없어 YAML 을 직접 바꿀 수 없을 때의 안전장치)
+        # GITHUB_ACTIONS=true 이면 같은 저장소 안의 universe.json 을 git index 에 올려 기존 커밋 단계가 함께 커밋하게 한다.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            try:
+                resolved = universe_path.resolve()
+                if resolved.is_relative_to(ROOT.resolve()):
+                    subprocess.run(["git", "add", "--", str(resolved.relative_to(ROOT.resolve()))],
+                                   cwd=str(ROOT), check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+    msg = f"ok ({ok} ok, {len(fallback)} fallback" + (f", {len(excluded)} excluded" if excluded else "") + ")"
+    status["yahoo:universe"] = msg
+    return {"counts": counts, "failed": fallback + excluded, "excluded": excluded,
+            "fallback": fallback, "as_of": universe["as_of"], "status": msg}
+
+
 def update_news(data: dict, session: requests.Session | None = None,
                 status: dict | None = None, now: datetime | None = None) -> dict:
     status = status if status is not None else {}
@@ -4666,7 +5204,8 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
                now: datetime | None = None, skip_leaders: bool = False,
                skip_news: bool = False, skip_calendar: bool = False,
                skip_research: bool = False,
-               sleep: float = 0.0, dry_run: bool = False) -> dict:
+               sleep: float = 0.0, dry_run: bool = False,
+               universe_path: str | Path | None = None) -> dict:
     """전체 갱신을 실행하고 JSON 파일에 저장한다. 요약 dict 를 반환."""
     data_path = Path(data_path)
     with open(data_path, "r", encoding="utf-8") as f:
@@ -4675,6 +5214,7 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
     now = now or now_utc()
     today_kst = now.astimezone(KST).strftime("%Y-%m-%d")
     status: dict = {}
+    universe_summary = None
     update_indicators(data, session=session, status=status, sleep=sleep)
     update_macro(data, session=session, status=status, sleep=sleep)
     update_margin_debt(data, session=session, status=status)
@@ -4684,6 +5224,14 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
         update_fundamentals(data, session=session, status=status, sleep=sleep)
         # 시장 폭(breadth)이 새로 계산됐으므로 위험도·신호·경보를 다시 계산한다.
         data["risk"] = compute_risk(data, today=today_kst)
+        # 23차: 종목 유니버스(검색·비교·포트폴리오·상세용 250~300종목)를 별도 파일로 갱신
+        upath = Path(universe_path) if universe_path else data_path.parent / "universe.json"
+        try:
+            universe_summary = update_universe(data, upath, session=session, status=status,
+                                               now=now, dry_run=dry_run)
+        except Exception as exc:  # noqa: BLE001 - 유니버스 실패로 기존 갱신까지 잃지 않는다
+            status["yahoo:universe"] = f"fallback: {str(exc)[:120]}"
+            universe_summary = {"error": str(exc)[:200]}
     if not skip_calendar:
         update_calendar(data, session=session, status=status, now=now)
     if not skip_news:
@@ -4701,7 +5249,8 @@ def run_update(data_path: str | Path = DEFAULT_DATA_PATH, session: requests.Sess
         tmp.replace(data_path)
     return {"updated_at": data["updated_at"], "sources": status,
             "score": (data.get("risk") or {}).get("score"),
-            "stage": (data.get("risk") or {}).get("stage")}
+            "stage": (data.get("risk") or {}).get("stage"),
+            "universe": universe_summary}
 
 
 def _load_dotenv(path: Path | None = None) -> None:

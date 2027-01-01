@@ -3209,8 +3209,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20261231-22"' in html
-    assert 'src="assets/app.js?v=20261231-22"' in html
+    assert 'href="assets/style.css?v=20270101-23"' in html
+    assert 'src="assets/app.js?v=20270101-23"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3694,8 +3694,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-22"' in html
-    assert 'src="assets/app.js?v=20261231-22"' in html
+    assert 'href="assets/style.css?v=20270101-23"' in html
+    assert 'src="assets/app.js?v=20270101-23"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3842,8 +3842,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20261231-22"' in html
-    assert 'src="assets/app.js?v=20261231-22"' in html
+    assert 'href="assets/style.css?v=20270101-23"' in html
+    assert 'src="assets/app.js?v=20270101-23"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -4200,8 +4200,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20261231-22"' in html
-    assert 'src="assets/app.js?v=20261231-22"' in html
+    assert 'href="assets/style.css?v=20270101-23"' in html
+    assert 'src="assets/app.js?v=20270101-23"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4302,8 +4302,8 @@ def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
                   ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
         assert token in css, token
     # 9) 캐시 방지 쿼리 19차
-    assert 'href="assets/style.css?v=20261231-22"' in html
-    assert 'src="assets/app.js?v=20261231-22"' in html
+    assert 'href="assets/style.css?v=20270101-23"' in html
+    assert 'src="assets/app.js?v=20270101-23"' in html
 
 
 def test_readme_documents_nineteenth_upgrade():
@@ -4344,8 +4344,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
     title = "마켓 펄스 — 무료 매크로 · 섹터 순환매 대시보드"
     for token in (
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/">',
-        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20261231-22">',
-        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20261231-22">',
+        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270101-23">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270101-23">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="마켓 펄스">',
         '<meta property="og:locale" content="ko_KR">',
@@ -4360,8 +4360,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
         '<meta name="twitter:description" content="%s">' % desc,
         '<meta name="twitter:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
         # 캐시 방지 쿼리 20차
-        'href="assets/style.css?v=20261231-22"',
-        'src="assets/app.js?v=20261231-22"',
+        'href="assets/style.css?v=20270101-23"',
+        'src="assets/app.js?v=20270101-23"',
     ):
         assert token in html, token
     # 헤더 · 푸터 피드백 링크 2곳 — URL 인코딩된 GitHub 이슈 작성창, 새 탭
@@ -4415,7 +4415,7 @@ def test_frontend_contains_twentieth_share_package_and_feedback():
 def test_readme_documents_twentieth_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("20차 업그레이드", "og-image.png", "favicon.svg", "apple-touch-icon.png", "1200×630",
-                  "og:image", "twitter:card", "의견·지표 요청", "market-pulse-ga4-id", "GA4", "20261231-22"):
+                  "og:image", "twitter:card", "의견·지표 요청", "market-pulse-ga4-id", "GA4", "20270101-23"):
         assert token in readme, token
 
 
@@ -4594,7 +4594,7 @@ def test_22nd_privacy_html_has_required_sections_and_design():
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
         "<title>개인정보처리방침 · 면책 고지 — 마켓 펄스</title>",
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/privacy.html">',
-        'href="assets/favicon.svg?v=20261231-22"', "펄스 폭스",
+        'href="assets/favicon.svg?v=20270101-23"', "펄스 폭스",
         # 수집 항목 · 저장 위치
         "회원가입", "로그인", "수집하거나 서버 DB에 저장하지 않습니다", "localStorage",
         # 쿠키 · 향후 GA/AdSense · 거부 방법
@@ -4721,5 +4721,262 @@ def test_readme_documents_22nd_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("22차 업그레이드", "robots.txt", "sitemap.xml", "privacy.html", "MONETIZATION.md",
                   "market-pulse-adsense-id", "market-pulse-support-url", "🤝 광고·제휴 문의",
-                  "개인정보처리방침 · 면책 고지", "☕ 커피 한 잔 응원하기", "20261231-22", "광고 요청 0건"):
+                  "개인정보처리방침 · 면책 고지", "☕ 커피 한 잔 응원하기", "20270101-23", "광고 요청 0건"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 23차: 종목 유니버스 분리(data/universe.json) · 국내외 250~300종목 확충
+# ---------------------------------------------------------------------------
+def _universe_templates_fixture():
+    return [
+        {"symbol": "AAA", "name": "에이", "sector": "기술", "kind": "stock", "market": "US", "currency": "USD"},
+        {"symbol": "E1", "name": "테마 ETF", "theme": "테마 ETF", "group": "테마", "sector": "테마",
+         "kind": "etf", "market": "US", "currency": "USD"},
+        {"symbol": "005930.KS", "name": "삼성전자", "sector": "반도체", "kind": "stock", "market": "KR",
+         "currency": "KRW", "exchange": "KSE"},
+        {"symbol": "069500.KS", "name": "KODEX 200", "theme": "코스피200", "group": "시장", "sector": "시장",
+         "kind": "etf", "market": "KR", "currency": "KRW", "exchange": "KSE"},
+    ]
+
+
+def _universe_fake_chart(symbol, range_="3y", interval="1d", session=None):
+    res = _chart(symbol, 100.0, n=320, step=0.1)
+    res["currency"] = "KRW" if symbol.endswith((".KS", ".KQ")) else "USD"
+    res["exchange"] = "KOSDAQ" if symbol.endswith(".KQ") else ("KSE" if symbol.endswith(".KS") else "NasdaqGS")
+    res["volumes"] = [{"d": p["d"], "v": 100000 + i * 100} for i, p in enumerate(res["series"])]
+    return res
+
+
+def test_23rd_universe_config_targets_and_templates():
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    templates = um.build_universe_templates(data)
+    syms = [t["symbol"] for t in templates]
+    assert len(syms) == len(set(syms))
+    assert 250 <= len(templates) <= 300
+    by = {}
+    for t in templates:
+        by.setdefault((t["market"], t["kind"]), []).append(t)
+    assert 110 <= len(by[("US", "stock")]) <= 150
+    assert 42 <= len(by[("US", "etf")]) <= 60
+    assert 60 <= len(by[("KR", "stock")]) <= 100
+    assert 15 <= len(by[("KR", "etf")]) <= 20
+    # 기존 leaders 90종목은 모두 유니버스에 포함(기존 화면·데이터 호환)
+    for key in ("mega", "etfs", "kr"):
+        for it in data["leaders"][key]:
+            assert it["symbol"] in syms, it["symbol"]
+    # 신규 후보 목록: 중복 없음 · 필수 메타 존재 · 국내는 .KS/.KQ
+    for cfg in (um.UNIVERSE_US_STOCKS, um.UNIVERSE_KR_STOCKS):
+        assert len({x["symbol"] for x in cfg}) == len(cfg)
+        for x in cfg:
+            assert x.get("symbol") and x.get("name") and x.get("sector"), x
+    for cfg in (um.UNIVERSE_KR_STOCKS, um.UNIVERSE_KR_ETFS):
+        for x in cfg:
+            assert x["symbol"].endswith((".KS", ".KQ")), x["symbol"]
+    for cfg in (um.UNIVERSE_US_ETFS, um.UNIVERSE_KR_ETFS):
+        for x in cfg:
+            assert x.get("theme") and x.get("group"), x
+    # 브리프 예시 신규 종목 포함 확인
+    for sym in ("035720.KS", "196170.KQ", "INTC", "APP", "VOO", "229200.KS"):
+        assert sym in syms, sym
+
+
+def test_23rd_fetch_yahoo_chart_returns_exchange_meta():
+    payload = _fake_chart_payload([10.0, 10.5, 11.0], [1000, None, 3000])
+    payload["chart"]["result"][0]["meta"].update({"fullExchangeName": "NasdaqGS", "longName": "Apple Inc."})
+    res = um.fetch_yahoo_chart("AAA", "1y", "1d", session=_JsonSession(payload))
+    assert res["exchange"] == "NasdaqGS"
+    assert res["long_name"] == "Apple Inc."
+
+
+def test_23rd_update_universe_builds_metrics_daily_and_file(monkeypatch, tmp_path):
+    templates = _universe_templates_fixture()
+    monkeypatch.setattr(um, "build_universe_templates", lambda data: templates)
+    calls = []
+
+    def fake(symbol, range_="3y", interval="1d", session=None):
+        calls.append((symbol, range_))
+        return _universe_fake_chart(symbol, range_, interval, session)
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake)
+    upath = tmp_path / "universe.json"
+    status = {}
+    summary = um.update_universe({}, upath, session=object(), status=status)
+    assert upath.exists()
+    assert summary["counts"] == {"total": 4, "us": 2, "kr": 2, "stock": 2, "etf": 2,
+                                 "us_stock": 1, "us_etf": 1, "kr_stock": 1, "kr_etf": 1}
+    assert summary["excluded"] == [] and summary["fallback"] == []
+    assert status["yahoo:universe"] == "ok (4 ok, 0 fallback)"
+    assert all(r == um.UNIVERSE_FETCH_RANGE for _, r in calls)
+    uni = json.loads(upath.read_text(encoding="utf-8"))
+    assert uni["schema_version"] == 1 and uni["generated_at"] and uni["as_of"]
+    assert len(uni["items"]) == 4
+    by = {it["symbol"]: it for it in uni["items"]}
+    assert by["AAA"]["name"] == "에이" and by["AAA"]["market"] == "US" and by["AAA"]["exchange"] == "NasdaqGS"
+    assert by["005930.KS"]["market"] == "KR" and by["005930.KS"]["currency"] == "KRW"
+    assert by["E1"]["kind"] == "etf" and by["E1"]["sector"] == "테마"
+    for it in uni["items"]:
+        assert it["price"] > 0 and it["stale"] is False
+        assert set(it["ret"]) == {"d1", "w1", "m1", "m3", "m6", "y1"}
+        assert it["ytd"] is not None and 0 <= it["rsi14"] <= 100
+        assert set(it["maDev"]) == {"ma20", "ma60", "ma120"}
+        assert it["high52"] >= it["low52"] > 0 and 0 <= it["pos52"] <= 100
+        assert it["vol1y"] is not None and it["above200"] is True
+        assert it["asOf"]
+    daily = uni["daily"]
+    assert len(daily["dates"]["US"]) == um.UNIVERSE_DAILY_DAYS
+    assert len(daily["dates"]["KR"]) == um.UNIVERSE_DAILY_DAYS
+    assert daily["dates"]["US"] == sorted(daily["dates"]["US"])
+    for sym, it in by.items():
+        mkt = "KR" if sym.endswith((".KS", ".KQ")) else "US"
+        arr = daily["closes"][sym]
+        assert len(arr) == len(daily["dates"][mkt])
+        vals = [v for v in arr if v is not None]
+        assert len(vals) == um.UNIVERSE_DAILY_DAYS
+        assert vals[-1] == pytest.approx(it["price"], abs=0.02)
+        varr = daily["volumes"][sym]
+        assert len(varr) == len(arr) and all(isinstance(v, int) and v > 0 for v in varr)
+    # 파일 재실행 시에도 같은 구조로 덮어쓴다
+    summary2 = um.update_universe({}, upath, session=object(), status={})
+    assert summary2["counts"]["total"] == 4
+
+
+def test_23rd_update_universe_fallback_keeps_previous_and_excludes_unknown(monkeypatch, tmp_path):
+    templates = _universe_templates_fixture()
+    monkeypatch.setattr(um, "build_universe_templates", lambda data: templates)
+    monkeypatch.setattr(um, "fetch_yahoo_chart", lambda s, r="3y", i="1d", session=None: _universe_fake_chart(s, r, i, session))
+    upath = tmp_path / "universe.json"
+    um.update_universe({}, upath, session=object(), status={})
+    prev = json.loads(upath.read_text(encoding="utf-8"))
+    prev_aaa = [it for it in prev["items"] if it["symbol"] == "AAA"][0]
+
+    # 다음 갱신: AAA 실패(직전 값 보존) + 새 종목 F2 실패(직전 값 없음 → 제외)
+    templates2 = templates + [{"symbol": "F2", "name": "에프2", "sector": "기술", "kind": "stock",
+                               "market": "US", "currency": "USD"}]
+    monkeypatch.setattr(um, "build_universe_templates", lambda data: templates2)
+    monkeypatch.setattr(um, "UNIVERSE_RETRIES", 0)
+
+    def fake2(symbol, range_="3y", interval="1d", session=None):
+        if symbol in ("AAA", "F2"):
+            raise RuntimeError("yahoo down")
+        return _universe_fake_chart(symbol, range_, interval, session)
+
+    monkeypatch.setattr(um, "fetch_yahoo_chart", fake2)
+    status = {}
+    summary = um.update_universe({}, upath, session=object(), status=status)
+    assert summary["fallback"] == ["AAA"] and summary["excluded"] == ["F2"]
+    assert status["yahoo:universe"] == "ok (3 ok, 1 fallback, 1 excluded)"
+    uni = json.loads(upath.read_text(encoding="utf-8"))
+    by = {it["symbol"]: it for it in uni["items"]}
+    assert "F2" not in by
+    assert by["AAA"]["stale"] is True and by["AAA"]["price"] == prev_aaa["price"]
+    assert by["AAA"]["name"] == "에이"
+    assert any(v is not None for v in uni["daily"]["closes"]["AAA"])
+    assert uni["excluded"] == ["F2"]
+    assert summary["counts"]["total"] == 4
+
+
+def test_23rd_repository_universe_file_structure():
+    import gzip
+    upath = ROOT / "data" / "universe.json"
+    assert upath.exists()
+    raw = upath.read_bytes()
+    uni = json.loads(raw.decode("utf-8"))
+    assert uni["schema_version"] == 1 and uni["generated_at"] and uni["as_of"]
+    counts = uni["counts"]
+    items = uni["items"]
+    assert counts["total"] == len(items) and 250 <= len(items) <= 300
+    assert 110 <= counts["us_stock"] <= 150 and 42 <= counts["us_etf"] <= 60
+    assert 60 <= counts["kr_stock"] <= 100 and 15 <= counts["kr_etf"] <= 20
+    assert counts["us"] + counts["kr"] == counts["total"]
+    assert counts["stock"] + counts["etf"] == counts["total"]
+    assert counts["us_stock"] + counts["us_etf"] == counts["us"]
+    assert counts["kr_stock"] + counts["kr_etf"] == counts["kr"]
+    syms = [it["symbol"] for it in items]
+    assert len(syms) == len(set(syms))
+    # 기존 90종목 전부 포함 + 기존 market_data.json 은 그대로(리더 90종목)
+    md = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    for key in ("mega", "etfs", "kr"):
+        for it in md["leaders"][key]:
+            assert it["symbol"] in syms, it["symbol"]
+    assert len(md["leaders"]["mega"]) == 32 and len(md["leaders"]["etfs"]) == 42 and len(md["leaders"]["kr"]) == 16
+    for it in items:
+        for k in ("symbol", "name", "market", "exchange", "kind", "sector", "currency", "price", "ret",
+                  "ytd", "drawdown", "rsi14", "maDev", "high52", "low52", "pos52", "vol1y", "asOf", "stale"):
+            assert k in it, (it.get("symbol"), k)
+        assert it["market"] in ("US", "KR") and it["kind"] in ("stock", "etf")
+        assert it["currency"] == ("KRW" if it["market"] == "KR" else "USD")
+        assert it["price"] > 0 and isinstance(it["stale"], bool)
+        assert set(it["ret"]) >= {"d1", "w1", "m1", "m3", "m6", "y1"}
+        assert it["rsi14"] is None or 0 <= it["rsi14"] <= 100
+        assert set(it["maDev"]) == {"ma20", "ma60", "ma120"}
+        assert it["high52"] >= it["low52"] >= 0 and 0 <= it["pos52"] <= 100
+        assert it["vol1y"] is None or it["vol1y"] >= 0
+        assert it["asOf"]
+    daily = uni["daily"]
+    for mkt in ("US", "KR"):
+        dates = daily["dates"][mkt]
+        assert len(dates) == um.UNIVERSE_DAILY_DAYS and dates == sorted(dates)
+    for it in items:
+        sym = it["symbol"]
+        mkt = "KR" if sym.endswith((".KS", ".KQ")) else "US"
+        arr = daily["closes"][sym]
+        assert len(arr) == len(daily["dates"][mkt])
+        vals = [v for v in arr if v is not None]
+        assert len(vals) >= 10  # 최근 상장 종목은 자료가 짧을 수 있다(없는 날은 null, 추정 금지)
+        assert vals[-1] == pytest.approx(it["price"], rel=0.002, abs=0.05)
+        if sym in daily["volumes"]:
+            assert len(daily["volumes"][sym]) == len(arr)
+    # 파일 크기: 원본 2MB 이하 · gzip 600KB 이하 (모바일 로딩 고려)
+    assert len(raw) <= int(2 * 1024 * 1024)
+    assert len(gzip.compress(raw)) <= 600 * 1024
+
+
+def test_23rd_frontend_universe_hooks():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    for token in (
+        'const UNIVERSE_URL = "./data/universe.json";',
+        "let UNIVERSE_DATA = null;", 'let UNIVERSE_LOAD_STATE = "idle";',
+        "function applyUniverseData(payload)", "function mergeUniverseDaily(payload)",
+        "function hydrateUniverseHistory()", "function loadUniverse(force)",
+        "function universeCounts()", "UNIVERSE_DATA.items.forEach(u =>", "universeOnly: true",
+        'universe-count-badge', "전체 ' + uCnt.total + '종목 · 한국 ' + uCnt.KR + ' / 미국 ' + uCnt.US",
+        'data-action="filter-quick"', '[["all", "전체"], ["KR", "한국"], ["US", "미국"], ["ETF", "ETF"]]',
+        'if (action === "filter-quick")', 'loadUniverse(!!force);', "loadUniverse(true);",
+        "leaders[sym]) return; // 기존 90종목은 market_data.json 의 2년 일간 데이터 유지",
+        "확충 종목은 최근 1년 일간 시세 기준입니다",
+        "확충 종목은 최근 1년 시세만 제공되어, 2년 구간에서도 모든 종목을 1년 구간으로 맞춰 비교했습니다.",
+    ):
+        assert token in app, token
+    # 유니버스 로딩 실패 시에도 기존 90종목으로 동작(폴백) — loadUniverse catch 에서 failed 로 두고 renderAll
+    lf = app[app.index("function loadUniverse(force) {"):]
+    lf = lf[:lf.index("function loadData(force) {")]
+    assert "UNIVERSE_LOAD_STATE = \"failed\";" in lf and "renderAll();" in lf
+    assert ".universe-head {" in css and ".universe-head .note {" in css
+    assert 'assets/app.js?v=20270101-23' in html and 'assets/style.css?v=20270101-23' in html
+
+
+def test_23rd_workflow_commits_universe_json():
+    wf_path = ROOT / ".github" / "workflows" / "update-market.yml"
+    wf = wf_path.read_text(encoding="utf-8") if wf_path.exists() else ""
+    tmpl = (ROOT / ".github" / "update-market.yml.template").read_text(encoding="utf-8")
+    # 템플릿은 두 데이터 파일을 함께 커밋한다(워크플로 YAML 에 workflows 권한이 없어도 다음 동기화 때 반영).
+    assert "git add data/market_data.json data/universe.json" in tmpl
+    assert "python scripts/update_market.py" in tmpl and "pytest -q" in tmpl
+    # 실제 워크플로가 아직 market_data.json 만 add 하더라도, 스크립트가 GITHUB_ACTIONS=true 일 때
+    # universe.json 을 git index 에 올려 같은 커밋에 포함되게 한다.
+    if wf:
+        assert "git add data/market_data.json" in wf and "python scripts/update_market.py" in wf
+    script = (ROOT / "scripts" / "update_market.py").read_text(encoding="utf-8")
+    assert 'os.environ.get("GITHUB_ACTIONS") == "true"' in script
+    assert 'subprocess.run(["git", "add", "--", str(resolved.relative_to(ROOT.resolve()))]' in script
+
+
+def test_readme_documents_23rd_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("23차 업그레이드", "data/universe.json", "292종목", "한국 110 / 미국 182",
+                  "미국 주식 132", "미국 ETF 50", "국내 주식 90", "국내 ETF 20",
+                  "1.07MB", "375KB", "ThreadPoolExecutor", "filter-quick", "universeOnly"):
         assert token in readme, token

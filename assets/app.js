@@ -22,6 +22,7 @@ const DAY_COUNT = { m1: 21, m3: 63, m6: 126, "1y": 252, "2y": 504 };
 const TAB_KEYS = ["briefing", "sector", "macro", "research", "portfolio"];
 // 준실시간 보강: 정적 GitHub Pages 에서 가능한 최선의 UX
 const DATA_URL = "./data/market_data.json";
+const UNIVERSE_URL = "./data/universe.json"; // 23차: 검색·비교·포트폴리오·상세용 확충 종목(250~300) 비동기 로드
 const LIVE_FX_URL = "https://open.er-api.com/v6/latest/USD";
 const LIVE_CRYPTO_URL = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true";
 const CRYPTO_PRIMARY_URLS = [
@@ -71,6 +72,8 @@ let UNIVERSE = [];
 let BY_SYMBOL = {};
 let HIST = {};
 let IND_BY_ID = {};
+let UNIVERSE_DATA = null;       // data/universe.json 원본(확충 종목 지표 + 최근 1년 일간 시세)
+let UNIVERSE_LOAD_STATE = "idle"; // idle | loading | loaded | failed
 
 const SUB_DEFAULT = { briefing: "risk", sector: "heatmap", macro: "table", research: "reports", portfolio: "backtest" };
 const RESEARCH_SUBS = { "research-reports": "reports", "research-news": "news", "research-gurus": "gurus", "research-calendar": "calendar" };
@@ -367,14 +370,132 @@ function buildUniverse() {
     kind: k.kind || "stock", market: "KR", currency: "KRW",
     name: k.name || k.theme || k.symbol, sector: k.sector || k.group || "국내",
   })));
+  // 23차: data/universe.json 이 로드됐으면 기존 90종목에 없는 확충 종목을 합친다(기존 종목은 leaders 의 상세 데이터 유지).
+  if (UNIVERSE_DATA && Array.isArray(UNIVERSE_DATA.items)) {
+    const have = {};
+    out.forEach(it => { have[it.symbol] = true; });
+    UNIVERSE_DATA.items.forEach(u => {
+      if (!u || !u.symbol || have[u.symbol]) return;
+      have[u.symbol] = true;
+      out.push(Object.assign({}, u, {
+        kind: u.kind || "stock", market: u.market === "KR" ? "KR" : "US",
+        currency: u.currency || (u.market === "KR" ? "KRW" : "USD"),
+        name: u.name || u.theme || u.symbol,
+        sector: u.sector || u.group || (u.kind === "etf" ? "ETF" : "주식"),
+        universeOnly: true,
+      }));
+    });
+  }
   UNIVERSE = out;
   BY_SYMBOL = {};
   out.forEach(it => { BY_SYMBOL[it.symbol] = it; });
-  HIST = (DATA && DATA.history) || {};
+  HIST = Object.assign({}, (DATA && DATA.history) || {});
+  hydrateUniverseHistory();
   IND_BY_ID = {};
   ((DATA && DATA.indicators) || []).forEach(i => { IND_BY_ID[i.id] = i; });
   goldenCache = null;
   rotCache = {}; // 16차: 로테이션 합성지수·RRG 캐시 초기화
+}
+
+/* ------------------------------ 23차: 전체 종목 유니버스 ------------------------------ */
+function universeCounts() {
+  const c = { total: UNIVERSE.length, KR: 0, US: 0, stock: 0, etf: 0 };
+  UNIVERSE.forEach(it => {
+    if (it.market === "KR") c.KR++; else if (it.market === "US") c.US++;
+    if (it.kind === "etf") c.etf++; else c.stock++;
+  });
+  return c;
+}
+function leaderSymbols() {
+  const L = (DATA && DATA.leaders) || {};
+  const set = {};
+  (L.mega || []).forEach(m => { if (m && m.symbol) set[m.symbol] = true; });
+  (L.etfs || []).forEach(e => { if (e && e.symbol) set[e.symbol] = true; });
+  (L.kr || []).forEach(k => { if (k && k.symbol) set[k.symbol] = true; });
+  return set;
+}
+function isoWeekKey(dateStr) {
+  const t = new Date(dateStr + "T00:00:00Z");
+  if (isNaN(t.getTime())) return dateStr;
+  const day = (t.getUTCDay() + 6) % 7; // 월요일 시작
+  t.setUTCDate(t.getUTCDate() - day);
+  return t.toISOString().slice(0, 10);
+}
+function hydrateUniverseHistory() {
+  // 확충 종목은 DATA.history(주간)가 없으므로 일간 종가에서 주간 종가를 만들어 관심종목 미니 차트를 채운다.
+  const daily = (DATA && DATA.daily) || {};
+  UNIVERSE.forEach(it => {
+    if (!it.universeOnly || HIST[it.symbol]) return;
+    const mkt = it.market === "KR" ? "KR" : "US";
+    const dates = ((daily.dates || {})[mkt]) || [];
+    const closes = ((daily.closes || {})[it.symbol]) || [];
+    const d = [], c = [];
+    let lastWeek = null, lastClose = null, lastDate = null;
+    for (let i = 0; i < dates.length; i++) {
+      if (!isNum(closes[i])) continue;
+      const wk = isoWeekKey(dates[i]);
+      if (wk !== lastWeek && lastClose != null) { d.push(lastDate); c.push(lastClose); lastClose = null; }
+      lastWeek = wk; lastClose = closes[i]; lastDate = dates[i];
+    }
+    if (lastClose != null) { d.push(lastDate); c.push(lastClose); }
+    if (c.length) HIST[it.symbol] = { d: d, c: c };
+  });
+}
+function mergeUniverseDaily(payload) {
+  if (!DATA || !payload) return;
+  const ud = payload.daily || {};
+  const daily = DATA.daily || (DATA.daily = { dates: { US: [], KR: [] }, closes: {}, volumes: {} });
+  const leaders = leaderSymbols();
+  ["US", "KR"].forEach(mkt => {
+    const uDates = ((ud.dates || {})[mkt]) || [];
+    if (!uDates.length) return;
+    const oldDates = ((daily.dates || {})[mkt]) || [];
+    const oldIdx = {};
+    oldDates.forEach((d, i) => { oldIdx[d] = i; });
+    const dates = oldDates.slice();
+    let changed = false;
+    uDates.forEach(d => { if (!(d in oldIdx)) { dates.push(d); changed = true; } });
+    if (changed) {
+      dates.sort();
+      ["closes", "volumes"].forEach(kind => {
+        const map = daily[kind] || {};
+        Object.keys(map).forEach(sym => {
+          const arr = map[sym];
+          if (!Array.isArray(arr) || arr.length !== oldDates.length) return;
+          const m = {};
+          oldDates.forEach((d, i) => { m[d] = arr[i]; });
+          map[sym] = dates.map(d => (d in m ? m[d] : null));
+        });
+      });
+    }
+    daily.dates = daily.dates || {};
+    daily.dates[mkt] = dates;
+    const idx = {};
+    dates.forEach((d, i) => { idx[d] = i; });
+    const closes = daily.closes || (daily.closes = {});
+    const volumes = daily.volumes || (daily.volumes = {});
+    const fill = (uMap, target) => {
+      Object.keys(uMap || {}).forEach(sym => {
+        const symMarket = String(sym).endsWith(".KS") || String(sym).endsWith(".KQ") ? "KR" : "US";
+        if (symMarket !== mkt) return;
+        if (leaders[sym]) return; // 기존 90종목은 market_data.json 의 2년 일간 데이터 유지
+        const uArr = uMap[sym] || [];
+        const arr = new Array(dates.length).fill(null);
+        uDates.forEach((d, j) => { const i = idx[d]; if (i != null && isNum(uArr[j])) arr[i] = uArr[j]; });
+        target[sym] = arr;
+      });
+    };
+    fill(ud.closes, closes);
+    fill(ud.volumes, volumes);
+  });
+}
+function applyUniverseData(payload) {
+  if (!payload || !Array.isArray(payload.items)) return false;
+  UNIVERSE_DATA = payload;
+  UNIVERSE_LOAD_STATE = "loaded";
+  mergeUniverseDaily(payload);
+  if (DATA) buildUniverse();
+  return true;
 }
 function IND(id) { return IND_BY_ID[id] || null; }
 function seriesById(id) { return ((DATA && DATA.series) || {})[id] || []; }
@@ -3372,14 +3493,23 @@ function screenerViewSegHtml() {
 function screenerSubviewHtml() {
   if (!DATA) return "";
   const s = state.screener;
+  const uCnt = universeCounts();
+  const quick = s.kind === "etf" ? "ETF" : s.market === "KR" ? "KR" : s.market === "US" ? "US" : "all";
+  const loadNote = UNIVERSE_LOAD_STATE === "loading"
+    ? '<span class="note" id="universe-load-note">전체 종목 목록 불러오는 중…</span>'
+    : UNIVERSE_LOAD_STATE === "failed"
+      ? '<span class="note" id="universe-load-note">전체 목록을 불러오지 못해 기본 ' + uCnt.total + '종목으로 표시합니다.</span>'
+      : '<span class="note" id="universe-load-note">한국·미국 대표주와 ETF를 한 화면에서 검색·비교합니다.</span>';
   return '<div class="card card-pad filter-card">' +
+    '<div class="universe-head">' +
+    '<span class="badge badge-indigo num" id="universe-count-badge">전체 ' + uCnt.total + '종목 · 한국 ' + uCnt.KR + ' / 미국 ' + uCnt.US + '</span>' +
+    '<span class="badge badge-slate num">ETF ' + uCnt.etf + ' · 주식 ' + uCnt.stock + '</span>' +
+    loadNote +
+    '</div>' +
     '<div class="filter-row">' +
-    '<div class="search-wrap"><input type="search" id="screener-search" class="input" placeholder="종목명 · 티커 · 섹터 검색 (예: 엔비디아, NVDA, 반도체)" value="' + esc(s.query) + '" aria-label="종목 검색"></div>' +
-    '<div class="seg seg-sm" role="tablist" aria-label="시장 필터">' +
-    [["all", "전체"], ["US", "미국"], ["KR", "국내"]].map(x => '<button type="button" class="' + (s.market === x[0] ? "active" : "") + '" data-action="filter" data-filter="market" data-val="' + x[0] + '">' + x[1] + "</button>").join("") +
-    "</div>" +
-    '<div class="seg seg-sm" role="tablist" aria-label="종류 필터">' +
-    [["all", "전체"], ["stock", "주식"], ["etf", "ETF"]].map(x => '<button type="button" class="' + (s.kind === x[0] ? "active" : "") + '" data-action="filter" data-filter="kind" data-val="' + x[0] + '">' + x[1] + "</button>").join("") +
+    '<div class="search-wrap"><input type="search" id="screener-search" class="input" placeholder="종목명 · 티커 · 섹터 검색 (예: 카카오, AMD, 알테오젠, 반도체)" value="' + esc(s.query) + '" aria-label="종목 검색"></div>' +
+    '<div class="seg seg-sm" role="tablist" aria-label="시장·ETF 필터">' +
+    [["all", "전체"], ["KR", "한국"], ["US", "미국"], ["ETF", "ETF"]].map(x => '<button type="button" class="' + (quick === x[0] ? "active" : "") + '" data-action="filter-quick" data-val="' + x[0] + '">' + x[1] + "</button>").join("") +
     "</div></div>" +
     '<div class="filter-row">' +
     '<span class="toolbar-label">RSI(14)</span>' +
@@ -3560,9 +3690,12 @@ function compareChartHtml() {
   if (!c.symbols.length) return '<div class="empty-state"><b>비교할 종목을 2개 이상 선택해 주세요</b>검색창에서 종목을 추가하거나 빠른 선택 칩을 눌러 보세요.</div>';
   const lines = [];
   const legend = [];
+  // 23차: 확충 종목은 최근 1년 시세만 있어, 2년 비교에서도 전체를 1년 구간으로 맞춰 공정하게 비교한다.
+  const shortUniverse = c.period === "2y" && c.symbols.some(s => BY_SYMBOL[s] && BY_SYMBOL[s].universeOnly);
+  const effPeriod = shortUniverse ? "1y" : c.period;
   c.symbols.forEach((sym, i) => {
     const it = BY_SYMBOL[sym];
-    const pts = normalizedSeries(sym, c.period);
+    const pts = normalizedSeries(sym, effPeriod);
     if (!pts.length) return;
     const color = COLORS[i % COLORS.length];
     lines.push({ name: stockName(it), color: color, values: pts, width: 2.2 });
@@ -3574,6 +3707,7 @@ function compareChartHtml() {
     '<div class="chart-box" id="compare-chart-svg">' + lineChartSvg(lines, {
       height: 300, label: "종목 비교 정규화 수익률", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d),
     }) + "</div>" +
+    (shortUniverse ? '<p class="note mt-8">확충 종목은 최근 1년 시세만 제공되어, 2년 구간에서도 모든 종목을 1년 구간으로 맞춰 비교했습니다.</p>' : "") +
     (lines.length === 1 ? '<p class="note mt-8">비교를 위해 종목을 하나 더 추가해 보세요.</p>' : "");
 }
 
@@ -4955,6 +5089,9 @@ function detailFinancialsHtml(it) {
   const f = it.financials;
   const hasAny = f && ((f.annual || []).length || (f.quarterly || []).length || isNum(f.per) || isNum(f.pbr) || isNum(f.roe) || isNum(f.revenue));
   if (!hasAny) {
+    if (it.universeOnly) {
+      return sectionTitle + '<div class="chart-empty">이 확충 종목은 시세·기술적 지표 중심으로 제공하며, 재무제표는 아직 수집하지 않았습니다. 추정값으로 채우지 않습니다.</div>';
+    }
     return sectionTitle + '<div class="chart-empty">이 종목은 무료 공개 데이터에서 재무 지표를 수집하지 못했습니다. 추정값으로 채우지 않습니다.</div>';
   }
   const dartBadge = f.dataSource === "DART" ? ' <span class="badge badge-dart">OPEN DART 공식 공시</span>' : "";
@@ -5053,7 +5190,7 @@ function renderDetailModal() {
     '<span class="delta-chip ' + pctCls(d1) + '">' + fmtPct(d1, 2) + " (1일)</span>" +
     '<div class="detail-actions"><button type="button" class="btn btn-sm' + (watched ? " btn-soft" : "") + '" data-action="toggle-watch" data-sym="' + esc(sym) + '" aria-pressed="' + (watched ? "true" : "false") + '">' + (watched ? "★ 관심 해제" : "☆ 관심 추가") + "</button>" +
     '<button type="button" class="btn btn-sm" data-action="add-compare" data-sym="' + esc(sym) + '">⚖️ 비교에 담기</button></div></div>' +
-    '<div class="detail-chart-head"><div><span class="note">일간 종가 · 기간을 고르면 이동평균선·거래량·RSI 가 함께 바뀝니다</span></div>' +
+    '<div class="detail-chart-head"><div><span class="note">일간 종가 · 기간을 고르면 이동평균선·거래량·RSI 가 함께 바뀝니다' + (it.universeOnly ? ' · 확충 종목은 최근 1년 일간 시세 기준입니다' : '') + '</span></div>' +
     '<div class="page-head-right"><button type="button" class="btn btn-sm' + (state.detail.showMA !== false ? " btn-soft" : "") + '" id="detail-ma-btn" data-action="detail-ma-toggle" aria-pressed="' + (state.detail.showMA !== false ? "true" : "false") + '" title="' + (state.detail.showMA !== false ? "50일·200일 이동평균선을 숨깁니다" : "50일·200일 이동평균선을 표시합니다") + '">' + dtMaBtnLabel(state.detail.showMA !== false) + '</button>' +
     '<div class="seg seg-sm" role="tablist" aria-label="차트 기간"><button type="button" class="' + (state.detail.range === "1y" ? "active" : "") + '" data-action="detail-range" data-val="1y" aria-pressed="' + (state.detail.range === "1y" ? "true" : "false") + '">1년</button><button type="button" class="' + (state.detail.range === "2y" ? "active" : "") + '" data-action="detail-range" data-val="2y" aria-pressed="' + (state.detail.range === "2y" ? "true" : "false") + '">2년</button></div></div></div>' +
     '<div id="detail-chart-wrap">' + detailChartHtml(sym, state.detail.range) + '</div>' +
@@ -5723,6 +5860,7 @@ function pollData() {
     DATA = d;
     window.__MARKET_DATA__ = d;
     renderAll();
+    loadUniverse(true); // 23차: 새 데이터와 함께 전체 종목 스냅샷도 비동기 갱신
     updateLiveAgo();
     toast("새 데이터를 자동으로 불러왔어요");
   }).catch(() => {});
@@ -5803,6 +5941,24 @@ function renderAll() {
   showTab(state.tab, { silent: true });
 }
 
+function loadUniverse(force) {
+  if (UNIVERSE_LOAD_STATE === "loading") return Promise.resolve(false);
+  UNIVERSE_LOAD_STATE = "loading";
+  const url = UNIVERSE_URL + (force ? "?t=" + Date.now() : "");
+  return fetch(url, { cache: "no-store" }).then(r => {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }).then(payload => {
+    if (!applyUniverseData(payload)) throw new Error("invalid universe payload");
+    if (DATA) { renderAll(); updateLiveAgo(); }
+    return true;
+  }).catch(() => {
+    // 실패해도 기존 market_data.json 90종목으로 그대로 동작한다.
+    UNIVERSE_LOAD_STATE = "failed";
+    if (DATA) renderAll();
+    return false;
+  });
+}
 function loadData(force) {
   const url = DATA_URL + (force ? "?t=" + Date.now() : "");
   return fetch(url, { cache: "no-store" }).then(r => {
@@ -5814,6 +5970,7 @@ function loadData(force) {
     portfolio = loadPortfolio();
     window.__MARKET_DATA__ = d;
     renderAll();
+    loadUniverse(!!force); // 23차: 첫 화면은 90종목으로 즉시 렌더링 후 전체 종목을 비동기로 합침
     updateLiveAgo();
     renderLiveStrip();
     if (force) toast("최신 데이터를 다시 불러왔어요");
@@ -6035,6 +6192,15 @@ document.addEventListener("click", function (ev) {
   if (action === "set-view") {
     state.screener.view = el.getAttribute("data-val") || "table";
     renderScreener(); return;
+  }
+  if (action === "filter-quick") {
+    const v = el.getAttribute("data-val") || "all";
+    const s = state.screener;
+    if (v === "ETF") { s.market = "all"; s.kind = "etf"; }
+    else if (v === "KR" || v === "US") { s.market = v; s.kind = "all"; }
+    else { s.market = "all"; s.kind = "all"; }
+    renderScreener();
+    return;
   }
   if (action === "filter") {
     const f = el.getAttribute("data-filter"), val = el.getAttribute("data-val");
