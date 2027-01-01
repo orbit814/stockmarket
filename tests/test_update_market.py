@@ -3209,8 +3209,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20270101-23"' in html
-    assert 'src="assets/app.js?v=20270101-23"' in html
+    assert 'href="assets/style.css?v=20270101-24"' in html
+    assert 'src="assets/app.js?v=20270101-24"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3694,8 +3694,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20270101-23"' in html
-    assert 'src="assets/app.js?v=20270101-23"' in html
+    assert 'href="assets/style.css?v=20270101-24"' in html
+    assert 'src="assets/app.js?v=20270101-24"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3842,8 +3842,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20270101-23"' in html
-    assert 'src="assets/app.js?v=20270101-23"' in html
+    assert 'href="assets/style.css?v=20270101-24"' in html
+    assert 'src="assets/app.js?v=20270101-24"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -4200,8 +4200,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20270101-23"' in html
-    assert 'src="assets/app.js?v=20270101-23"' in html
+    assert 'href="assets/style.css?v=20270101-24"' in html
+    assert 'src="assets/app.js?v=20270101-24"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4302,8 +4302,8 @@ def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
                   ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
         assert token in css, token
     # 9) 캐시 방지 쿼리 19차
-    assert 'href="assets/style.css?v=20270101-23"' in html
-    assert 'src="assets/app.js?v=20270101-23"' in html
+    assert 'href="assets/style.css?v=20270101-24"' in html
+    assert 'src="assets/app.js?v=20270101-24"' in html
 
 
 def test_readme_documents_nineteenth_upgrade():
@@ -4344,8 +4344,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
     title = "마켓 펄스 — 무료 매크로 · 섹터 순환매 대시보드"
     for token in (
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/">',
-        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270101-23">',
-        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270101-23">',
+        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270101-24">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270101-24">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="마켓 펄스">',
         '<meta property="og:locale" content="ko_KR">',
@@ -4360,8 +4360,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
         '<meta name="twitter:description" content="%s">' % desc,
         '<meta name="twitter:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
         # 캐시 방지 쿼리 20차
-        'href="assets/style.css?v=20270101-23"',
-        'src="assets/app.js?v=20270101-23"',
+        'href="assets/style.css?v=20270101-24"',
+        'src="assets/app.js?v=20270101-24"',
     ):
         assert token in html, token
     # 헤더 · 푸터 피드백 링크 2곳 — URL 인코딩된 GitHub 이슈 작성창, 새 탭
@@ -4594,7 +4594,7 @@ def test_22nd_privacy_html_has_required_sections_and_design():
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
         "<title>개인정보처리방침 · 면책 고지 — 마켓 펄스</title>",
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/privacy.html">',
-        'href="assets/favicon.svg?v=20270101-23"', "펄스 폭스",
+        'href="assets/favicon.svg?v=20270101-24"', "펄스 폭스",
         # 수집 항목 · 저장 위치
         "회원가입", "로그인", "수집하거나 서버 DB에 저장하지 않습니다", "localStorage",
         # 쿠키 · 향후 GA/AdSense · 거부 방법
@@ -4955,7 +4955,7 @@ def test_23rd_frontend_universe_hooks():
     lf = lf[:lf.index("function loadData(force) {")]
     assert "UNIVERSE_LOAD_STATE = \"failed\";" in lf and "renderAll();" in lf
     assert ".universe-head {" in css and ".universe-head .note {" in css
-    assert 'assets/app.js?v=20270101-23' in html and 'assets/style.css?v=20270101-23' in html
+    assert 'assets/app.js?v=20270101-24' in html and 'assets/style.css?v=20270101-24' in html
 
 
 def test_23rd_workflow_commits_universe_json():
@@ -4979,4 +4979,117 @@ def test_readme_documents_23rd_upgrade():
     for token in ("23차 업그레이드", "data/universe.json", "292종목", "한국 110 / 미국 182",
                   "미국 주식 132", "미국 ETF 50", "국내 주식 90", "국내 ETF 20",
                   "1.07MB", "375KB", "ThreadPoolExecutor", "filter-quick", "universeOnly"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 24차: 히트맵 그룹 접기/펼치기 · 순환매 20개 대표 ETF 배지 · 그래프 터치 수치 툴팁
+# ---------------------------------------------------------------------------
+def test_24th_rotation_basis_all_20_groups_have_real_etf_or_basket():
+    """미국 20개 섹터·테마 모두 계산 기준이 실제 추적 ETF 1종목이거나 8종목 동일가중 바스켓 —
+    지어낸 티커 없이 market_data.json 일간 종가와 universe.json 에 실제로 존재하는지 확인한다."""
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    us = _parse_rot_groups(app, "ROT_GROUPS_US")
+    assert len(us) == 20
+    closes = data["daily"]["closes"]
+    etf_syms = {e["symbol"] for e in data["leaders"]["etfs"]}
+    uni = json.loads((ROOT / "data" / "universe.json").read_text(encoding="utf-8"))
+    uni_by = {it["symbol"]: it for it in uni["items"]}
+    single = [g for g in us if len(g["symbols"]) == 1]
+    multi = [g for g in us if len(g["symbols"]) > 1]
+    assert len(single) == 19 and len(multi) == 1
+    for g in single:
+        sym = g["symbols"][0]
+        assert sym in etf_syms and sym in closes and uni_by[sym]["kind"] == "etf", g["key"]
+    basket = multi[0]
+    assert basket["key"] == "aibig" and len(basket["symbols"]) == 8
+    assert set(basket["symbols"]) == {"NVDA", "MSFT", "AAPL", "GOOGL", "AMZN", "META", "AVGO", "TSM"}
+    for sym in basket["symbols"]:
+        assert sym in closes and sym in uni_by, sym
+    # 참고 ETF MAGS 는 실제로 유니버스에 존재한다(앱은 BY_SYMBOL["MAGS"] 가 있을 때만 표시)
+    assert "MAGS" in uni_by and "MAGS" in closes
+    # 경기소비재(XLY) 타일 등락률은 대표 종목 3개 평균이 아니라 XLY ETF 수익률 그대로
+    hm = {g["key"]: g for g in data["heatmap"]["groups"]}
+    xly_tile = {t["key"]: t for t in hm["us_sectors"]["tiles"]}["XLY"]
+    xly_etf = {e["symbol"]: e for e in data["leaders"]["etfs"]}["XLY"]
+    assert xly_tile["ret"] == xly_etf["ret"]
+    assert xly_tile["members"] == ["AMZN", "TSLA", "HD"]
+    # 계산 기준 문구·로직
+    for token in ("function rotBasisOf(", "function etfBasisName(", "SPDR ", " 섹터 ETF", " 전체 가격",
+                  "동일가중 바스켓", "대표 종목은 예시", "위 대표 종목은 예시이며 계산에 넣지 않습니다"):
+        assert token in app, token
+    basis_fn = app[app.index("function rotBasisOf("):app.index("function rotDateAxis(")]
+    assert 'BY_SYMBOL["MAGS"]' in basis_fn and 'g.key === "aibig"' in basis_fn
+
+
+def test_24th_frontend_heatmap_accordion_badges_chart_tooltips():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    # 1) 히트맵 그룹 아코디언 — 미국 11개 섹터만 기본 펼침, 나머지 기본 접힘 + 토글 상태 유지
+    for token in ("heatOpen: { us_sectors: true }", "function heatGroupOpen(", "function heatAccordionHtml(",
+                  'data-action="heat-acc"', "aria-expanded", "▾ 펼치기", "▴ 접기", 'action === "heat-acc"',
+                  "heatGroupOpen(g.key)", 'if (v !== "all") state.heatOpen[v] = true;'):
+        assert token in app, token
+    open_fn = app[app.index("function heatGroupOpen("):app.index("function heatGroupTilesHtml(")]
+    assert 'return key === "us_sectors";' in open_fn
+    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillHtml()")]
+    assert "accHtmlByKey[g.key]" in heat_fn and '{ key: "all", title: "전체" }' in heat_fn
+    acc_fn = app[app.index("function heatAccordionHtml("):app.index("function heatmapSubviewHtml()")]
+    assert 'class="heat-acc-body"' in acc_fn and "(open ? \"\" : \" hidden\")" in acc_fn
+    # 2) 순환매 타임라인 20개 배지 + 요약 카드 배지
+    tl_fn = app[app.index("function rotTimelineInnerHtml()"):app.index("function rotRotationTopHtml()")]
+    assert 'class="rt-tick num"' in tl_fn and "basis.badge" in tl_fn and "rotBasisOf(r.g, tl.market)" in tl_fn
+    sum_fn = app[app.index("function rotSummaryItemHtml("):app.index("function rotSummaryBodyHtml()")]
+    assert "rot-sum-tick" in sum_fn and "rotBasisOf(g, state.rotMarket)" in sum_fn
+    fb_fn = app[app.index("function rotFocusBarHtml("):app.index("function rotSummaryItemHtml(")]
+    assert "rot-fb-basis" in fb_fn and "basis.line" in fb_fn and "rot-ticbadge" in fb_fn
+    # 3) 드릴다운 계산 기준 박스 + 툴팁이 붙은 ETF 차트
+    for token in ("function heatDrillBasisHtml(", 'id="drill-basis"', "heatDrillBasisHtml(t, members.length)",
+                  '"이 섹터의 대표 종목 " + members.length + "개 (예시)"', "tip: { title: stockName(sIt)",
+                  "주가·수익률이 나옵니다", "fmtValue: v => priceTxt(v, sIt.currency)"):
+        assert token in app, token
+    # 4) 공통 라인 차트 툴팁 — data-lc-id 등록 · 가이드선 · 고정 툴팁 · 화면 밖 clamp · 포인터 이벤트
+    for token in ("const LC_REG = {}", 'class="lc-svg" data-lc-id="', "lc-guide", 'class="lc-dot"',
+                  "function lcShowAt(", "function lcHitFromEvent(", "function floatTipShow(",
+                  'tip.id = "float-tip"', "기준일(", "window.innerWidth", "vw - tw - 8", "vh - th - 8",
+                  "lcShowAt(lc, ev.clientX, ev.clientY)", "tlHitFromEvent(ev)", "function rotTlTipHtmlFor(",
+                  "bindFloatTipEvents();", "window.addEventListener(\"scroll\"",
+                  "function lcClearChart()", "floatTipHideAll()"):
+        assert token in app, token
+    for evt in ('document.addEventListener("pointermove"', 'document.addEventListener("pointerdown"'):
+        assert evt in app, evt
+    # 5) 타임라인 칸 툴팁 내용: 월 수익률 · 순위 · 계산 기준 + 모바일 터치용 data 속성
+    tltip_fn = app[app.index("function rotTlTipHtmlFor("):app.index("function tlShowAt(")]
+    for token in ("월 수익률", "순위", "계산 기준", "위 / ", "대표 ETF", "평균 아님"):
+        assert token in tltip_fn, token
+    assert 'data-tl-key="' in tl_fn and 'data-tl-ci="' in tl_fn
+    # 6) RRG 툴팁: 계산 기준·기준 주가·참고 ETF + 궤적 점 터치
+    tip_fn = app[app.index("function rotTipHtml(g)"):app.index("function rotDotFromEvent(")]
+    for token in ("계산 기준", "기준 주가 (", "참고 ETF (MAGS)", "rotBasisOf(g, state.rotMarket)"):
+        assert token in tip_fn, token
+    assert 'class="rot-tail-dot"' in app and 'closest(".rot-dot, .rot-hit, .rot-tail-dot")' in app
+    assert 't.closest("svg.rot-svg .rot-group[data-key]")' in app
+    # 7) 종목 상세 모달 툴팁: 기간 시작 대비 수익률 + 실제 너비 기준 clamp
+    dt_fn = app[app.index("function dtTipHtml("):app.index("function dtHideTip(")]
+    assert "기간 시작(" in dt_fn and "대비" in dt_fn
+    show_fn = app[app.index("function dtShowPoint("):app.index("// 가격 차트의 y 좌표를")]
+    assert "tip.offsetWidth || 156" in show_fn and "wrapRect.width - half" in show_fn
+    # 8) CSS
+    for token in (".heat-acc-head", ".heat-acc-toggle", ".heat-acc-body[hidden]", ".drill-basis", ".rot-ticbadge",
+                  ".rot-fb-basis", ".rot-sum-tick", "table.rot-tl .rt-tick", "table.rot-tl .rt-nm-line",
+                  ".lc-svg", "touch-action: pan-y", ".float-tip", ".float-tip[hidden]",
+                  "max-width: min(280px, calc(100vw - 16px))", ".float-tip .ft-date", ".float-tip .ft-note"):
+        assert token in css, token
+    assert css.index("table.rot-tl .rt-tick") < css.index("@media (max-width: 700px) { table.rot-tl .rt-tick")
+    # 9) 캐시 방지 쿼리 24차
+    assert 'href="assets/style.css?v=20270101-24"' in html
+    assert 'src="assets/app.js?v=20270101-24"' in html
+
+
+def test_readme_documents_24th_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("24차 업그레이드", "아코디언", "기본 접힘", "대표 ETF", "8종목", "동일가중 바스켓",
+                  "계산 기준", "XLY", "float-tip", "기준일", "20270101-24"):
         assert token in readme, token

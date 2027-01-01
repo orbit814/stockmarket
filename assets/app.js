@@ -85,6 +85,7 @@ const state = {
   moversUniverse: "stock",
   heatPeriod: "d1",
   heatGroup: "all", // 11차: 히트맵 그룹 선택 (all / us_sectors / semis_tech / kr)
+  heatOpen: { us_sectors: true }, // 24차: 히트맵 그룹 펼침 상태 — 미국 11개 섹터만 기본 펼침, 반도체·빅테크 / 한국 대표 업종은 기본 접힘
   heatDrill: null, // {groupKey, tileKey}
   screener: { market: "all", kind: "all", rsi: "all", nearHigh: false, sortKey: "d1", sortDir: "desc", view: "table", query: "" },
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
@@ -586,7 +587,10 @@ function lineChartSvg(lines, opts) {
   const xOf = (i, n) => padL + (n <= 1 ? 0 : (i / (n - 1)) * (W - padL - padR));
   const yOf = v => padT + (1 - (v - min) / (max - min)) * (H - padT - padB);
   const fmtY = opts.fmtY || (v => (Math.abs(v) >= 1000 ? fmtNum(v, 0) : Number(v).toFixed(1)));
-  let s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(opts.label || "차트") + '">';
+  // 24차: 그래프 터치/호버 수치 툴팁 — 차트마다 포인트 데이터를 LC_REG 에 등록하고 data-lc-id 로 연결
+  const tipCfg = opts.tip === false ? null : (opts.tip || {});
+  const lcId = tipCfg ? "lc" + (++lcSeq) : "";
+  let s = '<svg' + (lcId ? ' class="lc-svg" data-lc-id="' + lcId + '"' : '') + ' viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(opts.label || "차트") + '">';
   const plotW = W - padL - padR, plotH = H - padT - padB;
   // 🦊 차트 백그라운드 펄스 폭스 워터마크 (opacity 0.075 — 숫자·선 가독성 유지)
   if (opts.watermark) {
@@ -621,6 +625,15 @@ function lineChartSvg(lines, opts) {
   }
   const ref = active.reduce((a, b) => (b.pts.length > a.pts.length ? b : a));
   const nRef = ref.pts.length;
+  if (tipCfg) {
+    const keys = Object.keys(LC_REG);
+    if (keys.length > 80) keys.slice(0, keys.length - 60).forEach(k => delete LC_REG[k]);
+    LC_REG[lcId] = {
+      lines: active, W: W, H: H, padL: padL, padR: padR, padT: padT, padB: padB, min: min, max: max, refN: nRef,
+      fmtValue: tipCfg.fmtValue || fmtY, valueLabel: tipCfg.valueLabel || null, tipDate: tipCfg.tipDate || null,
+      title: tipCfg.title || opts.label || null,
+    };
+  }
   const idxs = nRef >= 3 ? [0, Math.floor((nRef - 1) / 2), nRef - 1] : [0, nRef - 1];
   idxs.forEach((idx, k) => {
     const p = ref.pts[idx];
@@ -666,8 +679,133 @@ function lineChartSvg(lines, opts) {
         (m.mood === "dizzy" ? "<title>고점 구간 · 어지럼 펄스 폭스</title>" : "<title>저점 구간 · 반달 눈 펄스 폭스</title>") + foxInner(m.mood, undefined) + "</g>";
     });
   }
+  // 24차: 세로 가이드선 + 선별 현재 점(툴팁이 켜져 있을 때만) — 처음에는 투명, 터치/호버 시 표시
+  if (tipCfg) {
+    s += '<line class="lc-guide" x1="0" x2="0" y1="' + padT + '" y2="' + (H - padB) + '" stroke="#475569" stroke-width="1" stroke-dasharray="3 3" opacity="0" pointer-events="none"/>';
+    active.forEach((l, li) => {
+      s += '<circle class="lc-dot" data-lc-dot="' + li + '" cx="0" cy="0" r="4" fill="#fff" stroke="' + l.color + '" stroke-width="2" opacity="0" pointer-events="none"/>';
+    });
+  }
   s += "</svg>";
   return s;
+}
+
+/* ------------------------------ 24차: 라인 차트 · 타임라인 터치/호버 수치 툴팁 ------------------------------ */
+const LC_REG = {}; // lcId → { lines, W, H, padL, padR, padT, padB, min, max, fmtValue, ... }
+let lcSeq = 0;
+let ftPinned = false;
+let lcActive = null; // 지금 가이드선을 보여 주고 있는 차트 svg
+
+function floatTipEl() {
+  let tip = document.getElementById("float-tip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "float-tip";
+    tip.className = "float-tip";
+    tip.hidden = true;
+    tip.setAttribute("role", "tooltip");
+    document.body.appendChild(tip);
+  }
+  return tip;
+}
+function floatTipHide() { const tip = document.getElementById("float-tip"); if (tip && !tip.hidden) tip.hidden = true; }
+function floatTipVisible() { const tip = document.getElementById("float-tip"); return !!(tip && !tip.hidden); }
+function floatTipShow(html, clientX, clientY) {
+  const tip = floatTipEl();
+  tip.innerHTML = html;
+  tip.hidden = false;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+  const tw = tip.offsetWidth || 200, th = tip.offsetHeight || 80;
+  let x = clientX + 14;
+  if (x + tw > vw - 8) x = clientX - tw - 14;
+  x = Math.max(8, Math.min(Math.max(8, vw - tw - 8), x));
+  let y = clientY + 14;
+  if (y + th > vh - 8) y = clientY - th - 14;
+  y = Math.max(8, Math.min(Math.max(8, vh - th - 8), y));
+  tip.style.left = Math.round(x) + "px";
+  tip.style.top = Math.round(y) + "px";
+}
+function lcQuoteTxt(v, m) {
+  try { return m.fmtValue ? m.fmtValue(v) : fmtNum(v, 2); } catch (e) { return fmtNum(v, 2); }
+}
+function lcTipDateTxt(d, m) {
+  if (m.tipDate) return m.tipDate(d);
+  const t = String(d == null ? "" : d);
+  return t.length >= 10 ? t.slice(0, 10) : t;
+}
+function lcClearChart() {
+  if (!lcActive) return;
+  const svg = lcActive.svg;
+  if (svg && svg.isConnected) {
+    const g = svg.querySelector(".lc-guide"); if (g) g.setAttribute("opacity", "0");
+    svg.querySelectorAll(".lc-dot").forEach(d => d.setAttribute("opacity", "0"));
+  }
+  lcActive = null;
+}
+function floatTipHideAll() { lcClearChart(); floatTipHide(); }
+function lcHitFromEvent(ev) {
+  const t = ev.target;
+  if (!(t instanceof Element) || !t.closest) return null;
+  const svg = t.closest("svg.lc-svg");
+  if (!svg) return null;
+  const m = LC_REG[svg.getAttribute("data-lc-id")];
+  return m ? { svg: svg, m: m } : null;
+}
+function lcShowAt(hit, clientX, clientY) {
+  const svg = hit.svg, m = hit.m;
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width) return false;
+  const plotL = m.padL, plotW = m.W - m.padL - m.padR, plotH = m.H - m.padT - m.padB;
+  const sx = ((clientX - rect.left) / rect.width) * m.W;
+  let t = (sx - plotL) / Math.max(1, plotW);
+  t = Math.max(0, Math.min(1, t));
+  if (lcActive && lcActive.svg !== svg) lcClearChart();
+  lcActive = { svg: svg };
+  const refN = Math.max(2, m.refN || Math.max.apply(null, m.lines.map(l => l.pts.length)));
+  const ri = Math.min(refN - 1, Math.max(0, Math.round(t * (refN - 1))));
+  const gx = m.padL + (ri / (refN - 1)) * plotW;
+  const guide = svg.querySelector(".lc-guide");
+  if (guide) { guide.setAttribute("x1", gx.toFixed(1)); guide.setAttribute("x2", gx.toFixed(1)); guide.setAttribute("opacity", "1"); }
+  const yOf = v => m.padT + (1 - (v - m.min) / Math.max(1e-9, m.max - m.min)) * plotH;
+  const single = m.lines.length === 1;
+  let dateTxt = "", rows = "";
+  m.lines.forEach((l, li) => {
+    const n = l.pts.length;
+    const idx = Math.min(n - 1, Math.max(0, Math.round(t * (n - 1))));
+    const p = l.pts[idx];
+    if (!p) return;
+    const dot = svg.querySelector('.lc-dot[data-lc-dot="' + li + '"]');
+    if (dot) {
+      dot.setAttribute("cx", (m.padL + (n <= 1 ? 0 : (idx / (n - 1)) * plotW)).toFixed(1));
+      dot.setAttribute("cy", yOf(p.v).toFixed(1));
+      dot.setAttribute("opacity", "1");
+    }
+    if (!dateTxt) dateTxt = lcTipDateTxt(p.d, m);
+    const base = l.pts[0];
+    const baseV = base ? Number(base.v) : null;
+    const ret = isNum(baseV) && baseV > 0 ? (p.v / baseV - 1) * 100 : null;
+    if (single) {
+      rows += '<div class="ft-row"><span>' + esc(m.valueLabel || l.name || "값") + '</span><b class="num">' + esc(lcQuoteTxt(p.v, m)) + "</b></div>" +
+        '<div class="ft-row"><span>기준일(' + esc(lcTipDateTxt(base.d, m)) + ') 대비</span><b class="num ' + pctCls(ret) + '">' + fmtPct(ret, 2) + "</b></div>";
+    } else {
+      rows += '<div class="ft-row"><i style="background:' + l.color + '"></i><span>' + esc(l.name || "값") + '</span><b class="num">' + esc(lcQuoteTxt(p.v, m)) + "</b></div>" +
+        '<div class="ft-sub"><span>기준일 대비</span><b class="num ' + pctCls(ret) + '">' + fmtPct(ret, 2) + "</b></div>";
+    }
+  });
+  const base0 = m.lines[0] && m.lines[0].pts[0] ? lcTipDateTxt(m.lines[0].pts[0].d, m) : "";
+  const html = (m.title ? '<div class="ft-title">' + esc(m.title) + "</div>" : "") +
+    '<div class="ft-date num">' + esc(dateTxt) + "</div>" + rows +
+    (single ? '<div class="ft-note">기준일 = 그래프 왼쪽 시작일 (' + esc(base0) + ")</div>" : "");
+  floatTipShow(html, clientX, clientY);
+  return true;
+}
+function tlHitFromEvent(ev) {
+  const t = ev.target;
+  if (!(t instanceof Element) || !t.closest) return null;
+  const el = t.closest("[data-tl-key]");
+  if (!el || !el.closest || !el.closest("table.rot-tl")) return null;
+  return el;
 }
 
 /* ------------------------------ 12차: 위험도 등급 배지 색상 헬퍼 ------------------------------ */
@@ -2437,6 +2575,7 @@ function moversSubviewHtml() {
 function renderSector() {
   const el = $("#tab-sector");
   if (!DATA) return;
+  if (typeof floatTipHideAll === "function") floatTipHideAll();
   const sub = ensureSub("sector");
   const subDesc = sub === "heatmap" ? "타일 색은 선택한 기간의 등락률 — 빨강은 상승, 파랑은 하락(한국식). 타일을 누르면 해당 섹터·종목을 자세히 봅니다."
     : sub === "movers" ? "미국 대형주 + 국내 대표주 + 추적 ETF의 상승·하락 주도주 Top 10 — 종목을 누르면 상세가 열립니다."
@@ -2501,6 +2640,37 @@ function heatmapPeriodSegHtml() {
     "</div>";
 }
 
+// 24차: 히트맵 그룹 펼침 상태 — '전체' 보기에서 미국 11개 섹터만 기본 펼침, 반도체·빅테크 / 한국 대표 업종은 기본 접힘
+function heatGroupOpen(key) {
+  if (state.heatOpen && Object.prototype.hasOwnProperty.call(state.heatOpen, key)) return !!state.heatOpen[key];
+  return key === "us_sectors";
+}
+function heatGroupTilesHtml(g, p, pLabel) {
+  const tiles = (g.tiles || []).map(t => {
+    const v = t.ret ? t.ret[p] : null;
+    const col = heatColor(v, p);
+    const active = state.heatDrill && state.heatDrill.groupKey === g.key && state.heatDrill.tileKey === t.key;
+    const kindLabel = t.kind === "stock" ? "종목" : t.kind === "etf" ? "ETF" : (t.market === "KR" ? "업종" : "섹터");
+    return '<button type="button" class="heatmap-tile' + (active ? " active" : "") + '" data-action="heat-tile" data-group="' + esc(g.key) + '" data-key="' + esc(t.key) + '" data-kind="' + esc(t.kind) + '" data-symbol="' + esc(t.symbol || "") + '" ' +
+      'style="background:' + col.bg + ';color:' + col.fg + '" aria-label="' + esc(t.label + " " + pLabel + " " + fmtPct(v)) + '">' +
+      '<span class="ht-label">' + esc(t.label) + '</span>' +
+      '<span><span class="ht-ret">' + fmtPct(v) + '</span> ' +
+      '<span class="ht-sub" style="display:block">' + esc(kindLabel) + (t.count ? " · " + t.count + "종목" : "") + " · " + esc(t.sub || "") + "</span></span></button>";
+  }).join("");
+  return '<div class="tiles">' + tiles + "</div>";
+}
+function heatAccordionHtml(g, body) {
+  const open = heatGroupOpen(g.key);
+  const n = (g.tiles || []).length;
+  return '<section class="card card-pad heatmap-group heat-acc' + (open ? " open" : " collapsed") + '" aria-label="' + esc(g.title) + '">' +
+    '<button type="button" class="heat-acc-head" data-action="heat-acc" data-val="' + esc(g.key) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="heat-acc-body-' + esc(g.key) + '" aria-label="' + esc(g.title + (open ? " 접기" : " 펼치기")) + '">' +
+      '<span class="heat-acc-main"><span class="card-title heat-acc-title">' + esc(g.title) + "</span>" +
+      '<span class="card-sub heat-acc-sub">' + esc(g.subtitle || "") + "</span></span>" +
+      '<span class="heat-acc-side"><span class="badge badge-slate num">' + n + '개 타일</span>' +
+      '<span class="heat-acc-toggle">' + (open ? "▴ 접기" : "▾ 펼치기") + "</span></span></button>" +
+    '<div class="heat-acc-body" id="heat-acc-body-' + esc(g.key) + '"' + (open ? "" : " hidden") + ">" + body + "</div></section>";
+}
+
 function heatmapSubviewHtml() {
   if (!DATA) return "";
   const hm = setupHeatmapData();
@@ -2508,30 +2678,22 @@ function heatmapSubviewHtml() {
   const pLabel = PERIOD_LABEL[p];
   const gk = heatmapGroupKey();
 
-  const groupHtmlByKey = {};
+  const groupHtmlByKey = {}, accHtmlByKey = {};
   (hm.groups || []).forEach(g => {
-    const tiles = (g.tiles || []).map(t => {
-      const v = t.ret ? t.ret[p] : null;
-      const col = heatColor(v, p);
-      const active = state.heatDrill && state.heatDrill.groupKey === g.key && state.heatDrill.tileKey === t.key;
-      const kindLabel = t.kind === "stock" ? "종목" : t.kind === "etf" ? "ETF" : (t.market === "KR" ? "업종" : "섹터");
-      return '<button type="button" class="heatmap-tile' + (active ? " active" : "") + '" data-action="heat-tile" data-group="' + esc(g.key) + '" data-key="' + esc(t.key) + '" data-kind="' + esc(t.kind) + '" data-symbol="' + esc(t.symbol || "") + '" ' +
-        'style="background:' + col.bg + ';color:' + col.fg + '" aria-label="' + esc(t.label + " " + pLabel + " " + fmtPct(v)) + '">' +
-        '<span class="ht-label">' + esc(t.label) + '</span>' +
-        '<span><span class="ht-ret">' + fmtPct(v) + '</span> ' +
-        '<span class="ht-sub" style="display:block">' + esc(kindLabel) + (t.count ? " · " + t.count + "종목" : "") + " · " + esc(t.sub || "") + "</span></span></button>";
-    }).join("");
+    const body = heatGroupTilesHtml(g, p, pLabel);
     groupHtmlByKey[g.key] = '<section class="card card-pad heatmap-group" aria-label="' + esc(g.title) + '">' +
       '<div class="card-head"><div><h2 class="card-title">' + esc(g.title) + "</h2>" +
       '<p class="card-sub">' + esc(g.subtitle || "") + "</p></div>" +
       '<span class="badge badge-slate num">' + pLabel + " 기준</span></div>" +
-      '<div class="tiles">' + tiles + "</div></section>";
+      body + "</section>";
+    // 24차: '전체' 보기에서는 그룹 제목을 아코디언 헤더로 — 미국 11개 섹터만 기본 펼침
+    accHtmlByKey[g.key] = heatAccordionHtml(g, body);
   });
   // 11차: 히트맵 그룹(전체 / 미국 11개 섹터 / 반도체·빅테크 / 한국 대표 업종)은 히트맵 하위 뷰 안의 그룹 선택 칩으로 고른다.
   const groupBtns = [{ key: "all", title: "전체" }].concat((hm.groups || []).map(g => ({ key: g.key, title: g.title })))
     .map(g => '<button type="button" class="' + (gk === g.key ? "active" : "") + '" data-action="heat-group" data-val="' + esc(g.key) + '">' + esc(g.title) + "</button>").join("");
   const blocks = gk === "all"
-    ? (hm.groups || []).map(g => groupHtmlByKey[g.key]).join("")
+    ? (hm.groups || []).map(g => accHtmlByKey[g.key]).join("")
     : (groupHtmlByKey[gk] || '<div class="empty-state"><b>이 히트맵 그룹의 데이터가 없습니다</b>다른 그룹을 선택해 보세요.</div>');
 
   // 16차: 히트맵 화면 상단에 🔄 섹터 로테이션 지도(RRG) + 4국면 요약, 맨 아래에 바통 터치 타임라인
@@ -2547,6 +2709,29 @@ function heatmapSubviewHtml() {
     "</div>";
 }
 
+// 24차: 드릴다운 카드에 '계산 기준'을 명시 — 등락률·차트가 대표 종목 평균이 아니라 ETF(또는 구성 종목 평균) 기준임을 분명히
+function heatDrillBasisHtml(t, memberCount) {
+  if (!t || t.kind !== "sector") return "";
+  let who = "", note = "";
+  if (t.symbol && BY_SYMBOL[t.symbol]) {
+    const it = BY_SYMBOL[t.symbol];
+    const isEtf = it.kind === "etf";
+    const code = displaySym(t.symbol);
+    const longName = etfBasisName(t.symbol, it);
+    who = '<b>' + esc(code) + "</b> (" + esc(longName + (isEtf ? " 전체 가격" : " 종가")) + ")";
+    note = isEtf
+      ? "위 기간 등락률과 아래 차트는 " + esc(code) + " 1종목의 실제 종가 기준" + (memberCount ? " — 아래 대표 종목 " + memberCount + "개는 예시이며 평균 계산에 넣지 않습니다." : ".")
+      : "";
+  } else if ((t.members || []).length) {
+    const names = (t.members || []).map(s => (BY_SYMBOL[s] ? stockName(BY_SYMBOL[s]) : displaySym(s)));
+    who = "구성 종목 <b>" + names.length + "개</b> 동일가중 평균 (" + esc(names.join("·")) + ")";
+    note = "이 업종 타일은 위 구성 종목의 등락률을 똑같이 평균한 값입니다.";
+  } else {
+    return "";
+  }
+  return '<div class="drill-basis" id="drill-basis">📌 계산 기준: ' + who + (note ? " · " + note : "") + "</div>";
+}
+
 function heatDrillHtml() {
   if (!state.heatDrill) return "";
   const found = findHeatTile(state.heatDrill.groupKey, state.heatDrill.tileKey);
@@ -2559,7 +2744,7 @@ function heatDrillHtml() {
 
   let memberTable = "";
   if (members.length) {
-    memberTable = '<div class="drill-subhead">' + (t.kind === "sector" ? "이 섹터의 추적 종목 " + members.length + "개" : "구성 종목") + "</div>" +
+    memberTable = '<div class="drill-subhead">' + (t.kind === "sector" ? "이 섹터의 대표 종목 " + members.length + "개 (예시)" : "구성 종목") + "</div>" +
       '<div class="table-wrap"><table class="tbl"><thead><tr><th>종목</th><th class="r">현재가</th>' +
       RET_KEYS.map(k => '<th class="r">' + PERIOD_LABEL[k] + "</th>").join("") +
       '<th class="r">RSI(14)</th><th class="r">52주 위치</th></tr></thead><tbody>' +
@@ -2584,12 +2769,20 @@ function heatDrillHtml() {
   let etfChart = "";
   if (t.symbol && BY_SYMBOL[t.symbol]) {
     const sym = t.symbol;
+    const sIt = BY_SYMBOL[sym];
     const h = HIST[sym];
     if (h && h.d && h.c) {
-      etfChart = '<div class="drill-subhead">' + esc(stockName(BY_SYMBOL[sym])) + ' 최근 1년 추이</div><div class="chart-box">' +
-        lineChartSvg([{ name: "가격", color: "#4f46e5", values: h.d.map((d, i) => ({ d: d, v: h.c[i] })).slice(-52), area: true }], { height: 150, label: stockName(BY_SYMBOL[sym]) + " 최근 1년" }) + "</div>";
+      const vals = h.d.map((d, i) => ({ d: d, v: h.c[i] })).filter(pt => pt.v != null && isFinite(Number(pt.v))).slice(-52);
+      const code = displaySym(sym);
+      etfChart = '<div class="drill-subhead">' + esc(stockName(sIt)) + " (" + esc(code) + ') 최근 1년 추이 <span class="note">· 그래프를 터치/호버하면 그 날짜의 주가·수익률이 나옵니다</span></div><div class="chart-box">' +
+        lineChartSvg([{ name: code + " 주가", color: "#4f46e5", values: vals, area: true }], {
+          height: 150, label: stockName(sIt) + " 최근 1년",
+          fmtY: v => (sIt.currency === "KRW" ? fmtNum(v, 0) : fmtNum(v, 2)),
+          tip: { title: stockName(sIt) + " (" + code + ")", valueLabel: "주가", fmtValue: v => priceTxt(v, sIt.currency) },
+        }) + "</div>";
     }
   }
+  const basisHtml = heatDrillBasisHtml(t, members.length);
 
   return '<div class="card card-pad drilldown" id="heatmap-drill-card">' +
     '<div class="drill-head"><div class="drill-title">' + esc(t.label) +
@@ -2597,6 +2790,7 @@ function heatDrillHtml() {
     (t.symbol ? '<span class="badge badge-slate num">' + esc(t.sub || t.symbol) + "</span>" : "") + "</div>" +
     '<div class="page-head-right"><button type="button" class="btn btn-sm" data-action="open-detail" data-sym="' + esc(t.symbol || (members[0] ? members[0].symbol : "")) + '"' + (t.symbol || members.length ? "" : " disabled") + '>상세 보기</button>' +
     '<button type="button" class="btn btn-sm" data-action="close-drill" aria-label="드릴다운 닫기">✕ 닫기</button></div></div>' +
+    basisHtml +
     '<div class="drill-stats">' + stats + "</div>" + etfChart + memberTable + relatedHtml + "</div>";
 }
 
@@ -2681,6 +2875,42 @@ let rotTipPinned = false;
 
 function rotCfgOf(market) { return market === "KR" ? ROT_MARKETS[1] : ROT_MARKETS[0]; }
 function rotGroupsFor(market) { return market === "KR" ? ROT_GROUPS_KR : ROT_GROUPS_US; }
+// 24차: 섹터·테마의 대표 ETF·계산 기준 — 단일 ETF·종목은 그 종가 자체, 여러 개면 동일가중 바스켓
+function etfBasisName(sym, it) {
+  const nm = it ? (stockName(it) || displaySym(sym)) : displaySym(sym);
+  const isEtf = (it && it.kind === "etf") || /^[A-Z]{1,5}$/.test(String(sym));
+  if (!isEtf) return nm;
+  const isSpdrSector = /^XL[A-Z]$/.test(sym);
+  return (isSpdrSector ? "SPDR " : "") + nm + (isSpdrSector ? " 섹터 ETF" : " ETF");
+}
+function rotBasisOf(g, market) {
+  const syms = ((g && g.symbols) || []).slice();
+  if (syms.length === 1) {
+    const sym = syms[0], it = BY_SYMBOL[sym];
+    const isEtf = it ? it.kind === "etf" : /^[A-Z]{1,5}$/.test(sym);
+    const badge = (!isEtf && market === "KR" && it) ? stockName(it) : displaySym(sym);
+    const longName = it ? etfBasisName(sym, it) : sym;
+    const sameName = !isEtf && longName === badge;
+    return {
+      kind: isEtf ? "etf" : "stock", badge: badge, quoteSym: sym, symbols: syms, name: longName,
+      calc: isEtf ? (badge + " (" + longName + " 전체 가격)")
+        : (sameName ? badge + " 종목 가격" : badge + " (" + longName + " 종가)"),
+      line: isEtf ? ("계산 기준: " + badge + " (" + longName + " 1종목의 실제 가격 전체 — 등락률·차트가 " + badge + " 종가 기준)")
+        : ("계산 기준: " + badge + (sameName ? " 종목 하나의 실제 가격 그대로" : " (" + longName + " 종가 그대로)")),
+      ref: null,
+    };
+  }
+  const codes = syms.map(s => { const it = BY_SYMBOL[s]; return (it && it.kind !== "etf" && /\.(KS|KQ)$/i.test(s)) ? stockName(it) : displaySym(s); });
+  const names = syms.map(s => (BY_SYMBOL[s] ? stockName(BY_SYMBOL[s]) : displaySym(s)));
+  // 참고 ETF는 실제 유니버스에 있을 때만 표시(없는 티커를 지어내지 않는다)
+  const ref = (g && g.key === "aibig" && BY_SYMBOL["MAGS"]) ? "MAGS (" + stockName(BY_SYMBOL["MAGS"]) + " ETF · 구성 종목이 달라 참고용)" : null;
+  return {
+    kind: "basket", badge: syms.length + "종목", quoteSym: null, symbols: syms, name: syms.length + "종목 동일가중 바스켓",
+    calc: syms.length + "종목 동일가중 바스켓 (" + codes.join("·") + ")",
+    line: "계산 기준: " + syms.length + "종목 동일가중 바스켓 (" + names.join("·") + ") — " + syms.length + "개 종목의 일간 등락률을 똑같이 평균",
+    ref: ref,
+  };
+}
 function rotDateAxis(market) { const dd = (DATA && DATA.daily) || {}; return ((dd.dates || {})[market]) || []; }
 function rotClosesMap() { return (DATA && DATA.daily && DATA.daily.closes) || {}; }
 function rotTailWeeks() { const t = ROT_TAILS.filter(x => x.key === state.rotTail)[0] || ROT_TAILS[0]; return t.weeks; }
@@ -2973,7 +3203,7 @@ function rotRrgSvg(m, focus) {
     const gx = px(g.x), gy = py(g.y);
     const tail = (g.tail || []).filter(p => isNum(p.x) && isNum(p.y));
     const tpts = tail.map(p => px(p.x).toFixed(1) + "," + py(p.y).toFixed(1)).join(" ");
-    const tdots = tail.filter(p => !p.now).map(p => '<circle cx="' + px(p.x).toFixed(1) + '" cy="' + py(p.y).toFixed(1) + '" r="' + (isFocus ? 2.3 : 2) + '" fill="#fff" stroke="' + g.color + '" stroke-width="' + (isFocus ? 1.5 : 1.2) + '"/>').join("");
+    const tdots = tail.filter(p => !p.now).map(p => '<circle class="rot-tail-dot" data-key="' + esc(g.key) + '" cx="' + px(p.x).toFixed(1) + '" cy="' + py(p.y).toFixed(1) + '" r="' + (isFocus ? 2.3 : 2) + '" fill="#fff" stroke="' + g.color + '" stroke-width="' + (isFocus ? 1.5 : 1.2) + '"/>').join("");
     const poly = tail.length > 1 ? '<polyline points="' + tpts + '" fill="none" stroke="' + g.color + '" stroke-width="' + (isFocus ? 2.4 : 1.6) + '" stroke-linejoin="round" stroke-linecap="round" opacity="' + (isFocus ? 0.95 : 0.58) + '"/>' : "";
     const qLabel = g.quad ? ROT_QUADS[g.quad].label : "—";
     const snapTxt = m.snapWeeks > 0 && g.date ? " · " + g.date + " (" + m.snapLabel + ")" : "";
@@ -3016,15 +3246,19 @@ function rotFocusBarHtml(g) {
   const q = ROT_QUADS[g.quad] || ROT_QUADS.lagging;
   const reps = rotReps(g, 3);
   const snap = rotSnapOf();
+  const basis = rotBasisOf(g, state.rotMarket);
   const when = snap.weeks > 0 && g.date ? '<span class="badge badge-indigo num">' + esc(snap.label) + " · " + esc(g.date) + "</span>" : "";
   const repTxt = reps.length ? reps.map(r => '<button type="button" class="rot-rep" data-action="open-detail" data-sym="' + esc(r.sym) + '">' + esc(r.name) + ' <b class="num ' + pctCls(r.ret1) + '">' + fmtPct(r.ret1, 1) + "</b></button>").join('<span class="rot-rep-sep">·</span>') : "—";
+  const isRepsExample = g.kind === "섹터" || g.kind === "테마";
   return '<div class="rot-focus-bar" id="rot-focus-bar" style="border-color:' + q.edge + ";background:" + q.soft + '">' +
-    '<span class="rot-fb-title"><span class="rot-dotc" style="background:' + g.color + '"></span>' + esc(g.label) + "</span>" + when +
+    '<span class="rot-fb-title"><span class="rot-dotc" style="background:' + g.color + '"></span>' + esc(g.label) + ' <span class="rot-ticbadge num">' + esc(basis.badge) + "</span></span>" + when +
     '<span class="badge" style="background:#fff;color:' + q.ink + ";box-shadow:inset 0 0 0 1px " + q.edge + '">' + q.emoji + " " + esc(q.label) + " · " + esc(q.en) + "</span>" +
     '<span class="num rot-fb-num">RS-Ratio <b>' + g.x.toFixed(1) + "</b> · RS-Momentum <b>" + g.y.toFixed(1) + "</b></span>" +
     '<span class="num rot-fb-num">1개월 <b class="' + pctCls(g.m1) + '">' + fmtPct(g.m1, 1) + '</b> · 3개월 <b class="' + pctCls(g.m3) + '">' + fmtPct(g.m3, 1) + "</b></span>" +
     '<span class="rot-fb-reps">대표 ' + repTxt + "</span>" +
     '<button type="button" class="btn btn-xs rot-fb-clear" data-action="rot-focus-clear" aria-label="섹터 강조 해제">✕ 해제</button>' +
+    '<span class="rot-fb-basis">📌 ' + esc(basis.line) + (isRepsExample ? " · 위 대표 종목은 예시이며 계산에 넣지 않습니다" : "") +
+      (basis.ref ? " · 참고 ETF: " + esc(basis.ref) : "") + "</span>" +
     "</div>";
 }
 
@@ -3032,10 +3266,12 @@ function rotSummaryItemHtml(g) {
   const reps = rotReps(g, 2);
   const on = state.rotFocus === g.key;
   const repHtml = reps.map(r => '<button type="button" class="rot-rep" data-action="open-detail" data-sym="' + esc(r.sym) + '" title="' + esc(r.name) + ' 상세 보기">' + esc(r.name) + ' <b class="num ' + pctCls(r.ret1) + '">' + fmtPct(r.ret1, 1) + "</b></button>").join('<span class="rot-rep-sep">·</span>');
+  const basis = rotBasisOf(g, state.rotMarket);
   return '<div class="rot-sum-item' + (on ? " on" : "") + '" data-fkey="' + esc(g.key) + '">' +
     '<button type="button" class="rot-sum-btn" data-action="rot-focus" data-key="' + esc(g.key) + '" aria-pressed="' + (on ? "true" : "false") + '" title="위 지도에서 이 섹터 궤적만 강조">' +
       '<span class="rot-dotc" style="background:' + g.color + '"></span>' +
-      '<span class="rot-sum-name">' + esc(g.label) + "</span>" +
+      '<span class="rot-sum-name">' + esc(g.label) + '</span>' +
+      '<span class="rot-sum-tick num" title="' + esc(basis.calc) + '">' + esc(basis.badge) + "</span>" +
       '<span class="rot-sum-rets"><span class="num ' + pctCls(g.m1) + '">1M ' + fmtPct(g.m1, 1) + '</span> <span class="num ' + pctCls(g.m3) + '">3M ' + fmtPct(g.m3, 1) + "</span></span>" +
     "</button>" +
     '<div class="rot-sum-reps"><span class="rot-reps-label">대표</span>' + (repHtml || '<span class="rot-rep-none">—</span>') + "</div></div>";
@@ -3064,7 +3300,7 @@ function rotSummaryBodyHtml() {
       '<div class="rot-qlist">' + items + "</div></div>";
   }).join("");
   return line + '<div class="rot-sum-grid">' + cols + "</div>" +
-    '<p class="note rot-sum-note">' + (snapOn ? esc(m.snapLabel) + " 시점 기준일 " + esc(m.snapDate) : "기준일 " + esc(m.asOf)) + " (" + esc(m.cfg.short) + ", 기준 " + esc(m.cfg.benchLabel) + ") · 국면은 위 RRG의 " + (snapOn ? esc(m.snapLabel) + " 시점" : "지금") + " 위치(RS-Ratio·RS-Momentum 100 기준) · 1M·3M은 그 시점 섹터 합성지수의 21·63거래일 수익률 · 대표 종목 옆 숫자는 그 시점 기준 1개월 수익률(1개월 상위 2개) · 투자 권유 아님 · 섹터를 누르면 위 지도에서 그 궤적만 강조됩니다.</p>";
+    '<p class="note rot-sum-note">' + (snapOn ? esc(m.snapLabel) + " 시점 기준일 " + esc(m.snapDate) : "기준일 " + esc(m.asOf)) + " (" + esc(m.cfg.short) + ", 기준 " + esc(m.cfg.benchLabel) + ") · 국면은 위 RRG의 " + (snapOn ? esc(m.snapLabel) + " 시점" : "지금") + " 위치(RS-Ratio·RS-Momentum 100 기준) · 1M·3M은 그 시점 섹터 합성지수의 21·63거래일 수익률 · 대표 종목 옆 숫자는 그 시점 기준 1개월 수익률(1개월 상위 2개) · 수익률·궤적은 대표 ETF(단일 ETF는 그 종가, AI·빅테크는 8종목 동일가중) 전체 가격 기준이며 옆의 대표 종목은 예시입니다 · 투자 권유 아님 · 섹터를 누르면 위 지도에서 그 궤적만 강조됩니다.</p>";
 }
 
 function rotRrgBodyHtml() {
@@ -3176,15 +3412,19 @@ function rotTimelineInnerHtml() {
     return '<th class="rt-mh" scope="col"><span class="rt-mm num">' + c.m + '<span class="rt-mw">월</span></span>' + (showY ? '<span class="rt-yy num">' + String(c.y).slice(2) + "</span>" : "") + "</th>";
   }).join("");
   const body = tl.rows.map(r => {
+    const basis = rotBasisOf(r.g, tl.market);
     const cells = r.rets.map((v, i) => {
       const col = rotHeatColor(v, tl.scale);
       const rank = r.ranks[i];
       const top = rank === 1;
-      const title = r.g.label + " · " + tl.cols[i].ym + " · " + (rank == null ? "자료 없음" : rank + "위") + " · " + fmtPct(v, 1);
-      return '<td class="rt-cell' + (top ? " top" : "") + '" style="background:' + col.bg + ";color:" + col.fg + '" title="' + esc(title) + '">' +
+      const label = r.g.label + " · " + tl.cols[i].ym + " · " + (rank == null ? "자료 없음" : rank + "위") + " · " + fmtPct(v, 1) + " · 기준 " + basis.calc;
+      return '<td class="rt-cell' + (top ? " top" : "") + '" style="background:' + col.bg + ";color:" + col.fg + '" data-tl-key="' + esc(r.g.key) + '" data-tl-ci="' + i + '" aria-label="' + esc(label) + '">' +
         '<b class="rt-rank num">' + (rank == null ? "—" : rank) + '</b><span class="rt-ret num">' + fmtPct(v, 0) + "</span></td>";
     }).join("");
-    return '<tr><th class="rt-name" scope="row" title="' + esc(r.g.label) + '"><span class="rot-dotc" style="background:' + r.g.color + '"></span>' + esc(r.g.label) + "</th>" + cells + "</tr>";
+    // 24차: 섹터명 아래 계산 기준 배지(XLK·XLY·SMH 같은 ETF 티커 또는 '8종목' 바스켓)
+    return '<tr><th class="rt-name" scope="row" data-tl-key="' + esc(r.g.key) + '" data-tl-ci="-1" aria-label="' + esc(r.g.label + " · 기준 " + basis.calc) + '">' +
+      '<span class="rt-nm-line"><span class="rot-dotc" style="background:' + r.g.color + '"></span>' + esc(r.g.label) + '</span>' +
+      '<span class="rt-tick num">' + esc(basis.badge) + "</span></th>" + cells + "</tr>";
   }).join("");
   return '<div class="rot-tl-ctl">' +
       '<div class="seg seg-sm" role="tablist" aria-label="타임라인 기간">' + segs + "</div>" +
@@ -3192,7 +3432,7 @@ function rotTimelineInnerHtml() {
     "</div>" +
     '<div class="rot-baton" aria-label="월별 1위 바통"><span class="rot-baton-label">👑 1위 바통</span>' + baton + "</div>" +
     '<div class="rot-tl-wrap"><table class="rot-tl" aria-label="월별 섹터 수익률 순위 히트맵"><thead><tr><th class="rt-name rt-corner" scope="col">섹터</th>' + head + "</tr></thead><tbody>" + body + "</tbody></table></div>" +
-    '<p class="note rot-tl-note">숫자 = 그 달 수익률 순위(1이 가장 높음) · 👑 테두리 = 그 달 1등 · 색 = 월 수익률(빨강 상승 · 파랑 하락) · 맨 오른쪽이 가장 최근 달. 그 달 1등이 다음 달에 밀려나고 다른 섹터가 바통을 이어받는 흐름이 순환매입니다. · 투자 권유 아님</p>';
+    '<p class="note rot-tl-note">숫자 = 그 달 수익률 순위(1이 가장 높음) · 👑 테두리 = 그 달 1등 · 색 = 월 수익률(빨강 상승 · 파랑 하락) · 맨 오른쪽이 가장 최근 달. 섹터명 아래 회색 배지 = 그 섹터 수익률의 계산 기준(<b>XLK</b> 같은 ETF 티커 1종목, <b>8종목</b>은 동일가중 바스켓) — 대표 종목 몇 개만 평균낸 값이 아닙니다. 칸을 터치/호버하면 월 수익률·순위·계산 기준이 나옵니다. · 투자 권유 아님</p>';
 }
 
 /* ------------------------------ 카드 껍데기 · 강조 · 새로고침 · 툴팁 ------------------------------ */
@@ -3257,8 +3497,14 @@ function rotTipHtml(g) {
   const snap = rotSnapOf();
   const when = snap.weeks > 0 && g.date ? '<div class="rt-row"><span>시점</span><b>' + esc(snap.label) + " · " + esc(g.date) + "</b></div>" : "";
   const repTxt = reps.length ? reps.map(r => r.name + " " + fmtPct(r.ret1, 1)).join(" · ") : "—";
+  const basis = rotBasisOf(g, state.rotMarket);
+  const quoteIt = basis.quoteSym ? BY_SYMBOL[basis.quoteSym] : null;
+  const quoteRow = quoteIt && isNum(quoteIt.price) ? '<div class="rt-row"><span>기준 주가 (' + esc(basis.badge) + ')</span><b class="num">' + esc(priceTxt(quoteIt.price, quoteIt.currency)) + "</b></div>" : "";
+  const refIt = basis.ref ? BY_SYMBOL["MAGS"] : null;
+  const refRow = refIt && isNum(refIt.price) ? '<div class="rt-row"><span>참고 ETF (MAGS)</span><b class="num">' + esc(priceTxt(refIt.price, refIt.currency)) + "</b></div>" : "";
   return '<div class="rt-name">' + esc(g.label) + ' <span class="rt-kind">' + esc(g.kind) + "</span></div>" + when +
     '<div class="rt-row"><span>국면</span><b>' + q.emoji + " " + esc(q.label) + " (" + esc(q.en) + ")</b></div>" +
+    '<div class="rt-row"><span>계산 기준</span><b>' + esc(basis.calc) + "</b></div>" + quoteRow + refRow +
     '<div class="rt-row"><span>RS-Ratio</span><b class="num">' + g.x.toFixed(1) + "</b></div>" +
     '<div class="rt-row"><span>RS-Momentum</span><b class="num">' + g.y.toFixed(1) + "</b></div>" +
     '<div class="rt-row"><span>1개월 수익률</span><b class="num ' + pctCls(g.m1) + '">' + fmtPct(g.m1, 1) + "</b></div>" +
@@ -3268,7 +3514,11 @@ function rotTipHtml(g) {
 function rotDotFromEvent(ev) {
   const t = ev.target;
   if (!(t instanceof Element) || !t.closest) return null;
-  return t.closest(".rot-dot, .rot-hit");
+  const direct = t.closest(".rot-dot, .rot-hit, .rot-tail-dot");
+  if (direct) return direct;
+  // 24차: 선택한 섹터의 궤적(선)을 터치해도 그 섹터 툴팁이 나오게
+  const g = t.closest("svg.rot-svg .rot-group[data-key]");
+  return g && g.querySelector && g.querySelector(".rot-dot") ? g : null;
 }
 function rotShowTip(g, clientX, clientY) {
   const tip = $("#rot-tip");
@@ -3320,6 +3570,75 @@ function rotPinTipFor(key) {
   rotTipPinned = true;
   return true;
 }
+
+/* ------------------------------ 24차: 바통 터치 타임라인 칸 툴팁 (터치/호버) ------------------------------ */
+function rotTlTipHtmlFor(el) {
+  const key = el.getAttribute("data-tl-key");
+  const ci = Number(el.getAttribute("data-tl-ci"));
+  if (!key) return "";
+  const tl = rotTimelineModel(state.rotMarket);
+  if (!tl) return "";
+  const row = tl.rows.filter(r => r.g.key === key)[0];
+  if (!row) return "";
+  const g = row.g, b = rotBasisOf(g, tl.market);
+  const lastCi = tl.cols.length - 1;
+  const showCi = ci >= 0 && ci < tl.cols.length ? ci : lastCi;
+  const col = tl.cols[showCi];
+  const v = row.rets[showCi], rank = row.ranks[showCi];
+  const note = b.kind === "etf"
+    ? "대표 ETF " + b.badge + " 1종목의 월간 가격 등락률입니다(대표 종목 평균 아님)."
+    : b.kind === "basket"
+      ? b.symbols.map(s => displaySym(s)).join("·") + " " + b.symbols.length + "종목 동일가중 바스켓의 월간 수익률입니다."
+      : "이 종목 하나의 월간 가격 등락률입니다.";
+  return '<div class="ft-title"><span class="rot-dotc" style="background:' + g.color + '"></span>' + esc(g.label) +
+      ' <span class="ft-tag">' + esc(col.ym) + "</span>" + (ci < 0 ? ' <span class="ft-tag">최신 달</span>' : "") + "</div>" +
+    '<div class="ft-row"><span>월 수익률</span><b class="num ' + pctCls(v) + '">' + fmtPct(v, 1) + "</b></div>" +
+    '<div class="ft-row"><span>순위</span><b class="num">' + (rank == null ? "—" : rank + "위 / " + col.count + "개") + "</b></div>" +
+    '<div class="ft-row"><span>계산 기준</span><b>' + esc(b.calc) + "</b></div>" +
+    '<div class="ft-note">' + esc(note) + "</div>";
+}
+function tlShowAt(el, clientX, clientY) {
+  const html = rotTlTipHtmlFor(el);
+  if (!html) return false;
+  floatTipShow(html, clientX, clientY);
+  return true;
+}
+// 라인 차트(svg.lc-svg) · 타임라인 칸(data-tl-key) 공통 — 마우스 호버와 모바일 터치(탭 고정) 모두
+let ftDocBound = false;
+function bindFloatTipEvents() {
+  if (ftDocBound) return;
+  ftDocBound = true;
+  document.addEventListener("pointermove", function (ev) {
+    if (ftPinned) return;
+    const lc = lcHitFromEvent(ev);
+    if (lc) { lcShowAt(lc, ev.clientX, ev.clientY); return; }
+    const tl = tlHitFromEvent(ev);
+    if (tl) { lcClearChart(); floatTipHide(); tlShowAt(tl, ev.clientX, ev.clientY); return; }
+    if (lcActive || floatTipVisible()) floatTipHideAll();
+  });
+  document.addEventListener("pointerdown", function (ev) {
+    const lc = lcHitFromEvent(ev);
+    if (lc) {
+      if (ev.pointerType === "touch") ftPinned = true;
+      lcShowAt(lc, ev.clientX, ev.clientY);
+      return;
+    }
+    const tl = tlHitFromEvent(ev);
+    if (tl) {
+      if (ev.pointerType === "touch") ftPinned = true;
+      lcClearChart(); floatTipHide();
+      tlShowAt(tl, ev.clientX, ev.clientY);
+      return;
+    }
+    if (ftPinned) ftPinned = false;
+    if (lcActive || floatTipVisible()) floatTipHideAll();
+  });
+  window.addEventListener("scroll", function () {
+    if (ftPinned) ftPinned = false;
+    if (lcActive || floatTipVisible()) floatTipHideAll();
+  }, true);
+}
+bindFloatTipEvents();
 
 /* ==========================================================================
    ③ 종목 검색 · 랭킹
@@ -3706,6 +4025,7 @@ function compareChartHtml() {
   return '<div class="chart-legend">' + legend.join("") + "</div>" +
     '<div class="chart-box" id="compare-chart-svg">' + lineChartSvg(lines, {
       height: 300, label: "종목 비교 정규화 수익률", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d),
+      tip: { title: "종목 비교 (시작값 = 100)", fmtValue: v => Number(v).toFixed(1) },
     }) + "</div>" +
     (shortUniverse ? '<p class="note mt-8">확충 종목은 최근 1년 시세만 제공되어, 2년 구간에서도 모든 종목을 1년 구간으로 맞춰 비교했습니다.</p>' : "") +
     (lines.length === 1 ? '<p class="note mt-8">비교를 위해 종목을 하나 더 추가해 보세요.</p>' : "");
@@ -4229,7 +4549,7 @@ function portfolioResultHtml() {
   const wchips = bt.weights.map(w => '<span class="chip num">' + esc(w.name) + " " + w.weight.toFixed(1) + "% <span class=\"" + pctCls(w.ret) + "\">" + fmtPct(w.ret) + "</span></span>").join("");
   const sumNote = (bt.normSum > 0 && Math.abs(bt.normSum - 100) > 0.01) ? '<p class="note mt-8">입력 비중 합계 ' + bt.normSum.toFixed(0) + "% → 100%로 정규화해 계산했습니다.</p>" : "";
   return '<div class="chart-legend">' + legend + "</div>" +
-    '<div class="chart-box" id="portfolio-chart">' + lineChartSvg(lines, { height: 280, label: "포트폴리오 백테스트", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d) }) + "</div>" +
+    '<div class="chart-box" id="portfolio-chart">' + lineChartSvg(lines, { height: 280, label: "포트폴리오 백테스트", fmtY: v => v.toFixed(0), fmtX: d => shortDate(d), tip: { title: "포트폴리오 백테스트 (시작값 = 100)", fmtValue: v => Number(v).toFixed(1) } }) + "</div>" +
     stats + '<div class="chip-row" style="margin-bottom:4px">' + wchips + "</div>" + sumNote;
 }
 
@@ -4550,9 +4870,15 @@ function dtTipHtml(series, i, it) {
   const chg = series.chg[i];
   const ma = v => (isNum(v) ? priceTxt(v, it.currency) : "—");
   const rsi = series.rsi[i];
+  // 24차: 차트 기간 시작일 대비 수익률 — 그 날짜에 사서 지금까지 왔을 때의 등락률
+  let baseI = 0;
+  for (let k = 0; k < series.closes.length; k++) { if (isNum(series.closes[k])) { baseI = k; break; } }
+  const baseV = series.closes[baseI];
+  const sinceRet = isNum(c) && isNum(baseV) && baseV > 0 ? (c / baseV - 1) * 100 : null;
   const rows = [
     ["종가", priceTxt(c, it.currency), ""],
     ["전일 대비", isNum(chg) ? fmtPct(chg, 2) : "—", pctCls(chg)],
+    ["기간 시작(" + series.dates[baseI] + ") 대비", isNum(sinceRet) ? fmtPct(sinceRet, 2) : "—", pctCls(sinceRet)],
     [series.basis === "주간" ? "50주선" : "50일선", ma(series.ma50[i]), ""],
     [series.basis === "주간" ? "200주선" : "200일선", ma(series.ma200[i]), ""],
     ["거래량", isNum(series.vols[i]) ? dtVolTxt(series.vols[i]) : "—", ""],
@@ -4610,7 +4936,9 @@ function dtShowPoint(i, clientX, clientY) {
   tip.hidden = false;
   const wrapRect = wrap.getBoundingClientRect();
   let left = xpx - wrapRect.left;
-  left = Math.max(78, Math.min(wrapRect.width - 78, left));
+  // 24차: 툴팁 실제 너비의 절반으로 clamp — 좁은 모바일 화면에서도 좌우 밖으로 잘리지 않는다
+  const half = (tip.offsetWidth || 156) / 2 + 2;
+  left = Math.max(Math.min(half, wrapRect.width / 2), Math.min(Math.max(wrapRect.width - half, wrapRect.width / 2), left));
   tip.style.left = left.toFixed(1) + "px";
   tip.style.top = (svgRect.top - wrapRect.top + 4).toFixed(1) + "px";
 }
@@ -6163,9 +6491,20 @@ document.addEventListener("click", function (ev) {
     return;
   }
   if (action === "heat-group") {
-    state.heatGroup = el.getAttribute("data-val") || "all";
+    const v = el.getAttribute("data-val") || "all";
+    state.heatGroup = v;
     state.heatDrill = null;
+    // 24차: 그룹 칩으로 직접 들어오면 그 그룹을 바로 펼쳐 보여 주고, '전체'로 돌아와도 펼침 상태를 유지한다
+    if (v !== "all") state.heatOpen[v] = true;
     renderSector();
+    return;
+  }
+  if (action === "heat-acc") {
+    // 24차: 히트맵 그룹 아코디언 접기/펼치기
+    const k = el.getAttribute("data-val") || "";
+    if (!k) return;
+    state.heatOpen[k] = !heatGroupOpen(k);
+    renderHeatmap();
     return;
   }
   if (action === "heat-tile") {
