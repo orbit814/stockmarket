@@ -2786,6 +2786,9 @@ def test_update_fundamentals_enriches_trends_with_price_history(monkeypatch):
         "series": [{"d": "2024-12-31", "v": 8.0}, {"d": "2025-12-31", "v": 10.0}],
         "dividends": [{"date": "2025-06-01", "amount": 0.08}],
     })
+    # '지금'을 고정한다 — 실제 now_utc() 를 쓰면 해가 바뀔 때(2027-01-01~) 최근 4개 완료 연도 창이
+    # 2026 까지 밀려 마지막 행이 2026-12-31 이 된다(2027-01-01 Actions 3회 연속 실패 원인).
+    monkeypatch.setattr(um, "now_utc", lambda: datetime(2026, 1, 15, tzinfo=timezone.utc))
     status = {}
     um.update_fundamentals(data, session=object(), status=status)
     f = data["leaders"]["mega"][0]["financials"]
@@ -2793,9 +2796,34 @@ def test_update_fundamentals_enriches_trends_with_price_history(monkeypatch):
     assert row["roe"] == pytest.approx(20.0)
     assert row["per"] == pytest.approx(10.0 * 4 / 10.0)
     assert row["pbr"] == pytest.approx(10.0 * 4 / 50)
+    assert [t["date"] for t in f["dividendTrend"]] == ["2024-12-31", "2025-12-31"]
     assert f["dividendTrend"][-1]["date"] == "2025-12-31"
     assert f["dividendTrend"][-1]["dividendYield"] == pytest.approx(0.08 / 10.0 * 100, abs=0.01)
     assert f["dividendYield"] == pytest.approx(0.08 / 10.0 * 100, abs=0.01)
+
+
+def test_enrich_fin_trends_dividend_trend_across_new_year_boundary():
+    """새해 날짜 경계: 2027-01-01(UTC) 에는 최근 4개 완료 연도 창이 2026 까지 밀린다.
+    가격 이력이 2026 거래일까지 있으면 2026 행을 계산하고, 작년(2025)에서 끊긴 이력으로는
+    2026 행을 지어내지 않는다."""
+    fin = {"asOf": "2025-12-31", "currency": "USD", "annual": [], "quarterly": []}
+    new_year = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    stale = {"series": [{"d": "2024-12-31", "v": 8.0}, {"d": "2025-12-31", "v": 10.0}],
+             "dividends": [{"date": "2025-06-01", "amount": 0.08}]}
+    out = um.enrich_fin_trends("TEST", copy.deepcopy(fin), stale, prev={}, now=new_year)
+    assert [t["date"] for t in out["dividendTrend"]] == ["2024-12-31", "2025-12-31"]
+    # 해가 바뀌기 직전(UTC 2026-12-31)에도 같은 창 — 날짜 경계가 UTC 연도 기준임을 확인
+    out_before = um.enrich_fin_trends("TEST", copy.deepcopy(fin), stale, prev={},
+                                      now=datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc))
+    assert [t["date"] for t in out_before["dividendTrend"]] == ["2024-12-31", "2025-12-31"]
+    fresh = {"series": [{"d": "2024-12-31", "v": 8.0}, {"d": "2025-12-31", "v": 10.0},
+                        {"d": "2026-12-31", "v": 20.0}],
+             "dividends": [{"date": "2025-06-01", "amount": 0.08}, {"date": "2026-06-01", "amount": 0.2}]}
+    out2 = um.enrich_fin_trends("TEST", copy.deepcopy(fin), fresh, prev={}, now=new_year)
+    trend = out2["dividendTrend"]
+    assert [t["date"] for t in trend] == ["2024-12-31", "2025-12-31", "2026-12-31"]
+    assert trend[-1]["dps"] == pytest.approx(0.2)
+    assert trend[-1]["dividendYield"] == pytest.approx(0.2 / 20.0 * 100, abs=0.01)
 
 
 def test_repository_data_has_tenth_upgrade_trends():
@@ -2842,12 +2870,23 @@ def test_repository_data_has_tenth_upgrade_trends():
         sum(r["netIncome"] for r in sam["quarterly"][-4:]) / q3["equity"] * 100, abs=0.02)
     assert q3["per"] == pytest.approx(q3["price"] * q3["shares"] / sum(r["netIncome"] for r in sam["quarterly"][-4:]), abs=0.02)
     assert q3["dividendYield"] == pytest.approx(2.2, abs=0.05)
-    assert [t["dividendYield"] for t in sam["dividendTrend"]] == [2.61, 1.84, 2.72, 1.39]
+    # 최근 4개 완료 연도 창은 해가 바뀌면 밀린다(2027-01-01 갱신 후 2023~2026) —
+    # 창 안에 남아 있는 연도만 실제 계산값과 맞는지 확인하고, 창 자체는 4개 연속 연도인지 검증한다.
+    sam_trend = {t["date"][:4]: t["dividendYield"] for t in sam["dividendTrend"]}
+    known_sam = {"2022": 2.61, "2023": 1.84, "2024": 2.72, "2025": 1.39}
+    assert sam_trend and (set(sam_trend) & set(known_sam))
+    for y, v in sam_trend.items():
+        if y in known_sam:
+            assert v == pytest.approx(known_sam[y], abs=0.01), y
 
     nvda = [x for x in stocks if x["symbol"] == "NVDA"][0]["financials"]
     assert any(r.get("per") is not None for r in nvda["annual"])
     assert any(r.get("per") is not None for r in nvda["quarterly"])
-    assert nvda["dividendTrend"][-1]["date"] == "2025-12-31"
+    nv_trend = nvda["dividendTrend"]
+    assert len(nv_trend) == 4 and nv_trend[-1]["date"].endswith("-12-31")
+    nv_last_year = int(nv_trend[-1]["date"][:4])
+    assert [int(t["date"][:4]) for t in nv_trend] == list(range(nv_last_year - 3, nv_last_year + 1))
+    assert nv_last_year >= 2025
     # 무배당 종목은 0%로 시계열이 채워진다
     tsla = [x for x in stocks if x["symbol"] == "TSLA"][0]["financials"]
     assert all(t["dividendYield"] == 0.0 for t in tsla["dividendTrend"])

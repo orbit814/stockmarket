@@ -2856,6 +2856,10 @@ def enrich_fin_trends(symbol: str, fin: dict, price_hist: dict | None,
         end_year = now.year - 1
         trend: list[dict] = []
         for y in range(end_year - 3, end_year + 1):
+            # 그 해의 거래일 종가가 실제로 있을 때만 그 해를 넣는다 — 가격 이력이 작년에 끊긴 종목에
+            # 작년 종가로 새해 행을 지어내면 배당 0%처럼 보이는 가짜 연도가 생긴다(새해 날짜 경계).
+            if not any(_date_key(p.get("d"))[:4] == str(y) and p.get("v") is not None for p in series):
+                continue
             close = _close_on_or_before(series, f"{y}-12-31") if series else None
             if close is None or close <= 0:
                 continue
