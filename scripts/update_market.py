@@ -670,9 +670,14 @@ def fetch_treasury_yields(years: list[int] | tuple[int, ...],
     """
     s = session or default_session()
     by_date: dict[str, float] = {}
-    for year in sorted(set(int(y) for y in years)):
+    years_sorted = sorted(set(int(y) for y in years))
+    latest_year = years_sorted[-1] if years_sorted else None
+    for year in years_sorted:
         url = TREASURY_YIELD_URL.format(year=year)
         r = s.get(url, timeout=TIMEOUT)
+        # 새해 첫날에는 올해 CSV 가 아직 공개되지 않아 404 다 — 마지막(올해) 연도만 건너뛰고 이전 연도로 계속한다
+        if r.status_code == 404 and year == latest_year:
+            continue
         r.raise_for_status()
         reader = csv.reader(str(r.text).splitlines())
         header = next(reader, None)
@@ -3517,6 +3522,9 @@ def fetch_treasury_spreads(session: requests.Session | None = None,
     for year in range(start_year, end_year + 1):
         url = TREASURY_YIELD_URL.format(year=year)
         r = s.get(url, timeout=TIMEOUT)
+        # 새해 첫날에는 올해 CSV 가 아직 공개되지 않아 404 다 — 그 해만 건너뛰고 작년까지의 곡선으로 계속한다
+        if r.status_code == 404 and year == end_year:
+            continue
         r.raise_for_status()
         reader = csv.reader(str(r.text).splitlines())
         header = next(reader, None)
@@ -3798,9 +3806,10 @@ def build_overlay(data: dict, session: requests.Session | None = None,
     # 3) 금리차 2종 (미 재무부 CSV + Fed H.15 연방기금금리)
     tsy = grab("treasury_curve", lambda: fetch_treasury_spreads(session=session, start_year=OVERLAY_START_YEAR,
                                                                 end_year=now.year))
-    if tsy:
-        put(indicators, prev_ind, "spread", tsy["spread"])
+    # 금리차 소스가 실패해도 직전 저장 시리즈를 유지한다(성공한 소스만 put).
+    put(indicators, prev_ind, "spread", tsy["spread"] if tsy else None)
     ff = grab("fedfunds", lambda: fetch_dbnomics("FED", "H15", "RIFSPFF_N.D", session=session))
+    spread_ff_rows = None
     if tsy and ff:
         ff_map = {}
         for p in ff:
@@ -3815,7 +3824,8 @@ def build_overlay(data: dict, session: requests.Session | None = None,
             if i >= 0 and (dt - ff_dt[i]).days <= 7:
                 sf.append({"d": p["d"], "v": round(p["v"] - ff_map[ff_days[i]], 4)})
         if len(sf) >= 30:
-            put(indicators, prev_ind, "spread_ff", sf)
+            spread_ff_rows = sf
+    put(indicators, prev_ind, "spread_ff", spread_ff_rows)
 
     # 4) 경기선행지표(OECD CLI) YoY — Conference Board LEI 는 유료라 공개 OECD CLI 로 대체
     cli = grab("cli", lambda: fetch_dbnomics("OECD", "DSD_STES@DF_CLI", "USA.M.LI.IX._Z.AA.IX._Z.H", session=session))

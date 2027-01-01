@@ -840,6 +840,33 @@ def test_fetch_treasury_yields_parses_csv():
     assert rows[-1]["v"] == pytest.approx(4.85)
 
 
+def test_treasury_csv_skips_missing_new_year_file():
+    """새해 첫날에는 올해(2027) 재무부 CSV 가 아직 없어 404 다 — 그 해만 건너뛰고 작년 CSV 로 계속한다."""
+    rows_csv = [b'Date,"1 Mo","2 Yr","10 Yr"']
+    for i in range(35):
+        d = (datetime(2026, 11, 20) + timedelta(days=i)).strftime("%m/%d/%Y")
+        rows_csv.append(f"{d},4.36,4.85,5.04".encode())
+    long_csv = b"\n".join(rows_csv) + b"\n"
+
+    class YearSess:
+        def __init__(self):
+            self.urls = []
+
+        def get(self, url, params=None, timeout=None, headers=None):
+            self.urls.append(url)
+            if "/2027/" in url:
+                return _FakeResp(status=404)
+            return _FakeResp(content=long_csv)
+
+    sess = YearSess()
+    rows = um.fetch_treasury_yields([2026, 2027], session=sess)
+    assert rows and rows[-1]["d"] == "2026-12-24"
+    out = um.fetch_treasury_spreads(session=sess, start_year=2026, end_year=2027)
+    assert len(out["spread"]) == 35 and out["spread"][-1]["d"] == "2026-12-24"
+    assert out["spread"][-1]["v"] == pytest.approx(5.04 - 4.85, abs=1e-6)
+    assert len(sess.urls) == 4  # yields 2회 + spreads 2회 모두 올해 404 이후에도 계속 시도
+
+
 def test_update_indicators_falls_back_to_treasury_when_fred_fails(monkeypatch):
     data = _minimal_data()
 
@@ -2853,12 +2880,15 @@ def test_repository_data_has_tenth_upgrade_trends():
         trend = f.get("dividendTrend")
         if trend:
             with_div_trend += 1
-            assert len(trend) == 4 and [t["date"] for t in trend] == sorted(t["date"] for t in trend)
+            # 상장 초기 종목은 완료 연도가 4년보다 적을 수 있다(SPCX·ANT 1개) — 1~4개 연도, 날짜 오름차순
+            assert 1 <= len(trend) <= 4 and [t["date"] for t in trend] == sorted(t["date"] for t in trend)
+            assert all(t["date"].endswith("-12-31") for t in trend)
             for t in trend:
                 assert 0 <= t["dividendYield"] <= 30 and t["dps"] >= 0
         assert f.get("trendBasis", {}).get("per")
     assert with_trends >= 40
     assert with_div_trend >= 38
+    assert sum(1 for s in stocks if len((s.get("financials") or {}).get("dividendTrend") or []) == 4) >= 38
 
     sam = [x for x in stocks if x["symbol"] == "005930.KS"][0]["financials"]
     a25 = [r for r in sam["annual"] if r["date"] == "2025-12-31"][0]
@@ -3982,6 +4012,9 @@ def test_build_overlay_uses_sources_and_keeps_previous_on_failure(monkeypatch):
     ov2 = um.build_overlay(data, session=object(), status=status, now=datetime(2026, 12, 31, tzinfo=timezone.utc))
     assert ov2["indices"]["spx"]["t"] == prev_spx
     assert status["overlay:^GSPC"].startswith("fallback")
+    # 금리차 소스가 실패해도 직전 금리차 시리즈를 버리지 않는다(새해 첫날 treasury 404 때 spread 가 사라지던 문제)
+    assert "spread" in ov2["indicators"] and ov2["indicators"]["spread"]["t"] == ov["indicators"]["spread"]["t"]
+    assert "spread_ff" in ov2["indicators"] and ov2["indicators"]["spread_ff"]["t"] == ov["indicators"]["spread_ff"]["t"]
 
 
 def _liq_fixture(monkeypatch):
