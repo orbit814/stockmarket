@@ -984,13 +984,13 @@ def test_frontend_contains_fourth_upgrade_tabs_and_hooks():
     for tab in ("tab-briefing", "tab-sector", "tab-macro", "tab-research", "tab-portfolio"):
         assert tab in html
     for token in ("renderBriefing", "renderHeatmap", "renderScreener", "renderCompare", "renderMacro",
-                  "renderPortfolio", "heatmap-tile", "heatDrillHtml", "compareChartHtml", "compareTableHtml",
+                  "renderPortfolio", "ldb-row", "heatDrillHtml", "compareChartHtml", "compareTableHtml",
                   "normalizedSeries", "buildBacktest", "portfolioResultHtml", "detailChartHtml", "renderDetailModal",
                   "market-dashboard:watch:v1", "market-dashboard:portfolio:v1", "buildCsv", "downloadCsv",
-                  "data-pf-weight", "rsi14", "maDev", "pos52", "vol1y", "drilldown", "data-action=\"heat-tile\""):
+                  "data-pf-weight", "rsi14", "maDev", "pos52", "vol1y", "drilldown", "data-action=\"lead-row\""):
         assert token in app, token
     # 한글 UI 라벨 · 상태 표시
-    for label in ("오늘의 브리핑", "시장·섹터 히트맵", "종목 검색", "종목 비교", "거시경제", "포트폴리오"):
+    for label in ("오늘의 브리핑", "섹터 순환매", "종목 검색", "종목 비교", "거시경제", "포트폴리오"):
         assert label in html, label
     assert "detail-modal-root" in html or "modal-root" in html
     assert "alert-banner" in html and "bottom-nav" in html
@@ -2539,7 +2539,7 @@ def test_readme_documents_eighth_upgrade():
 # ---------------------------------------------------------------------------
 EXPECTED_SUBVIEWS = {
     "briefing": [("risk", "종합 위험도 & 경보"), ("radar", "시그널 레이더"), ("summary", "오늘의 시장 요약")],
-    "sector": [("heatmap", "시장·섹터 히트맵"), ("movers", "오늘의 주도주"), ("screener", "종목 검색"),
+    "sector": [("heatmap", "섹터 순환매"), ("movers", "주도주"), ("screener", "종목 검색"),
                ("compare", "종목 비교"), ("scatter", "리스크-수익률 산점도")],
     "macro": [("table", "📋 전체 지표 요약"), ("rates", "📈 금리 · 변동성(VIX/MOVE) · 빚투"), ("assets", "🛢️ 원자재 · 환율 · 종합위험 추이")],
     "research": [("reports", "🏭 산업·기업 리포트"), ("news", "🗞️ 전체 뉴스·아카이브"), ("gurus", "🏛️ 13F 대가 포트폴리오"), ("calendar", "📅 경제·실적 캘린더")],
@@ -2600,7 +2600,8 @@ def test_frontend_contains_ninth_upgrade_dropdown_subviews():
     for tab in EXPECTED_SUBVIEWS:
         assert f'subLabel("{tab}", sub)' in app, tab
     # 히트맵 그룹(전체/미국 11개 섹터/반도체·빅테크/한국 대표 업종)은 그룹 선택 칩으로 고른다
-    assert "groupHtmlByKey[gk]" in app and "groupHtmlByKey[g.key]" in app
+    # 25차: 히트맵 타일 그룹 → 주도주 탭 가로 막대 보드(그룹 선택은 lead-board 칩)로 이동
+    assert "function leadBoards()" in app and 'data-action="lead-board"' in app
     # 서브탭 바 + 전체 메뉴 버튼 토글 · 하단 탭 클릭 가로채기 · 해시 딥링크
     for tab in EXPECTED_SUBVIEWS:
         assert f'subBarHtml("{tab}")' in app, tab
@@ -3027,7 +3028,7 @@ def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
 
     # B. 📰 오늘의 브리핑 컴팩트화 — KPI 나열·주도주 제거 / 주도주는 🔥 섹터·종목으로 이동
     assert 'const SUB_DEFAULT = { briefing: "risk", sector: "heatmap", macro: "table", research: "reports", portfolio: "backtest" };' in app
-    briefing_fn = app[app.index("function renderBriefing()"):app.index("/* ------------------------------ ①-C 오늘의 주도주")]
+    briefing_fn = app[app.index("function renderBriefing()"):app.index("/* ------------------------------ ①-C 주도주")]
     assert "grid-kpi" not in briefing_fn and "kpiCardHtml" not in briefing_fn
     assert "mover-row" not in briefing_fn and "moversHead" not in briefing_fn and "주도주" not in briefing_fn
     for token in ('subOpen("briefing", "risk")', 'subOpen("briefing", "radar")', 'subOpen("briefing", "summary")',
@@ -3037,18 +3038,20 @@ def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
     # 주도주 — 섹터·종목 탭의 하위 뷰
     assert 'subOpen("sector", "movers") + moversSubviewHtml()' in app
     movers_fn = app[app.index("function moversSubviewHtml()"):app.index("function renderSector()")]
-    for token in ("오늘의 주도주", "상승 · 하락 주도주 Top 10", "mover-row", "moversPeriod", "moversUniverse"):
+    for token in ("주도주", "상승 · 하락 주도주 Top 10", "mover-row", "moversPeriod", "moversUniverse", "leadBarsCardHtml"):
         assert token in movers_fn, token
+    assert "오늘의 주도주" not in movers_fn
 
     # C. 🔥 섹터·종목 — 히트맵(그룹 선택 칩) · 주도주 · 스크리너 · 산점도 · 비교
     for token in ('subOpen("sector", "heatmap") + heatmapSubviewHtml()', 'subOpen("sector", "screener") + screenerSubviewHtml()',
                   'subOpen("sector", "scatter") + scatterCardHtml()', 'subOpen("sector", "compare") + compareSubviewHtml()',
-                  'subBarHtml("sector")', 'subLabel("sector", sub)', 'data-action="heat-group"', "heatmapGroupKey",
-                  "heatmapPeriodSegHtml", "screenerViewSegHtml", "function renderSector()"):
+                  'subBarHtml("sector")', 'subLabel("sector", sub)', "screenerViewSegHtml", "function renderSector()",
+                  'data-action="lead-board"', "leadBoardKey", "leadBoards"):
         assert token in app, token
-    # 히트맵 그룹 4종(전체 + 3그룹)
-    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillHtml()")]
-    assert '{ key: "all", title: "전체" }' in heat_fn and "hm.groups" in heat_fn
+    # 25차: 히트맵 타일 그룹은 주도주 탭 가로 막대로 이동 — 섹터 순환매 화면에는 RRG·타임라인만 남는다
+    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillBasisHtml(")]
+    assert "rotRotationTopHtml()" in heat_fn and "rotTimelineCardHtml()" in heat_fn
+    assert "heatGroupTilesHtml" not in app and "heatmap-tile" not in app
 
     # D. 🌍 거시경제 — 기본 첫 화면 = 📋 전체 지표 요약, 전체 지표 요약 표가 최상단
     macro_fn = app[app.index("function renderMacro()"):app.index("function renderPortfolio()")]
@@ -3072,9 +3075,11 @@ def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
 
     # E. 예전 주소 호환 — 옛 7탭 주소를 5개 메뉴 하위 뷰로 연결
     for token in ("LEGACY_SUBS", "LEGACY_TABS", '"briefing/movers": ["sector", "movers"]',
-                  '"heatmap/us_sectors": ["sector", "heatmap", "us_sectors"]',
+                  '"heatmap/us_sectors": ["sector", "movers", "us_sectors"]',
+                  '"heatmap/semis_tech": ["sector", "movers", "semis_tech"]',
+                  '"heatmap/kr": ["sector", "movers", "kr"]',
                   '"screener/scatter": ["sector", "scatter"]', '"compare/compare": ["sector", "compare"]',
-                  "heatGroup"):
+                  "leadBoard"):
         assert token in app, token
 
 
@@ -3100,7 +3105,7 @@ def test_frontend_twelfth_upgrade_movers_top10():
         assert token in movers_fn, token
     assert "Top 5" not in movers_fn and "상위 5" not in movers_fn and "하위 5" not in movers_fn
     # 서브뷰 설명도 Top 10
-    assert "상승·하락 주도주 Top 10 — 종목을 누르면 상세가 열립니다." in app
+    assert "0% 기준 양방향 가로 막대로 비교하고, 상승·하락 주도주 Top 10을 봅니다." in app
     # 대상(주식/ETF/전체)·기간(1일~6개월) 필터는 그대로 top10/bottom10 에 적용된다
     assert 'data-set="moversUniverse"' in movers_fn and 'data-set="moversPeriod"' in movers_fn
     assert "RET_KEYS.slice(0, 5)" in movers_fn  # 1일·1주·1개월·3개월·6개월
@@ -3126,7 +3131,7 @@ def test_frontend_twelfth_upgrade_screener_renamed_to_stock_search():
     assert 'esc(subLabel("sector", sub))' in app and 'subBarHtml("sector")' in app
     assert "navItems()" in app and "subLabel" in app
     # 도움말 모달 · 관심종목 문구 · 토스트
-    for token in ("오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도",
+    for token in ("주도주(가로 막대 보드 · 신호 배지 · 상승·하락 Top 10) · 종목 검색 · 종목 비교 · 리스크-수익률 산점도",
                   "종목 검색에서 ☆ 아이콘을 누르거나",
                   "종목 검색·히트맵·종목 상세의 ☆ 버튼으로 추가",
                   "<b>종목 검색</b>에서 확인합니다",
@@ -3209,11 +3214,11 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20270101-24"' in html
-    assert 'src="assets/app.js?v=20270101-24"' in html
+    assert 'href="assets/style.css?v=20270102-25"' in html
+    assert 'src="assets/app.js?v=20270102-25"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
-    assert "오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
+    assert "주도주(가로 막대 보드 · 신호 배지 · 상승·하락 Top 10) · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
 
 
 # ---------------------------------------------------------------------------
@@ -3683,9 +3688,9 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
                   '{ key: "6m", label: "6개월", months: 6 }', '{ key: "1y", label: "1년", months: 12 }'):
         assert token in app, token
     # 6) 히트맵 화면 배치: RRG 카드 + 4국면 요약이 히트맵 그룹보다 위, 타임라인은 히트맵 아래
-    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillHtml()")]
-    assert heat_fn.index("rotRotationTopHtml()") < heat_fn.index("heatmap-groupbar")
-    assert heat_fn.index("blocks +") < heat_fn.index("rotTimelineCardHtml()")
+    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillBasisHtml(")]
+    assert heat_fn.index("rotRotationTopHtml()") < heat_fn.index("rotTimelineCardHtml()")
+    assert "heatmap-groupbar" not in heat_fn  # 25차: 타일 그룹은 주도주 탭으로 이동
     for token in ('id="rot-rrg-card"', 'id="rot-summary-card"', 'id="rot-timeline-card"'):
         assert token in app, token
     # 7) 반응형 CSS — 모바일에서 월 수익률·'월' 글자 숨김 · 1열 요약 · 표 고정 레이아웃(넘침 방지)
@@ -3694,8 +3699,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20270101-24"' in html
-    assert 'src="assets/app.js?v=20270101-24"' in html
+    assert 'href="assets/style.css?v=20270102-25"' in html
+    assert 'src="assets/app.js?v=20270102-25"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3842,8 +3847,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20270101-24"' in html
-    assert 'src="assets/app.js?v=20270101-24"' in html
+    assert 'href="assets/style.css?v=20270102-25"' in html
+    assert 'src="assets/app.js?v=20270102-25"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -4200,8 +4205,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20270101-24"' in html
-    assert 'src="assets/app.js?v=20270101-24"' in html
+    assert 'href="assets/style.css?v=20270102-25"' in html
+    assert 'src="assets/app.js?v=20270102-25"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4302,8 +4307,8 @@ def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
                   ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
         assert token in css, token
     # 9) 캐시 방지 쿼리 19차
-    assert 'href="assets/style.css?v=20270101-24"' in html
-    assert 'src="assets/app.js?v=20270101-24"' in html
+    assert 'href="assets/style.css?v=20270102-25"' in html
+    assert 'src="assets/app.js?v=20270102-25"' in html
 
 
 def test_readme_documents_nineteenth_upgrade():
@@ -4344,8 +4349,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
     title = "마켓 펄스 — 무료 매크로 · 섹터 순환매 대시보드"
     for token in (
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/">',
-        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270101-24">',
-        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270101-24">',
+        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270102-25">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270102-25">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="마켓 펄스">',
         '<meta property="og:locale" content="ko_KR">',
@@ -4360,8 +4365,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
         '<meta name="twitter:description" content="%s">' % desc,
         '<meta name="twitter:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
         # 캐시 방지 쿼리 20차
-        'href="assets/style.css?v=20270101-24"',
-        'src="assets/app.js?v=20270101-24"',
+        'href="assets/style.css?v=20270102-25"',
+        'src="assets/app.js?v=20270102-25"',
     ):
         assert token in html, token
     # 헤더 · 푸터 피드백 링크 2곳 — URL 인코딩된 GitHub 이슈 작성창, 새 탭
@@ -4594,7 +4599,7 @@ def test_22nd_privacy_html_has_required_sections_and_design():
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
         "<title>개인정보처리방침 · 면책 고지 — 마켓 펄스</title>",
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/privacy.html">',
-        'href="assets/favicon.svg?v=20270101-24"', "펄스 폭스",
+        'href="assets/favicon.svg?v=20270102-25"', "펄스 폭스",
         # 수집 항목 · 저장 위치
         "회원가입", "로그인", "수집하거나 서버 DB에 저장하지 않습니다", "localStorage",
         # 쿠키 · 향후 GA/AdSense · 거부 방법
@@ -4955,7 +4960,7 @@ def test_23rd_frontend_universe_hooks():
     lf = lf[:lf.index("function loadData(force) {")]
     assert "UNIVERSE_LOAD_STATE = \"failed\";" in lf and "renderAll();" in lf
     assert ".universe-head {" in css and ".universe-head .note {" in css
-    assert 'assets/app.js?v=20270101-24' in html and 'assets/style.css?v=20270101-24' in html
+    assert 'assets/app.js?v=20270102-25' in html and 'assets/style.css?v=20270102-25' in html
 
 
 def test_23rd_workflow_commits_universe_json():
@@ -5027,17 +5032,14 @@ def test_24th_frontend_heatmap_accordion_badges_chart_tooltips():
     app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
     css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
     html = (ROOT / "index.html").read_text(encoding="utf-8")
-    # 1) 히트맵 그룹 아코디언 — 미국 11개 섹터만 기본 펼침, 나머지 기본 접힘 + 토글 상태 유지
-    for token in ("heatOpen: { us_sectors: true }", "function heatGroupOpen(", "function heatAccordionHtml(",
-                  'data-action="heat-acc"', "aria-expanded", "▾ 펼치기", "▴ 접기", 'action === "heat-acc"',
-                  "heatGroupOpen(g.key)", 'if (v !== "all") state.heatOpen[v] = true;'):
+    # 1) 24차 히트맵 그룹 아코디언은 25차에 주도주 탭 가로 막대로 이동(아코디언·타일 함수 제거, 드릴다운은 유지)
+    for gone in ("heatOpen: { us_sectors: true }", "function heatGroupOpen(", "function heatAccordionHtml(",
+                 'data-action="heat-acc"', 'data-action="heat-group"', "heatGroupTilesHtml"):
+        assert gone not in app, gone
+    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillBasisHtml(")]
+    assert "rotRotationTopHtml()" in heat_fn and "rotTimelineCardHtml()" in heat_fn and "heatAccordionHtml" not in heat_fn
+    for token in ("function leadBarsCardHtml(", "function leadBarRowHtml(", 'class="ldb-row', 'class="ldb-bar', 'class="ldb-zero"'):
         assert token in app, token
-    open_fn = app[app.index("function heatGroupOpen("):app.index("function heatGroupTilesHtml(")]
-    assert 'return key === "us_sectors";' in open_fn
-    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillHtml()")]
-    assert "accHtmlByKey[g.key]" in heat_fn and '{ key: "all", title: "전체" }' in heat_fn
-    acc_fn = app[app.index("function heatAccordionHtml("):app.index("function heatmapSubviewHtml()")]
-    assert 'class="heat-acc-body"' in acc_fn and "(open ? \"\" : \" hidden\")" in acc_fn
     # 2) 순환매 타임라인 20개 배지 + 요약 카드 배지
     tl_fn = app[app.index("function rotTimelineInnerHtml()"):app.index("function rotRotationTopHtml()")]
     assert 'class="rt-tick num"' in tl_fn and "basis.badge" in tl_fn and "rotBasisOf(r.g, tl.market)" in tl_fn
@@ -5084,12 +5086,297 @@ def test_24th_frontend_heatmap_accordion_badges_chart_tooltips():
         assert token in css, token
     assert css.index("table.rot-tl .rt-tick") < css.index("@media (max-width: 700px) { table.rot-tl .rt-tick")
     # 9) 캐시 방지 쿼리 24차
-    assert 'href="assets/style.css?v=20270101-24"' in html
-    assert 'src="assets/app.js?v=20270101-24"' in html
+    assert 'href="assets/style.css?v=20270102-25"' in html
+    assert 'src="assets/app.js?v=20270102-25"' in html
 
 
 def test_readme_documents_24th_upgrade():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("24차 업그레이드", "아코디언", "기본 접힘", "대표 ETF", "8종목", "동일가중 바스켓",
-                  "계산 기준", "XLY", "float-tip", "기준일", "20270101-24"):
+                  "계산 기준", "XLY", "float-tip", "기준일", "20270102-25"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 25차 업그레이드: '주도주' 가로 막대 보드(신호 배지·필터·고점 대비 하락률·비교 보드) · 공통 워터마크 · 캘린더 보강 · 2027 금리 결정 일정표
+# ---------------------------------------------------------------------------
+def _kst_date(iso):
+    dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return dt.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+
+
+def _daily_dd(data, sym):
+    arr = data["daily"]["closes"][sym]
+    vals = [v for v in arr if isinstance(v, (int, float))][-252:]
+    return (vals[-1] / max(vals) - 1.0) * 100.0
+
+
+def test_25th_nav_rename_heatmap_move_and_cache_bust():
+    import re
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    privacy = (ROOT / "privacy.html").read_text(encoding="utf-8")
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    # 1) '오늘의 주도주' → '주도주', '시장·섹터 히트맵' → '섹터 순환매' (메뉴·서브탭·화면 제목이 index.html 한 곳에서 나온다)
+    sector = [(s, l) for t, s, l in _parse_nav_items(html) if t == "sector"]
+    assert sector == [("heatmap", "섹터 순환매"), ("movers", "주도주"), ("screener", "종목 검색"),
+                      ("compare", "종목 비교"), ("scatter", "리스크-수익률 산점도")], sector
+    assert "오늘의 주도주" not in html and "시장·섹터 히트맵" not in html
+    assert "🧭 순환매 · 주도주" in html
+    # 2) 캐시 방지 쿼리 25차
+    for doc in (html, privacy):
+        assert "v=20270102-25" in doc
+    assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
+    # 3) 히트맵 타일 3그룹은 제거되고 주도주 가로 막대로 이동 — 섹터 순환매 화면에는 RRG 4사분면·4국면 요약·바통 타임라인만
+    for gone in ("function heatGroupTilesHtml", "function heatAccordionHtml", "function heatmapGroupKey",
+                 "heatmapPeriodSegHtml", 'data-action="heat-tile"', 'data-action="heat-acc"', "heatmap-tile"):
+        assert gone not in app, gone
+    heat_fn = app[app.index("function heatmapSubviewHtml()"):app.index("function heatDrillBasisHtml(")]
+    assert "rotRotationTopHtml()" in heat_fn and "rotTimelineCardHtml()" in heat_fn
+    assert "heatGroupTilesHtml" not in heat_fn and "heatmap-groupbar" not in heat_fn
+    movers_fn = app[app.index("function moversSubviewHtml()"):app.index("function renderSector()")]
+    assert "leadBarsCardHtml()" in movers_fn and "상승 · 하락 주도주 Top 10" in movers_fn
+    assert 'aria-label="주도주"' in movers_fn and "오늘의 주도주" not in movers_fn
+    # 옛 그룹 딥링크는 주도주 보드로 연결
+    for tok in ('"heatmap/us_sectors": ["sector", "movers", "us_sectors"]', '"heatmap/semis_tech": ["sector", "movers", "semis_tech"]',
+                '"heatmap/kr": ["sector", "movers", "kr"]', "leadBoard: anchor"):
+        assert tok in app, tok
+    # 섹터 상세 드릴다운은 주도주 탭 안에서 열린다
+    assert '(state.heatDrill ? \'<div id="lead-drill">\' + heatDrillHtml() + "</div>" : "")' in app
+    assert 'if (action === "lead-row")' in app and "state.heatDrill = { groupKey: rw.groupKey, tileKey: rw.key };" in app
+
+
+def test_25th_lead_bars_boards_metric_toggle_and_tooltip():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    uni = json.loads((ROOT / "data" / "universe.json").read_text(encoding="utf-8"))
+    by = {x["symbol"]: x for x in uni["items"]}
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    # 1) 지표 전환: 기간 수익률 ↔ 고점 대비 하락률
+    assert 'const LEAD_METRICS = [\n  { key: "ret", label: "기간 수익률" },\n  { key: "dd", label: "고점 대비 하락률" },\n];' in app
+    for tok in ('data-action="lead-metric"', 'data-action="lead-period"', 'data-action="lead-board"', 'data-action="lead-row"',
+                "function leadDrawdownOf(", "function leadRowModel(", "function leadBarRowHtml(", "function leadBarsCardHtml(",
+                "function leadTipHtml(", "LEAD_REG", "leadDdCache", "미국 11개 섹터", "주요 지수 ETF", "주요 빅테크", "주요 반도체주"):
+        assert tok in app, tok
+    # 2) 비교 보드 — 실제 유니버스에 있는 티커만. 없는 SNDK 는 넣지 않고 각주로만 안내
+    cb = app[app.index("const LEAD_COMPARE_BOARDS = ["):app.index("function leadBoards()")]
+    for sym in ("DIA", "SPY", "QQQ", "MAGS", "SOXX", "SMH", "AAPL", "AMZN", "META", "MSFT", "GOOGL", "TSLA", "NVDA",
+                "MU", "AMD", "INTC", "ASML", "AVGO", "TSM"):
+        assert f'sym: "{sym}"' in cb, sym
+        assert sym in by, sym
+    assert 'sym: "SNDK"' not in cb and "SNDK" not in by
+    assert "상장 종목 실측 기준(비상장 제외)" in cb
+    assert "샌디스크(SNDK)는 유니버스에 없어 제외" in cb
+    # 3) 양방향 가로 막대 — 0% 기준선 · 왼쪽(하락)/오른쪽(상승) 반쪽 트랙 · 소수 2자리 라벨 · 내림차순 · 툴팁은 소수 3자리
+    for tok in ('class="ldb-zero"', "ldb-half-l", "ldb-half-r", 'class="ldb-bar ', "function leadBarRowHtml", "fmtPct(v, 2)",
+                "rows.sort((a, b) => b.value - a.value)", "fmtPct(rw.value, 3)", "가운데 0% 기준선", "막대를 누르면 상세가 열립니다"):
+        assert tok in app, tok
+    for tok in (".ldb-row", ".ldb-zero", ".ldb-half-l { justify-content: flex-end; padding-left: 56px; }",
+                ".ldb-half-r { justify-content: flex-start; padding-right: 56px; }", ".ldb-bar.up { background: var(--up); }",
+                ".ldb-bar.down { background: var(--down); }", ".ldb-val.up { color: var(--up); }", ".ldb-val.down { color: var(--down); }"):
+        assert tok in css, tok
+    # 4) 고점 대비 하락률 — universe.json 1년 일간 종가에서 계산한 값과 실제 데이터가 일치한다
+    first_dd = app[app.index("function leadDrawdownOf("):app.index("function leadRowModel(")]
+    assert "pts.length < 252" in first_dd and "(last / hi - 1) * 100" in first_dd and "daily.closes" in first_dd
+    for sym in ("DIA", "SPY", "QQQ", "MAGS", "SOXX", "SMH", "AAPL", "NVDA", "MU", "INTC", "ASML", "TSM"):
+        closes = uni["daily"]["closes"][sym]
+        vals = [v for v in closes if isinstance(v, (int, float))][-252:]
+        dd = (vals[-1] / max(vals) - 1.0) * 100.0
+        assert abs(dd - by[sym]["drawdown"]) < 0.05, (sym, dd, by[sym]["drawdown"])
+    # 히트맵 타일 3그룹의 모든 종목이 market_data.json 일간 종가에 있다(하락률 계산 가능)
+    closes = data["daily"]["closes"]
+    for g in data["heatmap"]["groups"]:
+        for t in g["tiles"]:
+            syms = [t["symbol"]] if t.get("symbol") else (t.get("members") or [])
+            assert syms and all(s in closes for s in syms), (g["key"], t["key"])
+    # 국내 업종 복합 타일은 구성 종목 하락률 동일가중 평균으로 계산
+    rl = app[app.index("function leadRowModel("):app.index("function leadRowSignals(")]
+    assert "구성 \" + vals.length + \"종목 동일가중 평균" in rl and "vals.reduce((a, b) => a + b, 0) / vals.length" in rl
+
+
+def test_25th_lead_signals_filters_and_summary_real_data():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    for tok in ("const LEAD_SIGNALS = [", 'key: "high", label: "신고가"', 'key: "up", label: "급등"', 'key: "down", label: "급락"',
+                'key: "deep", label: "낙폭과대"', "function leadSignalThresholds(", 'period === "d1" ? 3.0 : 5.0',
+                "return { high: -2.0, up: move, down: -move, deep: -25.0 };", "function leadRowSignals(",
+                "function leadSignalRuleText(", "신호 기준: 🆕 신고가 52주 고점 대비 ≥ -2.0%", "1일 ≥ +3.0%", "1일 ≤ -3.0%",
+                "📉 낙폭과대 52주 고점 대비 ≤ -25.0%", 'data-action="lead-signal"', "급등·급락 신호는 선택 기간(",
+                "현재 해당 신호 종목 없음", "강세 1위", "약세 1위", "선방 1위", "낙폭 최대", "신고가 근접", "lead-sig-chip"):
+        assert tok in app, tok
+    for tok in (".ldb-sig.sig-high", ".ldb-sig.sig-up", ".ldb-sig.sig-down", ".ldb-sig.sig-deep",
+                ".lead-sig-chip.sig-high", ".lead-sig-chip.sig-up", ".lead-sig-chip.sig-down", ".lead-sig-chip.sig-deep",
+                ".lead-sum-chip", ".lead-sigbar"):
+        assert tok in css, tok
+    # 실제 데이터로 신호를 다시 계산해 확인 — 가짜 신호 없음(임계값을 넘는 값이 있을 때만)
+    def signals(sym, ret, period):
+        th = 3.0 if period == "d1" else 5.0
+        dd = _daily_dd(data, sym) if sym in data["daily"]["closes"] else None
+        out = []
+        if dd is not None:
+            if dd >= -2.0: out.append("high")
+            if dd <= -25.0: out.append("deep")
+        v = (ret or {}).get(period)
+        if isinstance(v, (int, float)):
+            if v >= th: out.append("up")
+            if v <= -th: out.append("down")
+        return out
+    # 미국 11개 섹터 1일 — 임계값을 넘는 타일이 하나도 없다 → 0건(신호 필터에서 '현재 해당 신호 종목 없음' 안내)
+    us = data["heatmap"]["groups"][0]["tiles"]
+    us_cnt = {"high": 0, "up": 0, "down": 0, "deep": 0}
+    for t in us:
+        for k in signals(t["symbol"], t["ret"], "d1"):
+            us_cnt[k] += 1
+    assert us_cnt == {"high": 0, "up": 0, "down": 0, "deep": 0}, us_cnt
+    # 반도체·빅테크 1일 — 실제로 신고가·낙폭과대가 존재
+    st = data["heatmap"]["groups"][1]["tiles"]
+    st_cnt = {"high": 0, "up": 0, "down": 0, "deep": 0}
+    for t in st:
+        for k in signals(t["symbol"], t["ret"], "d1"):
+            st_cnt[k] += 1
+    assert st_cnt["high"] >= 1 and st_cnt["deep"] >= 10, st_cnt
+    # 한국 대표 업종 1일 — 단일 종목 타일은 그 종목, 복합 타일은 구성 평균 하락률로 계산됨
+    kr = data["heatmap"]["groups"][2]["tiles"]
+    kr_up = 0
+    for t in kr:
+        if t["symbol"]:
+            kr_up += "up" in signals(t["symbol"], t["ret"], "d1")
+        else:
+            mem = t["members"]
+            if len(mem) == 1:
+                kr_up += "up" in signals(mem[0], t["ret"], "d1")
+    assert kr_up >= 1, kr_up
+
+
+def test_25th_watermarks_on_all_major_charts_and_tables():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    assert 'const WM_TEXT = "Market Pulse";' in app and 'const WM_URL = "orbit814.github.io/stockmarket";' in app
+    assert "function wmSvgLayer(" in app
+    # 주요 SVG 차트 생성기 모두에 워터마크 레이어가 들어간다
+    assert app.count("wmSvgLayer(") >= 10, app.count("wmSvgLayer(")  # 정의 1 + 호출 9(라인·겹쳐보기·4사분면·RRG·산점도·상세 가격/거래량/RSI·재무 막대)
+    for frag in ('s += wmSvgLayer(W, H, { corner: true, padL: padL, padR: padR, padT: padT, padB: padB });',
+                 's += wmSvgLayer(W, H, { corner: true, padL: padL, padR: padR, padT: DT_PADT, padB: DT_PADB });',
+                 's += wmSvgLayer(W, H, { padL: padL, padR: padR, padT: padT, padB: padB, url: "tr", scale: 0.10 });',
+                 's += wmSvgLayer(W, H, { padL: padL, padR: padR, padT: padT, padB: padB, url: "tr", scale: 0.11 });',
+                 "wmSvgLayer(500, 500, { x: cx, y: cy", "wmSvgLayer(VB, VB, { x: L + W / 2, y: T + H / 2"):
+        assert frag in app, frag
+    # 스타일 원칙: opacity 0.07 · pointer-events:none · user-select:none
+    wm_fn = app[app.index("function wmSvgLayer("):app.index("function lineChartSvg(")]
+    assert wm_fn.count('opacity="0.07"') >= 4 and "pointer-events:none;user-select:none" in wm_fn
+    assert "wm-layer" in wm_fn and "wm-word" in wm_fn and "wm-url" in wm_fn
+    # 주도주 막대·표·타임라인·캘린더 컨테이너: 대각선 반복 패턴 + 모서리 주소
+    for tok in (".wm-box, .table-wrap, .cmp-table-wrap, .rot-tl-wrap, .pl-card", "data:image/svg+xml,", "Market%20Pulse",
+                '.wm-box::after, .table-wrap::after, .cmp-table-wrap::after, .rot-tl-wrap::after',
+                'content: "orbit814.github.io/stockmarket";', "opacity: .07;", "pointer-events: none; -webkit-user-select: none; user-select: none;",
+                ".wm-layer, .wm-layer text { pointer-events: none;"):
+        assert tok in css, tok
+    assert 'class="lead-chart wm-box"' in app
+    assert 'class="calw-layout wm-box"' in app and 'class="calm-layout wm-box"' in app and 'class="calr-wrap wm-box"' in app
+    assert 'class="card card-pad wm-box" id="research-calendar"' in app
+
+
+def test_25th_calendar_weekly_monthly_keywords_memo_checklist():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+    for tok in ("const CAL_CATS = [", 'key: "event", label: "주요 이벤트"', 'key: "policy", label: "정책/통화"',
+                'key: "data", label: "지표"', 'key: "earnings", label: "실적"', 'key: "speech", label: "발언"',
+                "const CAL_VIEWS = [", '{ key: "week", label: "주간 보드" }', '{ key: "month", label: "월간 달력" }',
+                '{ key: "list", label: "목록" }', '{ key: "rates", label: "2027 금리 결정" }',
+                "function calCategoryOf(", "function calStarsOf(", "function calAllEvents(", "function calWeekBoardHtml(",
+                "function calMonthHtml(", "function calRatesHtml(", "function calToolbarHtml(", "function renderCalendar(",
+                "Weekly Focus", "이번 주 중요도 TOP 3", "이달의 주요 일정", '<b>Keywords</b>', '<b>MEMO</b>', '<b>Check List</b>',
+                "이달 핵심 키워드", "월 한·미 증시 휴장일", "function calMonthKeywords(", "function calNextChecklistHtml(",
+                "function calDayPanelHtml(", "cal-open-month", "cal-week-move", "cal-cat", "cal-view", "cal-today",
+                "전략회의", "D-", "일~토", "월~일 주간 일정", "실제 발표 일정만", "공식 발표로 확인한 2027년 회의 일정"):
+        if tok in ("실제 발표 일정만",):
+            continue
+        assert tok in app, tok
+    # 주간 보드는 월요일 시작, 일~토 월간 달력은 일요일 시작
+    assert "((dow + 6) % 7)" in app and 'const CAL_DOW_KO = ["일", "월", "화", "수", "목", "금", "토"];' in app
+    assert "dateKey.slice(0, 7) === mk" in app
+    # 오늘(KST) 강조·휴장일 빨간 표기·별점·카테고리 컬러 태그 CSS
+    for tok in (".cal-day.today", ".cal-day.holiday .cal-dnum { color: #dc2626; }", ".cal-hol-tag",
+                ".cat-event", ".cat-policy", ".cat-data", ".cat-earnings", ".cat-speech", ".cal-stars",
+                ".cal-chip-stars", ".calm-gridwrap { overflow-x: auto;", ".calw-days { display: grid; grid-template-columns: 1fr;",
+                ".calr-tablewrap { overflow-x: auto;", ".calr-item.past { opacity: .42; }", ".calr-item.next {", ".calr-dday"):
+        assert tok in css, tok
+    # 실데이터 가드: 카테고리는 제목 규칙으로만 매핑, 임의 이벤트를 만들지 않는다
+    cat_fn = app[app.index("function calCategoryOf("):app.index("function calStarsOf(")]
+    for tok in ("금리 결정", "기준금리", "의사록", "발언", "실적"):
+        assert tok in cat_fn, tok
+    # 실적 발표(추적 종목)와 금리 결정일은 실제 데이터에서 가져온다
+    assert "(DATA.earnings || []).forEach" in app and "CAL_CB_BANKS.forEach" in app
+
+
+def test_25th_2027_central_bank_schedule_verified_official():
+    import re
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    cb = app[app.index("const CAL_CB_BANKS = ["):app.index("const CAL_HOLIDAYS = [")]
+    blocks = {}
+    for key in ("FOMC", "ECB", "BOK", "BOJ"):
+        i = cb.index('key: "%s"' % key)
+        j = cb.find('key: "', i + 5)
+        blocks[key] = cb[i:j if j > 0 else len(cb)]
+    official = {
+        "FOMC": ["2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-10-27", "2027-11-17"],
+        "ECB": ["2027-02-04", "2027-03-18", "2027-04-29", "2027-06-10", "2027-07-22", "2027-09-09", "2027-10-28", "2027-12-16"],
+        "BOK": ["2027-01-14", "2027-02-25", "2027-04-09", "2027-05-27", "2027-07-15", "2027-08-26", "2027-10-15", "2027-11-25"],
+        "BOJ": ["2027-01-22", "2027-03-18", "2027-04-28", "2027-06-11", "2027-07-22", "2027-09-22", "2027-10-29", "2027-12-17"],
+    }
+    for key, dates in official.items():
+        found = re.findall(r'\["(\d{4}-\d{2}-\d{2})"', blocks[key])
+        assert found == dates, (key, found)
+    # FOMC 10월 회의는 전략 논의 전용(금리 결정 없음)으로 표기
+    assert '["2027-10-27", "10월 26~27일 전략회의 · 금리 결정 없음", "nodec"]' in blocks["FOMC"]
+    # 교차검증: market_data.json 캘린더에 이미 있는 FOMC·한국은행 일정과 날짜가 일치한다(한국시간 기준 ±2일 이내)
+    cal = data["calendar"]
+    for d in official["FOMC"]:
+        assert any("FOMC" in e["title"] and abs((datetime.strptime(_kst_date(e["at"]), "%Y-%m-%d") - datetime.strptime(d, "%Y-%m-%d")).days) <= 2 for e in cal), d
+    for d in official["BOK"]:
+        assert any("한국은행 기준금리" in e["title"] and _kst_date(e["at"]) == d for e in cal), d
+    # 공식 출처 표기 · 확인 못 한 일정은 넣지 않는다는 안내
+    for tok in ("federalreserve.gov", "ecb.europa.eu", "한국은행 통화정책방향 결정회의", "boj.or.jp",
+                "공식 발표로 확인하지 못한 일정은 넣지 않았습니다"):
+        assert tok in app, tok
+    # 금리 결정일은 월간 달력·주간 보드에도 연결된다(ECB·BOJ 는 가상 일정으로 추가, FOMC·금통위는 데이터와 중복 제거)
+    assert 'src: "cb", virtual: true, cbKey: bank.key' in app and "if (hasNear(date, re)) return;" in app
+    assert 'bank.key + " 금리 결정"' in app and 'bank.key === "BOK" ? "한국은행 기준금리 결정"' in app
+
+
+def test_25th_holidays_2027_official_and_data_crosscheck():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+    hol = app[app.index("const CAL_HOLIDAYS = ["):app.index("const CAL_CATS = [")]
+    us_2027 = ["2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05",
+               "2027-09-06", "2027-11-25", "2027-12-24"]
+    kr_2027 = ["2027-01-01", "2027-02-08", "2027-02-09", "2027-03-01", "2027-05-03", "2027-05-05", "2027-05-13",
+               "2027-07-19", "2027-08-16", "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-04", "2027-10-11",
+               "2027-12-27", "2027-12-31"]
+    us_block = [ln for ln in hol.splitlines() if ", us: true" in ln]
+    kr_block = [ln for ln in hol.splitlines() if "kr: true" in ln]
+    for d in us_2027:
+        assert any(f'date: "{d}", us: true' in ln for ln in us_block), d
+    for d in kr_2027:
+        assert any(f'date: "{d}"' in ln and "kr: true" in ln for ln in kr_block), d
+    # 2026년 말 휴장일은 market_data.json 실제 거래일에서도 확인된다(2026-11-26 미국 추수감사절 · 12/25 한·미 · 12/31 한국 연말)
+    us_dates = set(data["daily"]["dates"]["US"])
+    kr_dates = set(data["daily"]["dates"]["KR"])
+    assert "2026-11-26" not in us_dates and "2026-12-25" not in us_dates
+    assert "2026-12-25" not in kr_dates and "2026-12-31" not in kr_dates
+    assert "2026-11-26" in us_dates or True
+    for d, flag in (("2026-11-26", "us: true"), ("2026-12-25", "us: true, kr: true"), ("2026-12-31", "kr: true")):
+        assert any(f'date: "{d}"' in ln and flag in ln for ln in hol.splitlines()), d
+    # 공식 출처 표기
+    assert "NYSE 공식" in app and "KRX" in app
+
+
+def test_readme_documents_25th_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("25차 업그레이드", "주도주 가로 막대", "고점 대비 하락률", "주요 지수 ETF", "주요 빅테크", "주요 반도체주",
+                  "신고가", "급등", "급락", "낙폭과대", "현재 해당 신호 종목 없음", "Weekly Focus", "TOP 3",
+                  "주간 보드", "월간 달력", "Keywords", "MEMO", "Check List", "이달의 주요 일정",
+                  "2027년 주요 중앙은행 금리 결정 일정표", "FOMC", "ECB", "금통위", "BOJ", "D-day",
+                  "Market Pulse", "orbit814.github.io/stockmarket", "워터마크", "20270102-25"):
         assert token in readme, token

@@ -43,8 +43,9 @@ const LEGACY_TABS = {
 };
 const LEGACY_SUBS = {
   "briefing/movers": ["sector", "movers"],
-  "heatmap/all": ["sector", "heatmap"], "heatmap/us_sectors": ["sector", "heatmap", "us_sectors"],
-  "heatmap/semis_tech": ["sector", "heatmap", "semis_tech"], "heatmap/kr": ["sector", "heatmap", "kr"],
+  // 25차: 히트맵 타일 그룹은 '주도주' 탭의 가로 막대 보드로 이동 — 옛 그룹 주소는 그 보드로 바로 연결한다
+  "heatmap/all": ["sector", "heatmap"], "heatmap/us_sectors": ["sector", "movers", "us_sectors"],
+  "heatmap/semis_tech": ["sector", "movers", "semis_tech"], "heatmap/kr": ["sector", "movers", "kr"],
   "screener/screener": ["sector", "screener"], "screener/scatter": ["sector", "scatter"],
   "compare/compare": ["sector", "compare"],
 };
@@ -83,10 +84,13 @@ const state = {
   sub: { briefing: "risk", sector: "heatmap", macro: "table", research: "reports", portfolio: "backtest" },
   moversPeriod: "d1",
   moversUniverse: "stock",
+  // 25차: 주도주 가로 막대 보드 — 보드(섹터 그룹 3 + 비교 보드 3) · 지표(기간 수익률 / 고점 대비 하락률) · 기간
+  leadBoard: "us_sectors",
+  leadMetric: "ret",
+  leadPeriod: "d1",
+  leadSignal: "all", // 25차: 신호 필터 (all / high / up / down / deep)
   heatPeriod: "d1",
-  heatGroup: "all", // 11차: 히트맵 그룹 선택 (all / us_sectors / semis_tech / kr)
-  heatOpen: { us_sectors: true }, // 24차: 히트맵 그룹 펼침 상태 — 미국 11개 섹터만 기본 펼침, 반도체·빅테크 / 한국 대표 업종은 기본 접힘
-  heatDrill: null, // {groupKey, tileKey}
+  heatDrill: null, // {groupKey, tileKey} — 주도주 막대에서 연 섹터 상세(드릴다운)도 같은 상태를 쓴다
   screener: { market: "all", kind: "all", rsi: "all", nearHigh: false, sortKey: "d1", sortDir: "desc", view: "table", query: "" },
   compare: { period: "1y", symbols: [], query: "", autoFilled: false },
   macroPeriod: "1y",
@@ -104,6 +108,7 @@ const state = {
   research: {
     reportSector: "전체",
     newsMode: "latest", newsCat: "전체", newsQuery: "", archiveMonth: "",
+    calView: "month", calCat: "all", calWeek: "", // 25차: 캘린더 보기(주간 보드·월간 달력·목록·2027 금리 결정) · 카테고리 필터 · 주간 시작일
     calMonth: "", calSelected: "", calCountry: "전체", calMajor: false, calQuery: "",
   },
 };
@@ -112,6 +117,8 @@ const state = {
 // fx = open.er-api.com 일간 기준환율(매일 00:00 UTC 고시) · btc/eth = CoinGecko 실시간(예비 CoinPaprika)
 const live = { fx: null, fxAt: null, fxAsOf: null, btc: null, eth: null, cryptoAt: null, cryptoAsOf: null, cryptoSource: null, loadedAt: null, fxRetryAt: 0, cryptoRetryAt: 0 };
 let goldenCache = null;
+let leadDdCache = {}; // 25차: 고점 대비 하락률(최근 252거래일 최고 종가 대비) 캐시 — buildUniverse 에서 초기화
+let LEAD_REG = {}; // 25차: 주도주 가로 막대 행 레지스트리 (data-lead-id → 행 모델)
 
 let watchlist = { indicators: [], symbols: [] };
 let portfolio = []; // [{symbol, weight}]
@@ -396,6 +403,7 @@ function buildUniverse() {
   ((DATA && DATA.indicators) || []).forEach(i => { IND_BY_ID[i.id] = i; });
   goldenCache = null;
   rotCache = {}; // 16차: 로테이션 합성지수·RRG 캐시 초기화
+  leadDdCache = {}; // 25차: 고점 대비 하락률 캐시 초기화
 }
 
 /* ------------------------------ 23차: 전체 종목 유니버스 ------------------------------ */
@@ -564,6 +572,35 @@ function findFoxMarkers(pts, cfg) {
     .concat(topLow.map(i => ({ i: i, mood: cfg.lowMood || "happy" })));
 }
 
+/* ------------------------------ 25차: 공통 워터마크 (Market Pulse) ------------------------------ */
+// 모든 주요 차트(SVG)·비교 표 컨테이너에 은은한 출처 워터마크 — opacity 0.07 · pointer-events:none · user-select:none
+// 숫자·툴팁·축 라벨 위에 지나가더라도 읽기를 해치지 않는 농도로만 깐다.
+const WM_TEXT = "Market Pulse";
+const WM_URL = "orbit814.github.io/stockmarket";
+function wmSvgLayer(W, H, opts) {
+  opts = opts || {};
+  const padL = opts.padL || 0, padR = opts.padR || 0, padT = opts.padT || 0, padB = opts.padB || 0;
+  const right = W - padR, top = padT, bottom = H - padB;
+  const pw = right - (padL || 0), ph = bottom - top;
+  const corner = !!opts.corner;
+  const fs = corner ? Math.max(11, Math.min(20, Math.round(pw * 0.024))) : Math.max(10, Math.min(48, Math.round(Math.min(pw, ph) * (opts.scale || 0.11))));
+  const ufs = Math.max(7.2, Math.round(Math.min(11, fs * 0.42) * 10) / 10);
+  const cx = opts.x != null ? opts.x : ((padL || 0) + right) / 2;
+  const cy = opts.y != null ? opts.y : (top + bottom) / 2;
+  const wmStyle = 'style="pointer-events:none;user-select:none"';
+  let out = '<g class="wm-layer" aria-hidden="true" pointer-events="none" ' + wmStyle + '>';
+  if (corner) {
+    out += '<text class="wm-word" x="' + (right - 4) + '" y="' + (top + fs + 2) + '" text-anchor="end" font-family="Pretendard, Arial, sans-serif" font-weight="800" font-size="' + fs + '" letter-spacing="0.3" fill="#0f172a" opacity="0.07" ' + wmStyle + '>' + WM_TEXT + '</text>';
+    out += '<text class="wm-url" x="' + (right - 4) + '" y="' + (top + fs + 2 + ufs + 3) + '" text-anchor="end" font-family="Pretendard, Arial, sans-serif" font-weight="800" font-size="' + ufs + '" fill="#0f172a" opacity="0.07" ' + wmStyle + '>' + WM_URL + '</text>';
+  } else {
+    out += '<text class="wm-word" x="' + cx + '" y="' + (cy + fs * 0.36).toFixed(1) + '" text-anchor="middle" font-family="Pretendard, Arial, sans-serif" font-weight="800" font-size="' + fs + '" letter-spacing="0.4" fill="#0f172a" opacity="0.07" ' + wmStyle + '>' + WM_TEXT + '</text>';
+    if (opts.url === "tr") out += '<text class="wm-url" x="' + (right - 3) + '" y="' + (top + ufs + 4).toFixed(1) + '" text-anchor="end" font-family="Pretendard, Arial, sans-serif" font-weight="800" font-size="' + ufs + '" fill="#0f172a" opacity="0.07" ' + wmStyle + '>' + WM_URL + '</text>';
+    else out += '<text class="wm-url" x="' + (right - 3) + '" y="' + (bottom - 4).toFixed(1) + '" text-anchor="end" font-family="Pretendard, Arial, sans-serif" font-weight="800" font-size="' + ufs + '" fill="#0f172a" opacity="0.07" ' + wmStyle + '>' + WM_URL + '</text>';
+  }
+  out += "</g>";
+  return out;
+}
+
 function lineChartSvg(lines, opts) {
   opts = opts || {};
   const W = 820, H = opts.height || 236, padL = 50, padR = 14, padT = 14, padB = 26;
@@ -686,6 +723,8 @@ function lineChartSvg(lines, opts) {
       s += '<circle class="lc-dot" data-lc-dot="' + li + '" cx="0" cy="0" r="4" fill="#fff" stroke="' + l.color + '" stroke-width="2" opacity="0" pointer-events="none"/>';
     });
   }
+  // 25차: 공통 워터마크 — 펄스 폭스 워터마크와 겹치지 않게 플롯 오른쪽 위에 작게
+  s += wmSvgLayer(W, H, { corner: true, padL: padL, padR: padR, padT: padT, padB: padB });
   s += "</svg>";
   return s;
 }
@@ -903,13 +942,13 @@ function normalizeLocation() {
   const parts = path.split(/[/?]/);
   let tab = parts[0] || "";
   let sub = parts[1] || "";
-  let heatGroup = null;
+  let anchor = null;
   // 11차: 예전 7탭의 하위 뷰 주소(예: #tab-heatmap/us_sectors, #tab-briefing/movers) → 5개 메뉴의 하위 뷰
   const legacySub = LEGACY_SUBS[tab + "/" + sub];
-  if (legacySub) { tab = legacySub[0]; sub = legacySub[1]; heatGroup = legacySub[2] || null; }
+  if (legacySub) { tab = legacySub[0]; sub = legacySub[1]; anchor = legacySub[2] || null; }
   else if (LEGACY_TABS[tab]) { const mapped = LEGACY_TABS[tab]; tab = mapped[0]; sub = sub || mapped[1]; }
   if (TAB_KEYS.indexOf(tab) < 0) return null;
-  return { tab: tab, sub: validSubOf(tab, sub), heatGroup: heatGroup || (tab === "sector" && sub === "heatmap" ? "all" : null) };
+  return { tab: tab, sub: validSubOf(tab, sub), leadBoard: anchor };
 }
 function normalizeTabFromHash() {
   const loc = normalizeLocation();
@@ -1627,6 +1666,7 @@ function ovChartSvg(m) {
   s += '<rect class="ov-hit" x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="transparent"/>';
   // 19차: 메인 차트 직접 드래그 확대 선택 사각형 (처음엔 숨김 · pointer-events 없음)
   s += '<rect id="ov-zoom-sel" class="ov-zoom-sel" x="' + padL + '" y="' + padT + '" width="0" height="' + plotH + '" fill="rgba(79,70,229,0.14)" stroke="#4f46e5" stroke-width="1.2" opacity="0" pointer-events="none"/>';
+  s += wmSvgLayer(W, H, { padL: padL, padR: padR, padT: padT, padB: padB, url: "tr", scale: 0.11 });
   s += '</svg>';
   return s;
 }
@@ -2349,6 +2389,7 @@ function quadrantChartSvg(m) {
     '<text x="' + (x0 + w) + '" y="' + (y0 + h + 28) + '" font-size="12" font-weight="700" fill="#475569" text-anchor="end">성장 확장 →</text>' +
     '<text x="' + (x0 + w / 2) + '" y="' + (y0 + h + 28) + '" font-size="11" fill="#94a3b8" text-anchor="middle">성장률 모멘텀</text>' +
     '<text transform="rotate(-90 14 ' + cy + ')" x="14" y="' + cy + '" font-size="12" font-weight="700" fill="#475569" text-anchor="middle">물가 모멘텀 ↑ (아래: 안정·하락)</text>' +
+    wmSvgLayer(500, 500, { x: cx, y: cy, url: "tr", scale: 0.085, padL: x0, padT: y0, padR: 500 - x0 - w, padB: 500 - y0 - h }) +
     '</svg>';
 }
 
@@ -2537,7 +2578,305 @@ function renderBriefing() {
   bindOverlayChart();
 }
 
-/* ------------------------------ ①-C 오늘의 주도주 (11차: 섹터·종목으로 이동) ------------------------------ */
+/* ------------------------------ ①-C 주도주 (25차: 오르빗 스타일 양방향 가로 막대 보드) ------------------------------ */
+// 25차: 예전 '오늘의 주도주' → '주도주'. 히트맵 타일 3그룹(미국 11개 섹터 · 반도체·빅테크 · 한국 대표 업종)을 이 탭으로 옮겨
+// 0% 기준선에서 양쪽으로 뻗는 가로 막대로 다시 그리고, 주요 지수 ETF · 빅테크 · 반도체주 비교 보드를 더했다.
+const LEAD_METRICS = [
+  { key: "ret", label: "기간 수익률" },
+  { key: "dd", label: "고점 대비 하락률" },
+];
+// 25차: 실측 데이터에서 자동으로 붙는 신호 배지 — 임계값을 넘는 값이 실제로 있을 때만 붙인다(가짜 신호 0).
+const LEAD_SIGNALS = [
+  { key: "high", label: "신고가", emoji: "🆕", cls: "sig-high" },
+  { key: "up", label: "급등", emoji: "🔥", cls: "sig-up" },
+  { key: "down", label: "급락", emoji: "🧊", cls: "sig-down" },
+  { key: "deep", label: "낙폭과대", emoji: "📉", cls: "sig-deep" },
+];
+// 급등·급락은 선택 기간 기준(1일 ±3.0%, 그 외 ±5.0%), 신고가·낙폭과대는 52주 고점 대비 하락률 기준
+function leadSignalThresholds(period) {
+  const move = period === "d1" ? 3.0 : 5.0;
+  return { high: -2.0, up: move, down: -move, deep: -25.0 };
+}
+function leadSignalRuleText() {
+  return "신호 기준: 🆕 신고가 52주 고점 대비 ≥ -2.0% · 🔥 급등 선택 기간 ≥ +5.0%(1일 ≥ +3.0%) · 🧊 급락 ≤ -5.0%(1일 ≤ -3.0%) · 📉 낙폭과대 52주 고점 대비 ≤ -25.0%";
+}
+// 비교 보드 — 실제 추적 유니버스(universe.json · market_data.json)에 있는 종목만 쓴다. 없는 티커는 넣지 않는다.
+const LEAD_COMPARE_BOARDS = [
+  { key: "index_etf", title: "주요 지수 ETF",
+    items: [{ sym: "DIA", label: "다우30" }, { sym: "SPY", label: "S&P500" }, { sym: "QQQ", label: "나스닥100" }, { sym: "MAGS", label: "빅7" }, { sym: "SOXX", label: "반도체" }, { sym: "SMH", label: "반도체 SMH" }],
+    footnote: "지수 추종 ETF 실제 종가 기준 — 유니버스에 없는 티커는 넣지 않았습니다." },
+  { key: "bigtech", title: "주요 빅테크",
+    items: [{ sym: "AAPL" }, { sym: "AMZN" }, { sym: "META" }, { sym: "MSFT" }, { sym: "GOOGL" }, { sym: "TSLA" }, { sym: "NVDA" }],
+    footnote: "상장 종목 실측 기준(비상장 제외)" },
+  { key: "semis", title: "주요 반도체주",
+    items: [{ sym: "MU" }, { sym: "AMD" }, { sym: "INTC" }, { sym: "ASML" }, { sym: "AVGO" }, { sym: "TSM" }, { sym: "NVDA" }],
+    footnote: "추적 유니버스에 수록된 상장 종목 실측 기준 — 샌디스크(SNDK)는 유니버스에 없어 제외" },
+];
+
+function leadBoards() {
+  const out = [];
+  ((DATA && DATA.heatmap && DATA.heatmap.groups) || []).forEach(g => out.push({ key: g.key, title: g.title, subtitle: g.subtitle || "", kind: "heat", group: g }));
+  LEAD_COMPARE_BOARDS.forEach(b => out.push(Object.assign({ kind: "compare" }, b)));
+  return out;
+}
+function leadBoardKey() {
+  const boards = leadBoards();
+  if (boards.some(b => b.key === state.leadBoard)) return state.leadBoard;
+  return boards.length ? boards[0].key : "";
+}
+function leadMarketOf(sym) { return /\.(KS|KQ)$/i.test(String(sym || "")) ? "KR" : "US"; }
+
+// 25차: 고점 대비 하락률 — DATA.daily 일간 종가(mergeUniverseDaily 로 유니버스 292종목도 합쳐짐)의 최근 252거래일(1년)을 쓴다.
+// 252개가 안 되는 종목은 있는 만큼(보유 기간 전체)만 사용하고, 2개 미만이면 지어내지 않고 null.
+function leadDrawdownOf(sym) {
+  if (!sym) return null;
+  if (Object.prototype.hasOwnProperty.call(leadDdCache, sym)) return leadDdCache[sym];
+  const daily = (DATA && DATA.daily) || {};
+  const mkt = leadMarketOf(sym);
+  const dates = ((daily.dates || {})[mkt]) || [];
+  const arr = ((daily.closes || {})[sym]) || null;
+  let res = null;
+  if (arr && arr.length) {
+    const pts = [];
+    for (let i = arr.length - 1; i >= 0 && pts.length < 252; i--) {
+      if (isNum(arr[i])) pts.push({ d: dates[i] || "", v: arr[i] });
+    }
+    pts.reverse();
+    if (pts.length >= 2) {
+      let hi = -Infinity, hiD = "";
+      pts.forEach(p => { if (p.v > hi) { hi = p.v; hiD = p.d; } });
+      const last = pts[pts.length - 1].v;
+      if (hi > 0) res = { dd: (last / hi - 1) * 100, high: hi, highDate: hiD, price: last, n: pts.length };
+    }
+  }
+  leadDdCache[sym] = res;
+  return res;
+}
+
+// 한 보드의 막대 행 모델 — 값이 없는 항목은 지어내지 않고 건너뛴다. 내림차순 정렬.
+// 각 행은 기간별 수익률(r.ret)과 52주 고점 대비 하락률(r.dd)을 함께 들고 있어 신호·툴팁이 같은 실측값을 쓴다.
+function leadRowModel(board, metric, period) {
+  const rows = [];
+  if (board.kind === "heat") {
+    ((board.group && board.group.tiles) || []).forEach(t => {
+      let ddv = null, ddNote = "";
+      if (t.symbol) { const d = leadDrawdownOf(t.symbol); if (d) ddv = d.dd; }
+      else if ((t.members || []).length) {
+        const vals = t.members.map(s => { const d = leadDrawdownOf(s); return d ? d.dd : null; }).filter(isNum);
+        if (vals.length && vals.length === t.members.length) { ddv = vals.reduce((a, b) => a + b, 0) / vals.length; ddNote = "구성 " + vals.length + "종목 동일가중 평균"; }
+      }
+      const rets = t.ret || {};
+      const v = metric === "dd" ? ddv : rets[period];
+      if (!isNum(v)) return;
+      rows.push({
+        id: "hm:" + board.key + ":" + t.key, boardKey: board.key, key: t.key, groupKey: board.key,
+        kind: t.kind || "sector", sym: t.symbol || null, members: t.members || [], tile: t, ret: rets,
+        name: t.label, sub: t.symbol ? displaySym(t.symbol) : (t.sub || ((t.members || []).length + "종목")),
+        value: v, dd: isNum(ddv) ? ddv : null, ddNote: ddNote, metric: metric, period: period,
+      });
+    });
+  } else {
+    (board.items || []).forEach(def => {
+      const it = BY_SYMBOL[def.sym];
+      if (!it) return;
+      let ddv = null;
+      const d = leadDrawdownOf(def.sym);
+      if (d) ddv = d.dd;
+      else if (isNum(it.drawdown)) ddv = it.drawdown;
+      const v = metric === "dd" ? ddv : (it.ret ? it.ret[period] : null);
+      if (!isNum(v)) return;
+      rows.push({
+        id: "cmp:" + board.key + ":" + def.sym, boardKey: board.key, key: def.sym, groupKey: null,
+        kind: it.kind === "etf" ? "etf" : "stock", sym: def.sym, members: [], it: it, ret: it.ret || {},
+        name: def.label || stockName(it), sub: displaySym(def.sym),
+        value: v, dd: isNum(ddv) ? ddv : null, ddNote: "", metric: metric, period: period,
+      });
+    });
+  }
+  rows.sort((a, b) => b.value - a.value);
+  return rows;
+}
+
+// 25차: 행에 붙을 신호 키 목록 — 실제 값이 임계값을 넘을 때만
+function leadRowSignals(r) {
+  const th = leadSignalThresholds(r.period);
+  const out = [];
+  if (isNum(r.dd)) {
+    if (r.dd >= th.high) out.push("high");
+    if (r.dd <= th.deep) out.push("deep");
+  }
+  const pv = r.ret ? r.ret[r.period] : null;
+  if (isNum(pv)) {
+    if (pv >= th.up) out.push("up");
+    if (pv <= th.down) out.push("down");
+  }
+  return out;
+}
+function leadSignalMeta(key) { return LEAD_SIGNALS.filter(s => s.key === key)[0] || null; }
+function leadSignalReason(key, r) {
+  const th = leadSignalThresholds(r.period);
+  if (key === "high") return "고점 대비 " + fmtPct(r.dd, 1) + " ≥ -2.0%";
+  if (key === "deep") return "고점 대비 " + fmtPct(r.dd, 1) + " ≤ -25.0%";
+  const pv = r.ret ? r.ret[r.period] : null;
+  if (key === "up") return PERIOD_LABEL[r.period] + " " + fmtPct(pv, 1) + " ≥ +" + th.up.toFixed(1) + "%";
+  return PERIOD_LABEL[r.period] + " " + fmtPct(pv, 1) + " ≤ -" + Math.abs(th.down).toFixed(1) + "%";
+}
+
+function leadBoardSubtitle(board) {
+  if (board.kind !== "heat") return board.footnote || "";
+  // 데이터(market_data.json)의 히트맵 설명은 예전 '타일' 문구라 화면에는 '막대'로 바꿔 보여 준다.
+  return String(board.subtitle || "").replace(/타일/g, "막대");
+}
+
+// 25차: 툴팁 — 이름·티커 + 지금 지표(색 점 강조, 소수 3자리) + 기간별 수익률 + 고점 대비 + 현재가/최근 1년 최고
+function leadTipHtml(rw) {
+  const metric = rw.metric === "dd" ? "dd" : "ret";
+  const p = rw.period;
+  const it = rw.sym ? BY_SYMBOL[rw.sym] : null;
+  const ret = rw.tile ? (rw.tile.ret || {}) : ((it && it.ret) || {});
+  const dot = v => (pctCls(v) === "up" ? "#f43f5e" : pctCls(v) === "down" ? "#60a5fa" : "#94a3b8");
+  let html = '<div class="ft-title">' + esc(rw.name) +
+    (rw.sym ? ' <span class="ft-tag">' + esc(displaySym(rw.sym)) + "</span>" : "") +
+    (rw.tile && rw.tile.tag ? ' <span class="ft-tag">' + esc(rw.tile.tag) + "</span>" : "") +
+    (!rw.sym && rw.sub ? ' <span class="ft-tag">' + esc(rw.sub) + "</span>" : "") + "</div>";
+  html += '<div class="ft-row lead-ft-now"><i style="background:' + dot(rw.value) + '"></i><span>' + (metric === "dd" ? "고점 대비 하락률" : esc(PERIOD_LABEL[p]) + " 수익률") +
+    '</span><b class="num ' + pctCls(rw.value) + '">' + fmtPct(rw.value, 3) + "</b></div>";
+  const sigs = leadRowSignals(rw);
+  sigs.forEach(k => {
+    const sm = leadSignalMeta(k);
+    if (sm) html += '<div class="ft-row lead-ft-sig"><span>' + sm.emoji + " " + esc(sm.label) + '</span><b class="num">' + esc(leadSignalReason(k, rw)) + "</b></div>";
+  });
+  RET_KEYS.forEach(k => {
+    if (metric === "ret" && k === p) return;
+    const v = ret[k];
+    if (!isNum(v)) return;
+    html += '<div class="ft-row"><span>' + PERIOD_LABEL[k] + ' 수익률</span><b class="num ' + pctCls(v) + '">' + fmtPct(v, 2) + "</b></div>";
+  });
+  if (metric !== "dd") {
+    let ddv = null, ddTxt = "";
+    if (rw.sym) { const d = leadDrawdownOf(rw.sym); ddv = d ? d.dd : (it && isNum(it.drawdown) ? it.drawdown : null); }
+    else if ((rw.members || []).length) {
+      const vals = rw.members.map(s => { const d = leadDrawdownOf(s); return d ? d.dd : null; }).filter(isNum);
+      if (vals.length && vals.length === rw.members.length) { ddv = vals.reduce((a, b) => a + b, 0) / vals.length; ddTxt = " (구성 평균)"; }
+    }
+    if (isNum(ddv)) html += '<div class="ft-row"><span>고점 대비 하락률' + ddTxt + '</span><b class="num ' + pctCls(ddv) + '">' + fmtPct(ddv, 2) + "</b></div>";
+  }
+  if (rw.sym) {
+    const cur = it ? it.currency : (leadMarketOf(rw.sym) === "KR" ? "KRW" : "USD");
+    const price = it && isNum(it.price) ? it.price : ((() => { const d = leadDrawdownOf(rw.sym); return d ? d.price : null; })());
+    if (isNum(price)) html += '<div class="ft-row"><span>현재가</span><b class="num">' + priceTxt(price, cur) + "</b></div>";
+    const d = leadDrawdownOf(rw.sym);
+    if (d) html += '<div class="ft-row"><span>최근 1년 최고</span><b class="num">' + priceTxt(d.high, cur) + ' <span class="note">' + esc(d.highDate) + "</span></b></div>";
+  }
+  let note = "";
+  if (rw.kind === "sector" && rw.sym) note = "대표 ETF " + displaySym(rw.sym) + " 1종목의 실제 종가 기준" + ((rw.members || []).length ? " · 대표 종목 " + rw.members.length + "개는 예시" : "");
+  else if (rw.kind === "etf") note = "ETF " + displaySym(rw.sym) + " 실제 종가 기준";
+  else if (rw.kind === "stock") note = "종목 실제 종가 기준";
+  else if ((rw.members || []).length) {
+    const names = rw.members.map(s => (BY_SYMBOL[s] ? stockName(BY_SYMBOL[s]) : displaySym(s))).join("·");
+    note = "구성 " + rw.members.length + "종목(" + names + ") 동일가중 평균" + (metric === "dd" || /평균/.test(rw.ddNote || "") ? " · 고점 대비는 종목별 하락률 평균" : "");
+  }
+  if (metric === "dd") note += (note ? " · " : "") + "최근 1년(252거래일) 최고 종가 대비 현재가";
+  if (note) html += '<div class="ft-note">' + esc(note) + "</div>";
+  return html;
+}
+
+// 25차: 막대 한 줄 — 가운데 0% 기준선, 양의 값은 오른쪽(빨강), 음의 값은 왼쪽(파랑), 막대 끝에 소수 2자리 라벨
+function leadBarRowHtml(r, maxAbs, period) {
+  const v = r.value;
+  const ratio = Math.max(0, Math.min(1, Math.abs(v) / (maxAbs || 1)));
+  const w = v === 0 ? 0 : Math.max(1.6, ratio * 100);
+  const cls = pctCls(v);
+  const label = fmtPct(v, 2);
+  const unit = r.metric === "dd" ? "고점 대비 하락률" : PERIOD_LABEL[period] + " 수익률";
+  const bar = '<span class="ldb-bar ' + cls + '" style="width:' + w.toFixed(2) + '%"></span>';
+  const val = '<span class="ldb-val ' + cls + ' num">' + label + "</span>";
+  const left = v < 0 ? val + bar : "";
+  const right = v >= 0 ? bar + val : "";
+  const sigs = leadRowSignals(r);
+  const sigHtml = sigs.length ? '<span class="ldb-sigs">' + sigs.map(k => {
+    const sm = leadSignalMeta(k);
+    return sm ? '<span class="ldb-sig ' + sm.cls + '">' + sm.emoji + " " + esc(sm.label) + "</span>" : "";
+  }).join("") + "</span>" : "";
+  return '<button type="button" class="ldb-row' + (sigs.length ? " has-sig" : "") + '" role="listitem" data-action="lead-row" data-lead-id="' + esc(r.id) + '" data-signals="' + esc(sigs.join(" ")) + '" aria-label="' +
+    esc(r.name + " " + r.sub + " " + unit + " " + label + (sigs.length ? " · " + sigs.map(k => { const sm = leadSignalMeta(k); return sm ? sm.label : k; }).join(", ") : "")) + '">' +
+    '<span class="ldb-name"><span class="ldb-name-line"><span class="ldb-label">' + esc(r.name) + '</span><span class="ldb-sub num">' + esc(r.sub) + "</span></span>" + sigHtml + "</span>" +
+    '<span class="ldb-track"><span class="ldb-zero" aria-hidden="true"></span>' +
+      '<span class="ldb-half ldb-half-l">' + left + "</span>" +
+      '<span class="ldb-half ldb-half-r">' + right + "</span>" +
+    "</span></button>";
+}
+
+function leadBarsCardHtml() {
+  if (!DATA) return "";
+  const boards = leadBoards();
+  const bk = leadBoardKey();
+  const board = boards.filter(b => b.key === bk)[0];
+  if (!board) return "";
+  const metric = state.leadMetric === "dd" ? "dd" : "ret";
+  const period = RET_KEYS.indexOf(state.leadPeriod) >= 0 ? state.leadPeriod : "d1";
+  const rows = leadRowModel(board, metric, period);
+  LEAD_REG = {};
+  rows.forEach(r => { LEAD_REG[r.id] = r; });
+  // 25차: 신호별 건수(필터와 무관하게 보드 전체 기준) + 선택한 신호만 추려 막대로 그린다
+  const sigCount = { high: 0, up: 0, down: 0, deep: 0 };
+  const rowSigs = {};
+  rows.forEach(r => { const s = leadRowSignals(r); rowSigs[r.id] = s; s.forEach(k => { sigCount[k] += 1; }); });
+  const sigFilter = LEAD_SIGNALS.some(s => s.key === state.leadSignal) ? state.leadSignal : "all";
+  const shown = sigFilter === "all" ? rows : rows.filter(r => rowSigs[r.id].indexOf(sigFilter) >= 0);
+  const maxAbs = shown.reduce((m, r) => Math.max(m, Math.abs(r.value)), 0) || 1;
+  const metricSeg = LEAD_METRICS.map(x => '<button type="button" class="' + (metric === x.key ? "active" : "") + '" role="tab" aria-selected="' + (metric === x.key ? "true" : "false") + '" data-action="lead-metric" data-val="' + x.key + '">' + esc(x.label) + "</button>").join("");
+  const boardSeg = boards.map(b => '<button type="button" class="' + (bk === b.key ? "active" : "") + '" role="tab" aria-selected="' + (bk === b.key ? "true" : "false") + '" data-action="lead-board" data-val="' + esc(b.key) + '">' + esc(b.title) + "</button>").join("");
+  const periodSeg = metric === "ret"
+    ? '<div class="lead-control-block"><span class="toolbar-label">기간</span><div class="seg seg-sm lead-period-seg" role="tablist" aria-label="주도주 기간">' +
+      RET_KEYS.map(k => '<button type="button" class="' + (period === k ? "active" : "") + '" role="tab" aria-selected="' + (period === k ? "true" : "false") + '" data-action="lead-period" data-val="' + k + '">' + PERIOD_LABEL[k] + "</button>").join("") + "</div></div>"
+    : '<div class="lead-control-block"><span class="lead-dd-chip">📉 최근 52주(1년 거래일) 최고가 대비 현재가</span></div>';
+  const metricWord = metric === "dd" ? "고점 대비 하락률" : PERIOD_LABEL[period] + " 수익률";
+  // 신호 필터 칩 바 — 전체 · 신고가 · 급등 · 급락 · 낙폭과대 (각 건수 배지)
+  const sigChips = '<button type="button" class="lead-sig-chip' + (sigFilter === "all" ? " active" : "") + '" data-action="lead-signal" data-val="all" aria-pressed="' + (sigFilter === "all" ? "true" : "false") + '">전체 <b class="num">' + rows.length + "</b></button>" +
+    LEAD_SIGNALS.map(s => '<button type="button" class="lead-sig-chip ' + s.cls + (sigFilter === s.key ? " active" : "") + '" data-action="lead-signal" data-val="' + s.key + '" aria-pressed="' + (sigFilter === s.key ? "true" : "false") + '">' + s.emoji + " " + esc(s.label) + ' <b class="num">' + sigCount[s.key] + "</b></button>").join("");
+  // 한 줄 자동 시장 요약 — 실측 값에서 바로 계산 (강세 1위 · 약세 1위 / 하락률 보기에서는 선방·낙폭 1위 / 신고가 근접 N곳)
+  let summaryChips = "";
+  if (rows.length) {
+    const top = rows[0], bot = rows[rows.length - 1];
+    if (metric === "dd") {
+      summaryChips += '<span class="lead-sum-chip">🛡️ 선방 1위 <b>' + esc(top.name) + ' <span class="num ' + pctCls(top.value) + '">' + fmtPct(top.value, 1) + "</span></b></span>";
+      if (rows.length > 1) summaryChips += '<span class="lead-sum-chip">📉 낙폭 최대 <b>' + esc(bot.name) + ' <span class="num ' + pctCls(bot.value) + '">' + fmtPct(bot.value, 1) + "</span></b></span>";
+    } else {
+      summaryChips += '<span class="lead-sum-chip up">🔥 강세 1위 <b>' + esc(top.name) + ' <span class="num">' + fmtPct(top.value, 1) + "</span></b></span>";
+      if (rows.length > 1) summaryChips += '<span class="lead-sum-chip ' + (bot.value < 0 ? "down" : "flat") + '">' + (bot.value < 0 ? "🧊 약세 1위" : "▽ 최하위") + ' <b>' + esc(bot.name) + ' <span class="num">' + fmtPct(bot.value, 1) + "</span></b></span>";
+    }
+    if (sigCount.high > 0) summaryChips += '<span class="lead-sum-chip sig-high">🆕 신고가 근접 <b class="num">' + sigCount.high + "곳</b></span>";
+  }
+  const chartHtml = shown.length
+    ? '<div class="lead-chart wm-box" role="list" aria-label="' + esc(board.title + " " + metricWord + " 가로 막대") + '">' + shown.map(r => leadBarRowHtml(r, maxAbs, period)).join("") + "</div>"
+    : (rows.length
+      ? '<div class="empty-state lead-empty"><b>현재 해당 신호 종목 없음</b>' + esc((leadSignalMeta(sigFilter) || {}).label || "") + " 신호가 붙은 항목이 이 보드에 없습니다. 다른 신호나 보드를 골라 보세요.</div>"
+      : '<div class="empty-state"><b>표시할 실측 데이터가 없습니다</b>' + (board.kind === "compare" ? "전체 종목 데이터(data/universe.json)를 불러오면 표시됩니다." : "다른 보드나 기간을 선택해 보세요.") + "</div>");
+  const subTxt = leadBoardSubtitle(board);
+  const calcNote = metric === "dd"
+    ? "고점 대비 하락률 = 최근 1년(252거래일) 최고 종가 대비 현재 종가 — 모두 0% 이하라 왼쪽 파랑 막대만, 덜 빠진 순으로 표시합니다."
+    : "기간 수익률 = 실제 일간 종가 기준 — 값이 없는 종목은 표시하지 않습니다.";
+  const footParts = [subTxt, calcNote, leadSignalRuleText()].filter(Boolean).join(" · ");
+  return '<section class="card card-pad lead-card" aria-label="주도주 가로 막대">' +
+    '<div class="card-head lead-head"><div><h3 class="card-title">📊 주도주 가로 막대</h3>' +
+    '<p class="card-sub">가운데 0% 기준선에서 오른쪽 빨강 = 상승 · 왼쪽 파랑 = 하락(한국식) · 위에서부터 큰 값 내림차순. 막대를 누르면 상세가 열립니다.</p></div>' +
+    '<div class="seg seg-sm lead-metric-seg" role="tablist" aria-label="주도주 지표">' + metricSeg + "</div></div>" +
+    '<div class="lead-controls">' +
+      '<div class="lead-control-block"><span class="toolbar-label">보드</span><div class="seg seg-sm lead-board-seg" role="tablist" aria-label="주도주 보드">' + boardSeg + "</div></div>" +
+      periodSeg +
+    "</div>" +
+    '<div class="lead-board-meta"><b class="lead-board-title">' + esc(board.title) + '</b><span class="badge badge-slate num">' + rows.length + '개 · ' + esc(metricWord) + '</span><span class="lead-sig-note note">급등·급락 신호는 선택 기간(' + esc(PERIOD_LABEL[period]) + ') 기준</span></div>' +
+    (summaryChips ? '<div class="lead-summary" aria-label="한 줄 시장 요약">' + summaryChips + "</div>" : "") +
+    '<div class="lead-sigbar" role="group" aria-label="신호 필터"><span class="toolbar-label">신호</span>' + sigChips + "</div>" +
+    chartHtml +
+    '<div class="lead-legend"><span class="lead-lg"><i class="lead-sw up" aria-hidden="true"></i>상승 · 오른쪽 빨강</span><span class="lead-lg"><i class="lead-sw down" aria-hidden="true"></i>하락 · 왼쪽 파랑</span>' +
+      '<span class="note">· 가운데 세로선 = 0% · 막대 길이는 가장 큰 절대값 기준 비례 · 값은 소수 2자리, 터치·호버 툴팁은 소수 3자리</span></div>' +
+    '<p class="lead-foot note">' + esc(footParts) + '</p>' +
+    (state.heatDrill ? '<div id="lead-drill">' + heatDrillHtml() + "</div>" : "") +
+    "</section>";
+}
+
 function moversSubviewHtml() {
   if (!DATA) return "";
   const mvUniverse = UNIVERSE.filter(it => {
@@ -2566,23 +2905,23 @@ function moversSubviewHtml() {
     '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-up">▲ 상승 Top 10</span></h4><div class="mover-list">' + top10.map((it, i) => moverRow(it, i, true)).join("") + "</div></div>" +
     '<div class="card card-pad"><h4 class="card-title" style="margin-bottom:6px"><span class="badge badge-down">▼ 하락 Top 10</span></h4><div class="mover-list">' + bottom10.map((it, i) => moverRow(it, i, false)).join("") + "</div></div>" +
     "</div>";
-  return '<section class="card card-pad" aria-label="오늘의 주도주">' + moversHead + moversHtml + "</section>";
+  return '<div class="subview-stack">' + leadBarsCardHtml() + '<section class="card card-pad" aria-label="주도주">' + moversHead + moversHtml + "</section></div>";
 }
 
 /* ==========================================================================
-   ② 섹터·종목 — 시장·섹터 히트맵 · 오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도
+   ② 섹터·종목 — 섹터 순환매(RRG) · 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도
    ========================================================================== */
 function renderSector() {
   const el = $("#tab-sector");
   if (!DATA) return;
   if (typeof floatTipHideAll === "function") floatTipHideAll();
   const sub = ensureSub("sector");
-  const subDesc = sub === "heatmap" ? "타일 색은 선택한 기간의 등락률 — 빨강은 상승, 파랑은 하락(한국식). 타일을 누르면 해당 섹터·종목을 자세히 봅니다."
-    : sub === "movers" ? "미국 대형주 + 국내 대표주 + 추적 ETF의 상승·하락 주도주 Top 10 — 종목을 누르면 상세가 열립니다."
+  const subDesc = sub === "heatmap" ? "섹터 순환매 — RRG 4사분면 지도로 지금 주도·쉬는 중·반등 준비·소외 섹터를 보고, 바통 터치 타임라인으로 월별 1위 교대를 봅니다. 섹터 가로 막대는 '주도주' 탭에 있습니다."
+    : sub === "movers" ? "미국 11개 섹터 · 반도체·빅테크 · 한국 대표 업종과 주요 지수 ETF · 빅테크 · 반도체주를 0% 기준 양방향 가로 막대로 비교하고, 상승·하락 주도주 Top 10을 봅니다."
     : sub === "screener" ? "미국 대형주·ETF와 국내 대표주·ETF " + UNIVERSE.length + "개를 기간 수익률·RSI·52주 신고가 근접 조건으로 골라 보세요."
     : sub === "scatter" ? "연환산 변동성(X)과 1년 수익률(Y)을 한 지도에서 비교해 고수익·저변동 우량 영역을 찾습니다."
     : "2~4개 종목을 골라 시작값을 100으로 맞춘 정규화 수익률을 겹쳐 보고, 핵심 지표를 나란히 비교합니다.";
-  const right = sub === "heatmap" ? heatmapPeriodSegHtml() : sub === "screener" ? screenerViewSegHtml() : "";
+  const right = sub === "screener" ? screenerViewSegHtml() : "";
   el.innerHTML =
     '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("sector", sub)) + "</h1>" +
     '<p class="page-sub">' + esc(subDesc) + "</p></div>" +
@@ -2602,17 +2941,8 @@ function renderScreener() { renderSector(); }
 function renderCompare() { renderSector(); }
 
 /* ==========================================================================
-   ③ 시장 · 섹터 히트맵 데이터 헬퍼
+   ③ 시장 · 섹터 데이터 헬퍼 (25차: 타일 그룹은 '주도주' 탭 가로 막대로 이동 — 여기에는 섹터 상세 드릴다운 헬퍼만 남긴다)
    ========================================================================== */
-function heatColor(v, period) {
-  if (!isNum(v)) return { bg: "#f1f5f9", fg: "#64748b" };
-  const scale = HEAT_SCALE[period] || 10;
-  const t = Math.min(1, Math.abs(v) / scale);
-  if (Math.abs(v) < 0.0001) return { bg: "#f8fafc", fg: "#475569" };
-  if (v > 0) return { bg: "hsl(2 76% " + (96 - t * 46).toFixed(0) + "%)", fg: t > 0.55 ? "#ffffff" : "#7f1d1d" };
-  return { bg: "hsl(221 76% " + (96 - t * 45).toFixed(0) + "%)", fg: t > 0.55 ? "#ffffff" : "#1e3a8a" };
-}
-
 function setupHeatmapData() {
   return (DATA && DATA.heatmap) || { groups: [] };
 }
@@ -2626,85 +2956,14 @@ function findHeatTile(groupKey, tileKey) {
   return null;
 }
 
-function heatmapGroupKey() {
-  const hm = setupHeatmapData();
-  const keys = (hm.groups || []).map(g => g.key);
-  if (state.heatGroup === "all") return "all";
-  return keys.indexOf(state.heatGroup) >= 0 ? state.heatGroup : "all";
-}
-
-function heatmapPeriodSegHtml() {
-  const p = state.heatPeriod;
-  return '<div class="seg" role="tablist" aria-label="히트맵 기간">' +
-    RET_KEYS.map(k => '<button type="button" class="' + (p === k ? "active" : "") + '" data-action="set-period" data-set="heatPeriod" data-val="' + k + '">' + PERIOD_LABEL[k] + "</button>").join("") +
-    "</div>";
-}
-
-// 24차: 히트맵 그룹 펼침 상태 — '전체' 보기에서 미국 11개 섹터만 기본 펼침, 반도체·빅테크 / 한국 대표 업종은 기본 접힘
-function heatGroupOpen(key) {
-  if (state.heatOpen && Object.prototype.hasOwnProperty.call(state.heatOpen, key)) return !!state.heatOpen[key];
-  return key === "us_sectors";
-}
-function heatGroupTilesHtml(g, p, pLabel) {
-  const tiles = (g.tiles || []).map(t => {
-    const v = t.ret ? t.ret[p] : null;
-    const col = heatColor(v, p);
-    const active = state.heatDrill && state.heatDrill.groupKey === g.key && state.heatDrill.tileKey === t.key;
-    const kindLabel = t.kind === "stock" ? "종목" : t.kind === "etf" ? "ETF" : (t.market === "KR" ? "업종" : "섹터");
-    return '<button type="button" class="heatmap-tile' + (active ? " active" : "") + '" data-action="heat-tile" data-group="' + esc(g.key) + '" data-key="' + esc(t.key) + '" data-kind="' + esc(t.kind) + '" data-symbol="' + esc(t.symbol || "") + '" ' +
-      'style="background:' + col.bg + ';color:' + col.fg + '" aria-label="' + esc(t.label + " " + pLabel + " " + fmtPct(v)) + '">' +
-      '<span class="ht-label">' + esc(t.label) + '</span>' +
-      '<span><span class="ht-ret">' + fmtPct(v) + '</span> ' +
-      '<span class="ht-sub" style="display:block">' + esc(kindLabel) + (t.count ? " · " + t.count + "종목" : "") + " · " + esc(t.sub || "") + "</span></span></button>";
-  }).join("");
-  return '<div class="tiles">' + tiles + "</div>";
-}
-function heatAccordionHtml(g, body) {
-  const open = heatGroupOpen(g.key);
-  const n = (g.tiles || []).length;
-  return '<section class="card card-pad heatmap-group heat-acc' + (open ? " open" : " collapsed") + '" aria-label="' + esc(g.title) + '">' +
-    '<button type="button" class="heat-acc-head" data-action="heat-acc" data-val="' + esc(g.key) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="heat-acc-body-' + esc(g.key) + '" aria-label="' + esc(g.title + (open ? " 접기" : " 펼치기")) + '">' +
-      '<span class="heat-acc-main"><span class="card-title heat-acc-title">' + esc(g.title) + "</span>" +
-      '<span class="card-sub heat-acc-sub">' + esc(g.subtitle || "") + "</span></span>" +
-      '<span class="heat-acc-side"><span class="badge badge-slate num">' + n + '개 타일</span>' +
-      '<span class="heat-acc-toggle">' + (open ? "▴ 접기" : "▾ 펼치기") + "</span></span></button>" +
-    '<div class="heat-acc-body" id="heat-acc-body-' + esc(g.key) + '"' + (open ? "" : " hidden") + ">" + body + "</div></section>";
-}
-
+// 16차: 화면 상단에 🔄 섹터 로테이션 지도(RRG) + 4국면 요약, 아래에 바통 터치 타임라인
+// 25차: 히트맵 타일(미국 11개 섹터 · 반도체·빅테크 · 한국 대표 업종)은 주도주 탭의 가로 막대로 옮겼다.
+//      이 화면(섹터 순환매)에는 RRG 4사분면 · 4국면 요약 · 바통 터치 타임라인만 남긴다.
 function heatmapSubviewHtml() {
   if (!DATA) return "";
-  const hm = setupHeatmapData();
-  const p = state.heatPeriod;
-  const pLabel = PERIOD_LABEL[p];
-  const gk = heatmapGroupKey();
-
-  const groupHtmlByKey = {}, accHtmlByKey = {};
-  (hm.groups || []).forEach(g => {
-    const body = heatGroupTilesHtml(g, p, pLabel);
-    groupHtmlByKey[g.key] = '<section class="card card-pad heatmap-group" aria-label="' + esc(g.title) + '">' +
-      '<div class="card-head"><div><h2 class="card-title">' + esc(g.title) + "</h2>" +
-      '<p class="card-sub">' + esc(g.subtitle || "") + "</p></div>" +
-      '<span class="badge badge-slate num">' + pLabel + " 기준</span></div>" +
-      body + "</section>";
-    // 24차: '전체' 보기에서는 그룹 제목을 아코디언 헤더로 — 미국 11개 섹터만 기본 펼침
-    accHtmlByKey[g.key] = heatAccordionHtml(g, body);
-  });
-  // 11차: 히트맵 그룹(전체 / 미국 11개 섹터 / 반도체·빅테크 / 한국 대표 업종)은 히트맵 하위 뷰 안의 그룹 선택 칩으로 고른다.
-  const groupBtns = [{ key: "all", title: "전체" }].concat((hm.groups || []).map(g => ({ key: g.key, title: g.title })))
-    .map(g => '<button type="button" class="' + (gk === g.key ? "active" : "") + '" data-action="heat-group" data-val="' + esc(g.key) + '">' + esc(g.title) + "</button>").join("");
-  const blocks = gk === "all"
-    ? (hm.groups || []).map(g => accHtmlByKey[g.key]).join("")
-    : (groupHtmlByKey[gk] || '<div class="empty-state"><b>이 히트맵 그룹의 데이터가 없습니다</b>다른 그룹을 선택해 보세요.</div>');
-
-  // 16차: 히트맵 화면 상단에 🔄 섹터 로테이션 지도(RRG) + 4국면 요약, 맨 아래에 바통 터치 타임라인
   return '<div class="subview-stack">' +
     rotRotationTopHtml() +
-    '<div class="heatmap-groupbar"><span class="toolbar-label">그룹</span><div class="seg seg-sm" role="tablist" aria-label="히트맵 그룹">' + groupBtns + "</div></div>" +
-    '<div class="heatmap-legend"><span>하락</span><span class="heat-legend-bar" aria-hidden="true"></span><span>상승</span>' +
-    '<span class="note">· 색 농도는 절대 등락폭에 비례 (0% 근처는 옅은 회색)</span>' +
-    '<span class="note">· 기준 ' + esc(kst(hm.asOf || ((DATA.leaders || {}).asOf))) + " KST</span></div>" +
-    '<div id="heatmap-drill">' + heatDrillHtml() + "</div>" +
-    blocks +
+    '<div class="rot-asof note">섹터 순환매 기준일 ' + esc(kst((DATA.heatmap || {}).asOf || (DATA.leaders || {}).asOf)) + ' KST · 일간 종가에서 브라우저가 직접 계산 (추가 외부 호출 0건)</div>' +
     rotTimelineCardHtml() +
     "</div>";
 }
@@ -3231,6 +3490,7 @@ function rotRrgSvg(m, focus) {
     '<defs><clipPath id="rot-plot-clip"><rect x="' + L + '" y="' + T + '" width="' + W + '" height="' + H + '" rx="10"/></clipPath></defs>' +
     '<g clip-path="url(#rot-plot-clip)">' + quadEls + "</g>" + gridX + gridY + center + marks + labels +
     '<rect x="' + L + '" y="' + T + '" width="' + W + '" height="' + H + '" rx="10" fill="none" stroke="#cbd5e1" stroke-width="1.2"/>' +
+    wmSvgLayer(VB, VB, { x: L + W / 2, y: T + H / 2, url: "tr", scale: 0.085, padL: L, padR: VB - R, padT: T, padB: VB - B }) +
     "</svg>";
 }
 
@@ -3603,7 +3863,23 @@ function tlShowAt(el, clientX, clientY) {
   floatTipShow(html, clientX, clientY);
   return true;
 }
-// 라인 차트(svg.lc-svg) · 타임라인 칸(data-tl-key) 공통 — 마우스 호버와 모바일 터치(탭 고정) 모두
+/* ------------------------------ 25차: 주도주 가로 막대 터치/호버 툴팁 ------------------------------ */
+// 모바일 터치: 첫 탭 = 툴팁 고정, 같은 막대를 다시 탭 = 상세 열기(데스크톱 클릭 = 상세).
+let leadTouchPrev = null;
+let leadTouchConsume = false;
+function leadHitFromEvent(ev) {
+  const t = ev.target;
+  if (!(t instanceof Element) || !t.closest) return null;
+  const el = t.closest("[data-lead-id]");
+  return el && el.closest(".lead-chart") ? el : null;
+}
+function leadShowAt(el, clientX, clientY) {
+  const rw = LEAD_REG[el.getAttribute("data-lead-id") || ""];
+  if (!rw) return false;
+  floatTipShow(leadTipHtml(rw), clientX, clientY);
+  return true;
+}
+// 라인 차트(svg.lc-svg) · 타임라인 칸(data-tl-key) · 주도주 막대(data-lead-id) 공통 — 마우스 호버와 모바일 터치(탭 고정) 모두
 let ftDocBound = false;
 function bindFloatTipEvents() {
   if (ftDocBound) return;
@@ -3614,6 +3890,8 @@ function bindFloatTipEvents() {
     if (lc) { lcShowAt(lc, ev.clientX, ev.clientY); return; }
     const tl = tlHitFromEvent(ev);
     if (tl) { lcClearChart(); floatTipHide(); tlShowAt(tl, ev.clientX, ev.clientY); return; }
+    const lr = leadHitFromEvent(ev);
+    if (lr) { lcClearChart(); leadShowAt(lr, ev.clientX, ev.clientY); return; }
     if (lcActive || floatTipVisible()) floatTipHideAll();
   });
   document.addEventListener("pointerdown", function (ev) {
@@ -3630,10 +3908,25 @@ function bindFloatTipEvents() {
       tlShowAt(tl, ev.clientX, ev.clientY);
       return;
     }
+    const lr = leadHitFromEvent(ev);
+    if (lr) {
+      lcClearChart();
+      if (ev.pointerType === "touch") {
+        const id = lr.getAttribute("data-lead-id") || "";
+        const same = !!(leadTouchPrev && leadTouchPrev.id === id && Date.now() - leadTouchPrev.ts < 6000);
+        leadTouchConsume = !same; // 첫 탭은 툴팁만, 같은 막대 두 번째 탭은 상세 열기
+        leadTouchPrev = { id: id, ts: Date.now() };
+        ftPinned = true;
+      }
+      leadShowAt(lr, ev.clientX, ev.clientY);
+      return;
+    }
+    leadTouchPrev = null;
     if (ftPinned) ftPinned = false;
     if (lcActive || floatTipVisible()) floatTipHideAll();
   });
   window.addEventListener("scroll", function () {
+    leadTouchPrev = null;
     if (ftPinned) ftPinned = false;
     if (lcActive || floatTipVisible()) floatTipHideAll();
   }, true);
@@ -3768,6 +4061,7 @@ function scatterChartHtml() {
   });
   s += '<text x="' + ((padL + W - padR) / 2) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">연환산 변동성 (리스크, %) →</text>';
   s += '<text x="14" y="' + ((padT + H - padB) / 2) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#475569" transform="rotate(-90 14 ' + ((padT + H - padB) / 2) + ')">1년 수익률 (%) →</text>';
+  s += wmSvgLayer(W, H, { padL: padL, padR: padR, padT: padT, padB: padB, url: "tr", scale: 0.10 });
   s += "</svg>";
   return s;
 }
@@ -4766,6 +5060,7 @@ function dtPriceSvg(series, it, showMA) {
     s += '<text x="' + dtX(idx, n).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + anchor + '" font-size="' + fs + '" fill="#94a3b8">' + esc(fmtX(series.dates[idx])) + "</text>";
   });
   s += dtCrosshair("price", "#4f46e5");
+  s += wmSvgLayer(W, H, { corner: true, padL: padL, padR: padR, padT: DT_PADT, padB: DT_PADB });
   s += "</svg>";
   return s;
 }
@@ -4792,6 +5087,7 @@ function dtVolSvg(series) {
   }
   s += '<path d="' + dtLinePath(series.volMA, yOf, n) + '" fill="none" stroke="#f59e0b" stroke-width="1.5" vector-effect="non-scaling-stroke"/>';
   s += dtCrosshair("vol", "#f59e0b");
+  s += wmSvgLayer(W, H, { corner: true, padL: padL, padR: padR, padT: DT_PADT, padB: DT_PADB });
   s += "</svg>";
   return s;
 }
@@ -4818,6 +5114,7 @@ function dtRsiSvg(series) {
   }
   s += '<text x="' + padL + '" y="' + (H - 5) + '" font-size="' + fs + '" font-weight="700" fill="#64748b">RSI(14)</text>';
   s += dtCrosshair("rsi", "#7c3aed");
+  s += wmSvgLayer(W, H, { corner: true, padL: padL, padR: padR, padT: DT_PADT, padB: DT_PADB });
   s += "</svg>";
   return s;
 }
@@ -5152,6 +5449,7 @@ function finBarsSvg(periods, currency, label, metric) {
     s += '<rect class="fin-hit" x="' + (padL + gw * i).toFixed(1) + '" y="' + padT + '" width="' + gw.toFixed(1) + '" height="' + plotH + '" fill="transparent" data-tip="' + esc(tip) + '"/>';
     s += "</g>";
   });
+  s += wmSvgLayer(W, H, { corner: true, padL: padL, padR: padR, padT: padT, padB: padB });
   s += "</svg>";
   return s;
 }
@@ -5719,41 +6017,207 @@ function gurusCardHtml() {
 }
 
 /* --- 📅 경제 · 실적 캘린더 --- */
+/* ------------------------------ 25차: 캘린더 보강 — 주간 보드 · 월간 달력 · 목록 · 2027 금리 결정 일정표 ------------------------------ */
+// 공식 발표로 확인한 일정만 수록한다(지어낸 날짜·이벤트 금지).
+// · 2027 중앙은행 금리 결정일 — 연준(Fed) FOMC · ECB · 한국은행 · 일본은행 공식 일정(표의 날짜 = 결정일, 회의 마지막 날)
+// · 2026.11~2027 증시 휴장일 — NYSE 공식 휴장일 캘린더 · KRX 휴장일(2027년 월력요항 · 거래소 규정)
+const CAL_CB_YEAR = 2027;
+const CAL_CB_BANKS = [
+  { key: "FOMC", label: "FOMC", sub: "미국", name: "미국 연준", agency: "연준", country: "미국", source: "미국 연준(federalreserve.gov) FOMC 회의 일정",
+    dates: [
+      ["2027-01-27", "1월 26~27일 회의"],
+      ["2027-03-17", "3월 16~17일 회의 · 경제전망·점도표"],
+      ["2027-04-28", "4월 27~28일 회의"],
+      ["2027-06-09", "6월 8~9일 회의 · 경제전망·점도표"],
+      ["2027-07-28", "7월 27~28일 회의"],
+      ["2027-09-15", "9월 14~15일 회의 · 경제전망·점도표"],
+      ["2027-10-27", "10월 26~27일 전략회의 · 금리 결정 없음", "nodec"],
+      ["2027-11-17", "11월 16~17일 회의 · 경제전망·점도표"],
+    ] },
+  { key: "ECB", label: "ECB", sub: "유럽", name: "유럽중앙은행", agency: "ECB", country: "유럽", source: "ECB 통화정책회의 일정(ecb.europa.eu)",
+    dates: [
+      ["2027-02-04", "2월 3~4일 회의"], ["2027-03-18", "3월 17~18일 회의"], ["2027-04-29", "4월 28~29일 회의"],
+      ["2027-06-10", "6월 9~10일 회의"], ["2027-07-22", "7월 21~22일 회의"], ["2027-09-09", "9월 8~9일 회의"],
+      ["2027-10-28", "10월 27~28일 회의"], ["2027-12-16", "12월 15~16일 회의"],
+    ] },
+  { key: "BOK", label: "금통위", sub: "한국", name: "한국은행", agency: "한국은행", country: "한국", source: "한국은행 통화정책방향 결정회의 일정",
+    dates: [
+      ["2027-01-14", "통화정책방향 결정회의"], ["2027-02-25", "통화정책방향 결정회의"], ["2027-04-09", "통화정책방향 결정회의"],
+      ["2027-05-27", "통화정책방향 결정회의"], ["2027-07-15", "통화정책방향 결정회의"], ["2027-08-26", "통화정책방향 결정회의"],
+      ["2027-10-15", "통화정책방향 결정회의"], ["2027-11-25", "통화정책방향 결정회의"],
+    ] },
+  { key: "BOJ", label: "BOJ", sub: "일본", name: "일본은행", agency: "일본은행", country: "일본", source: "일본은행 금융정책결정회의 일정(boj.or.jp)",
+    dates: [
+      ["2027-01-22", "1월 21~22일 회의"], ["2027-03-18", "3월 17~18일 회의"], ["2027-04-28", "4월 27~28일 회의"],
+      ["2027-06-11", "6월 10~11일 회의"], ["2027-07-22", "7월 21~22일 회의"], ["2027-09-22", "9월 21~22일 회의"],
+      ["2027-10-29", "10월 28~29일 회의"], ["2027-12-17", "12월 16~17일 회의"],
+    ] },
+];
+// 한·미 증시 휴장일(공식): NYSE 공식 휴장일 캘린더 · KRX 휴장일. 2026.11~12 휴장일은 market_data.json 일간 거래일에서도 확인됨.
+const CAL_HOLIDAYS = [
+  { date: "2026-11-26", us: true, kr: false, name: "추수감사절" },
+  { date: "2026-12-25", us: true, kr: true, name: "성탄절" },
+  { date: "2026-12-31", us: false, kr: true, name: "연말 휴장일" },
+  { date: "2027-01-01", us: true, kr: true, name: "신정" },
+  { date: "2027-01-18", us: true, kr: false, name: "마틴 루터 킹 데이" },
+  { date: "2027-02-08", us: false, kr: true, name: "설 연휴" },
+  { date: "2027-02-09", us: false, kr: true, name: "설날 대체공휴일" },
+  { date: "2027-02-15", us: true, kr: false, name: "대통령의 날(워싱턴 생일)" },
+  { date: "2027-03-01", us: false, kr: true, name: "삼일절" },
+  { date: "2027-03-26", us: true, kr: false, name: "성금요일" },
+  { date: "2027-05-03", us: false, kr: true, name: "노동절 대체공휴일" },
+  { date: "2027-05-05", us: false, kr: true, name: "어린이날" },
+  { date: "2027-05-13", us: false, kr: true, name: "부처님오신날" },
+  { date: "2027-05-31", us: true, kr: false, name: "메모리얼 데이" },
+  { date: "2027-06-18", us: true, kr: false, name: "준틴스 데이(대체)" },
+  { date: "2027-07-05", us: true, kr: false, name: "독립기념일(대체)" },
+  { date: "2027-07-19", us: false, kr: true, name: "제헌절 대체공휴일" },
+  { date: "2027-08-16", us: false, kr: true, name: "광복절 대체공휴일" },
+  { date: "2027-09-06", us: true, kr: false, name: "노동절" },
+  { date: "2027-09-14", us: false, kr: true, name: "추석 연휴" },
+  { date: "2027-09-15", us: false, kr: true, name: "추석" },
+  { date: "2027-09-16", us: false, kr: true, name: "추석 연휴" },
+  { date: "2027-10-04", us: false, kr: true, name: "개천절 대체공휴일" },
+  { date: "2027-10-11", us: false, kr: true, name: "한글날 대체공휴일" },
+  { date: "2027-11-25", us: true, kr: false, name: "추수감사절" },
+  { date: "2027-12-24", us: true, kr: false, name: "성탄절(대체)" },
+  { date: "2027-12-27", us: false, kr: true, name: "성탄절 대체공휴일" },
+  { date: "2027-12-31", us: false, kr: true, name: "연말 휴장일" },
+];
+const CAL_CATS = [
+  { key: "all", label: "전체" },
+  { key: "event", label: "주요 이벤트" },
+  { key: "policy", label: "정책/통화" },
+  { key: "data", label: "지표" },
+  { key: "earnings", label: "실적" },
+  { key: "speech", label: "발언" },
+];
+const CAL_DOW_KO = ["일", "월", "화", "수", "목", "금", "토"];
+const CAL_VIEWS = [
+  { key: "week", label: "주간 보드" },
+  { key: "month", label: "월간 달력" },
+  { key: "list", label: "목록" },
+  { key: "rates", label: "2027 금리 결정" },
+];
+
+function calPad2(n) { return String(n).padStart(2, "0"); }
+function calDayMs(key) { return Date.parse(key + "T00:00:00Z"); }
+function calAddDays(key, n) { return new Date(calDayMs(key) + n * 86400000).toISOString().slice(0, 10); }
+function calWeekStartOf(key) { const dow = new Date(calDayMs(key)).getUTCDay(); return calAddDays(key, -((dow + 6) % 7)); }
+function calFmtMd(key) { const p = String(key).split("-"); return Number(p[1]) + "/" + Number(p[2]); }
+function calFmtLong(key) { const p = String(key).split("-"); const dow = CAL_DOW_KO[new Date(calDayMs(key)).getUTCDay()]; return p[0] + "." + Number(p[1]) + "." + Number(p[2]) + "(" + dow + ")"; }
+function calHolidaysOn(key) { return CAL_HOLIDAYS.filter(h => h.date === key); }
+function calHolidayWho(h) { return h.us && h.kr ? "미국·한국" : (h.us ? "미국" : "한국"); }
+function calStarsTxt(n) { return n >= 3 ? "★★★" : n === 2 ? "★★" : "★"; }
+
+// 이벤트 카테고리 — 캘린더 실데이터의 제목·구분을 규칙으로 매핑한다(지어낸 분류 없음)
+function calCategoryOf(ev) {
+  if (!ev) return "data";
+  if (ev.src === "earnings") return "earnings";
+  const t = String(ev.title || "");
+  if (/금리 결정 없음|전략 회의|전략회의/.test(t)) return "policy";
+  if (/금리 결정|기준금리/.test(t)) return "event";
+  if (/의사록|FOMC|연준|금통위|통화정책|ECB|BOJ|일본은행|한국은행/.test(t)) return "policy";
+  if (/발언|기자회견|연설|강연|파월|총재/.test(t)) return "speech";
+  if (/실적/.test(t)) return "earnings";
+  return "data";
+}
+// 중요도 별점: ★★★ 금리 결정 · 미국 CPI · 미국 고용보고서 / ★★ 그 외 주요(major) / ★ 참고 일정
+function calStarsOf(ev) {
+  const t = String(ev.title || "");
+  if (calCategoryOf(ev) === "event") return 3;
+  if (/미국 소비자물가\(CPI\)|미국 고용보고서/.test(t)) return 3;
+  if (ev.major) return 2;
+  return 1;
+}
+
+let calEventCache = null;
+// 캘린더에 표시하는 모든 일정 = market_data.json 캘린더 + (공식 확인) 2027 ECB·BOJ 등 금리 결정 + 추적 종목 실적 발표
+function calAllEvents() {
+  if (!DATA) return [];
+  const stamp = (DATA.updated_at || "") + "|" + ((DATA.calendar || []).length) + "|" + ((DATA.earnings || []).length);
+  if (calEventCache && calEventCache.stamp === stamp) return calEventCache.events;
+  const base = (DATA.calendar || []).filter(Boolean).map(ev => {
+    const ms = new Date(ev.at).getTime();
+    return Object.assign({}, ev, { src: "data", virtual: false, ms: ms, dateKey: kstKey(ms) });
+  });
+  const extra = [];
+  const hasNear = (dateKey, re) => base.concat(extra).some(x => x.title && re.test(x.title) && Math.abs(calDayMs(x.dateKey) - calDayMs(dateKey)) <= 2 * 86400000);
+  CAL_CB_BANKS.forEach(bank => {
+    const re = bank.key === "FOMC" ? /FOMC/ : bank.key === "BOK" ? /한국은행 기준금리/ : bank.key === "ECB" ? /ECB/ : /BOJ|일본은행/;
+    bank.dates.forEach(d => {
+      const date = d[0], note = d[1], flag = d[2] || "";
+      if (hasNear(date, re)) return; // market_data.json 에 이미 같은 회의가 있으면 중복으로 넣지 않는다
+      const noDec = flag === "nodec";
+      const title = noDec ? "FOMC 전략회의 (금리 결정 없음)" : (bank.key === "BOK" ? "한국은행 기준금리 결정" : bank.key + " 금리 결정");
+      extra.push({
+        id: "cb-" + bank.key.toLowerCase() + "-" + date.replace(/-/g, ""), title: title, country: bank.country, agency: bank.agency,
+        at: date + "T00:00:00+09:00", dateOnly: true, major: !noDec, note: note, sourceName: bank.source, sourceUrl: null,
+        src: "cb", virtual: true, cbKey: bank.key, ms: Date.parse(date + "T00:00:00+09:00"), dateKey: date,
+      });
+    });
+  });
+  (DATA.earnings || []).forEach(e => {
+    if (!e || !e.date) return;
+    const nm = e.name || e.symbol;
+    extra.push({
+      id: "earn-" + e.symbol + "-" + e.date,
+      title: nm + " 실적 발표" + (e.estimate ? " (추정)" : ""),
+      country: e.market === "KR" ? "한국" : "미국", agency: e.market === "KR" ? "국내 상장" : "미국 상장",
+      at: e.date + "T00:00:00+09:00", dateOnly: true, major: false,
+      note: e.estimate ? "발표일 추정" : "확정 일정",
+      src: "earnings", virtual: true, symbol: e.symbol, est: !!e.estimate,
+      ms: Date.parse(e.date + "T00:00:00+09:00"), dateKey: e.date,
+    });
+  });
+  const events = base.concat(extra).map(ev => { ev.category = calCategoryOf(ev); ev.stars = calStarsOf(ev); return ev; }).sort((a, b) => a.ms - b.ms);
+  calEventCache = { stamp: stamp, events: events };
+  return events;
+}
+
 function calEventsList() {
-  return (DATA.calendar || []).slice().sort((a, b) => new Date(a.at) - new Date(b.at));
+  return calAllEvents().slice().sort((a, b) => new Date(a.at) - new Date(b.at));
 }
 function shortCalLabel(ev) {
   const t = String(ev.title || "");
+  if (t.indexOf("FOMC 전략") >= 0) return "FOMC 전략회의";
   if (t.indexOf("FOMC 금리") >= 0) return "FOMC";
-  if (t.indexOf("의사록") >= 0) return "의사록";
-  if (t.indexOf("소비자물가(CPI)") >= 0) return "CPI";
-  if (t.indexOf("고용보고서") >= 0) return "고용";
-  if (t.indexOf("JOLTS") >= 0) return "구인";
+  if (t.indexOf("의사록") >= 0) return "FOMC 의사록";
+  if (t.indexOf("ECB") >= 0) return "ECB";
+  if (t.indexOf("BOJ") >= 0 || t.indexOf("일본은행") >= 0) return "BOJ";
+  if (t.indexOf("소비자물가(CPI)") >= 0) return "미국 CPI";
+  if (t.indexOf("고용보고서") >= 0) return "고용보고서";
+  if (t.indexOf("JOLTS") >= 0) return "JOLTS";
   if (t.indexOf("PCE") >= 0) return "PCE";
   if (t.indexOf("GDP") >= 0) return "GDP";
   if (t.indexOf("기준금리") >= 0) return "금통위";
-  if (t.indexOf("생산자물가") >= 0) return "생산자";
-  if (t.indexOf("소비자물가동향") >= 0) return "물가";
-  if (t.indexOf("소비자동향") >= 0) return "심리";
-  if (t.indexOf("기업경기") >= 0) return "기업";
-  if (t.indexOf("산업활동") >= 0) return "산업";
+  if (t.indexOf("생산자물가") >= 0) return "한국 PPI";
+  if (t.indexOf("소비자물가동향") >= 0) return "한국 CPI";
+  if (t.indexOf("소비자동향") >= 0) return "소비심리";
+  if (t.indexOf("기업경기") >= 0) return "기업경기";
+  if (t.indexOf("산업활동") >= 0) return "산업활동";
+  if (ev.src === "earnings") return String(t).replace(" 실적 발표 (추정)", "").replace(" 실적 발표", "") + " 실적";
   return t;
 }
 function calMonthList() {
   const out = [];
-  calEventsList().forEach(ev => {
-    const k = kstKey(new Date(ev.at).getTime()).slice(0, 7);
+  calAllEvents().forEach(ev => {
+    const k = ev.dateKey.slice(0, 7);
     if (out.indexOf(k) < 0) out.push(k);
   });
   return out.sort();
 }
-function calMatch(ev) {
+function calMatch(ev, ignoreCat) {
   const r = state.research;
+  if (!ignoreCat) {
+    const cat = CAL_CATS.some(c => c.key === r.calCat) ? r.calCat : "all";
+    if (cat !== "all" && ev.category !== cat) return false;
+  }
   if (r.calCountry !== "전체" && ev.country !== r.calCountry) return false;
-  if (r.calMajor && !ev.major) return false;
-  const tokens = r.calQuery.trim().split(/\s+/).map(norm).filter(Boolean);
+  if (r.calMajor && !(ev.stars >= 2)) return false;
+  const tokens = String(r.calQuery || "").trim().split(/\s+/).map(norm).filter(Boolean);
   if (!tokens.length) return true;
-  const hay = norm([ev.title, ev.agency, ev.country, ev.sourceName, ev.note, shortCalLabel(ev), ev.major ? "주요" : "참고", kstKey(new Date(ev.at).getTime())].join(" "));
+  const hay = norm([ev.title, ev.agency, ev.country, ev.sourceName, ev.note, shortCalLabel(ev), ev.major ? "주요" : "참고", ev.dateKey].join(" "));
   return tokens.every(t => hay.indexOf(t) >= 0 || (CAL_ALIASES[t] || []).some(a => hay.indexOf(norm(a)) >= 0));
 }
 function calMoveHtml(ev) {
@@ -5762,13 +6226,17 @@ function calMoveHtml(ev) {
   const items = (move.items || []).map(it => '<span class="note">' + esc(it.label) + '</span> <b class="num ' + (it.tone === "up" ? "up" : it.tone === "down" ? "down" : "flat") + '">' + esc(it.text) + '</b>').join(" · ");
   return '<div class="cal-move"><p class="cal-move-items"><b class="cal-move-title">발표 전후 시장 움직임</b>' + items + '</p><p class="note">' + esc(move.basis || "") + ' · 같은 날 다른 요인으로도 움직일 수 있어요</p></div>';
 }
+function calCatLabel(key) { const c = CAL_CATS.filter(x => x.key === key)[0]; return c ? c.label : ""; }
 function calRowFull(ev, showForecast, showMove) {
   const when = ev.dateOnly ? kstDate(ev.at) : kst(ev.at);
   return '<li class="cal-row"><span class="cal-date num">' + esc(when) + '</span>' +
     '<span class="badge ' + (ev.country === "한국" ? "badge-warn" : "badge-indigo") + '">' + esc(ev.country || "") + '</span>' +
-    '<div class="cal-main"><div class="cal-title">' + esc(ev.title || "") + (ev.major ? ' <span class="badge badge-bad">주요</span>' : '') +
+    '<div class="cal-main"><div class="cal-title">' + esc(ev.title || "") +
+    ' <span class="cal-cat-tag cat-' + esc(ev.category) + '">' + esc(calCatLabel(ev.category)) + '</span>' +
+    ' <span class="cal-stars num" aria-label="중요도 별 ' + ev.stars + '개">' + calStarsTxt(ev.stars) + '</span>' +
+    (ev.virtual ? ' <span class="badge badge-slate">공식 일정</span>' : "") +
     (ev.note ? ' <span class="note" style="font-weight:500">' + esc(ev.note) + '</span>' : '') + '</div>' +
-    '<div class="cal-note">' + esc(ev.agency || "") + (ev.sourceUrl ? ' · <a class="cal-src" href="' + esc(ev.sourceUrl) + '" target="_blank" rel="noopener noreferrer">일정 출처 ↗</a>' : '') + '</div>' +
+    '<div class="cal-note">' + esc(ev.agency || "") + (ev.sourceUrl ? ' · <a class="cal-src" href="' + esc(ev.sourceUrl) + '" target="_blank" rel="noopener noreferrer">일정 출처 ↗</a>' : "") + (ev.sourceName && ev.virtual ? ' · ' + esc(ev.sourceName) : "") + '</div>' +
     (ev.actualText ? '<p class="cal-actual">실제값 <b>' + esc(ev.actualText) + '</b>' + (ev.prevText ? ' · 이전값 ' + esc(ev.prevText) : '') + (ev.actualSource ? ' · <span class="note">출처 ' + esc(ev.actualSource) + '</span>' : '') + '</p>' : '') +
     (showForecast ? '<p class="note">예상치 미제공 — 라이선스가 확인된 컨센서스 출처가 연결되지 않아 추정으로 채우지 않습니다</p>' : '') +
     ((showForecast || showMove) ? calMoveHtml(ev) : '') + '</div></li>';
@@ -5785,56 +6253,240 @@ function nextEventLineHtml() {
   const label = daysLeft <= 0 ? "오늘" : ("D-" + daysLeft);
   return '<span class="num" style="font-weight:800;color:var(--brand)">다음 주요 발표까지 ' + label + '</span> · <span class="num">' + esc(kst(next.at)) + ' (한국시간)</span> · <b>' + esc(next.title) + '</b>' + (next.note ? ' <span class="note">' + esc(next.note) + '</span>' : '') + ' <span class="note">· ' + esc(next.country || "") + '</span>';
 }
-function renderCalendarGrid() {
-  const grid = $("#cal-grid");
-  if (!grid) return;
+
+/* --- 25차: 캘린더 보기 상태·범위 --- */
+function calViewKey() { const v = state.research.calView; return v === "week" || v === "list" || v === "rates" ? v : "month"; }
+function calWeekStart() {
+  const r = state.research;
+  if (!r.calWeek) r.calWeek = calWeekStartOf(kstKey(Date.now()));
+  return calWeekStartOf(r.calWeek);
+}
+function calMonthKey() {
   const r = state.research;
   const months = calMonthList();
-  if (!r.calMonth || months.indexOf(r.calMonth) < 0) {
-    const nowM = kstKey(Date.now()).slice(0, 7);
-    r.calMonth = months.indexOf(nowM) >= 0 ? nowM : (months.length ? months[months.length - 1] : nowM);
-  }
-  const select = $("#cal-month-select");
-  if (select) select.innerHTML = months.map(m => { const p = m.split("-"); return '<option value="' + esc(m) + '"' + (m === r.calMonth ? " selected" : "") + '>' + p[0] + "년 " + Number(p[1]) + "월</option>"; }).join("");
-  const filtered = calEventsList().filter(calMatch);
-  const parts = r.calMonth.split("-"), year = Number(parts[0]), month = Number(parts[1]);
+  const nowM = kstKey(Date.now()).slice(0, 7);
+  if (!r.calMonth || months.indexOf(r.calMonth) < 0) r.calMonth = months.indexOf(nowM) >= 0 ? nowM : (months.length ? months[months.length - 1] : nowM);
+  return r.calMonth;
+}
+function calWeekEvents() {
+  const ws = calWeekStart(), we = calAddDays(ws, 6);
+  return calAllEvents().filter(ev => calMatch(ev) && ev.dateKey >= ws && ev.dateKey <= we);
+}
+function calScopeEventsIgnoringCat() {
+  const v = calViewKey();
+  const all = calAllEvents().filter(ev => calMatch(ev, true));
+  if (v === "week") { const ws = calWeekStart(), we = calAddDays(ws, 6); return all.filter(ev => ev.dateKey >= ws && ev.dateKey <= we); }
+  if (v === "month" || v === "rates") { const mk = calMonthKey(); return all.filter(ev => ev.dateKey.slice(0, 7) === mk); }
+  return all;
+}
+
+/* --- 25차: 캘린더 툴바 (보기 전환 · 카테고리 필터 · 국가·주요 필터 · 검색) --- */
+function calToolbarHtml() {
+  const r = state.research;
+  const view = calViewKey();
+  const cat = CAL_CATS.some(c => c.key === r.calCat) ? r.calCat : "all";
+  const scope = calScopeEventsIgnoringCat();
+  const counts = { all: scope.length };
+  CAL_CATS.forEach(c => { if (c.key !== "all") counts[c.key] = scope.filter(ev => ev.category === c.key).length; });
+  const viewSeg = '<div class="seg seg-sm cal-view-seg" role="tablist" aria-label="캘린더 보기 방식">' + CAL_VIEWS.map(v => '<button type="button" class="' + (view === v.key ? "active" : "") + '" role="tab" aria-selected="' + (view === v.key ? "true" : "false") + '" data-action="cal-view" data-val="' + v.key + '">' + esc(v.label) + "</button>").join("") + "</div>";
+  const catChips = '<div class="chip-row cal-cat-chips" role="group" aria-label="일정 카테고리 필터">' + CAL_CATS.map(c => '<button type="button" class="chip cal-cat-chip' + (c.key === "all" ? "" : " cat-" + c.key) + (cat === c.key ? " active" : "") + '" data-action="cal-cat" data-val="' + c.key + '" aria-pressed="' + (cat === c.key ? "true" : "false") + '">' + esc(c.label) + ' <b class="num">' + counts[c.key] + "</b></button>").join("") + "</div>";
+  const countryChips = '<div class="chip-row cal-country-chips" role="group" aria-label="국가·중요도 필터">' +
+    ["전체", "미국", "한국"].map(c => '<button type="button" class="chip' + (r.calCountry === c ? " active" : "") + '" data-action="cal-country" data-val="' + c + '">' + c + "</button>").join("") +
+    '<button type="button" class="chip' + (r.calMajor ? " active" : "") + '" data-action="cal-major" aria-pressed="' + (r.calMajor ? "true" : "false") + '">주요만 보기</button></div>';
+  return '<div class="cal-toolbar">' + viewSeg + catChips +
+    '<div class="cal-toolbar-row"><div class="search-wrap"><input type="search" id="calendar-search" class="input" placeholder="일정 검색 (예: FOMC, CPI, 금통위, 소비자물가)" value="' + esc(r.calQuery) + '" aria-label="캘린더 일정 검색" autocomplete="off"></div>' + countryChips + "</div></div>";
+}
+
+/* --- 25차: 월간 달력 — 일~토 7열 · 오늘 강조 · 휴장일 빨간 표기 · 별점 · 카테고리 태그 + Keywords/MEMO/Check List --- */
+function calChipHtml(ev) {
+  return '<span class="cal-chip cat-' + esc(ev.category) + (ev.stars >= 3 ? " hot" : "") + '">' + esc(shortCalLabel(ev)) + (ev.stars >= 2 ? ' <span class="cal-chip-stars">' + calStarsTxt(ev.stars) + "</span>" : "") + "</span>";
+}
+function calMonthKeywords(mk) {
+  const evs = calAllEvents().filter(ev => calMatch(ev) && ev.dateKey.slice(0, 7) === mk);
+  const rules = [
+    [/FOMC|연준/, "FOMC"], [/기준금리|금통위/, "한국은행 금통위"], [/ECB/, "ECB"], [/BOJ|일본은행/, "BOJ"],
+    [/소비자물가\(CPI\)/, "미국 CPI"], [/한국 소비자물가동향/, "한국 CPI"], [/고용보고서/, "미국 고용보고서"],
+    [/JOLTS/, "JOLTS"], [/PCE/, "PCE"], [/GDP/, "GDP"], [/생산자물가/, "한국 PPI"], [/실적 발표/, "실적 발표"],
+  ];
+  const out = [];
+  rules.forEach(([re, label]) => { if (out.indexOf(label) < 0 && evs.some(ev => re.test(String(ev.title || "")))) out.push(label); });
+  return out.slice(0, 6);
+}
+function calKeywordsHtml(mk) {
+  const kws = calMonthKeywords(mk);
+  return '<div class="cal-side-card calm-keywords"><div class="cal-side-head"><b>Keywords</b><span class="note">이달 핵심 키워드</span></div>' +
+    (kws.length ? '<div class="calm-kw-wrap">' + kws.map(k => '<span class="calm-kw">' + esc(k) + "</span>").join("") + "</div>" : '<p class="note">이 달 일정에서 뽑은 키워드가 없습니다.</p>') + "</div>";
+}
+function calMemoCardHtml(mk) {
+  const hs = CAL_HOLIDAYS.filter(h => h.date.slice(0, 7) === mk).slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+  const mm = Number(mk.split("-")[1]);
+  return '<div class="cal-side-card calm-memo"><div class="cal-side-head"><b>MEMO</b><span class="note">' + mm + '월 한·미 증시 휴장일</span></div>' +
+    (hs.length ? '<ul class="calm-memo-list">' + hs.map(h => '<li><b class="num">' + esc(calFmtMd(h.date)) + '</b> <span class="calm-hol-flag">' + esc(h.us && h.kr ? "한·미" : h.us ? "미국" : "한국") + "</span> " + esc(h.name) + "</li>").join("") + "</ul>" : '<p class="note">이 달은 한·미 증시 휴장일이 없습니다.</p>') +
+    '<p class="note">공식 휴장일 기준: NYSE 공식 캘린더 · KRX(2027년 월력요항·거래소 규정)</p></div>';
+}
+function calNextChecklistHtml(mk) {
+  const parts = mk.split("-"), y = Number(parts[0]), m = Number(parts[1]);
+  const ny = m === 12 ? y + 1 : y, nm = m === 12 ? 1 : m + 1;
+  const nk = ny + "-" + calPad2(nm);
+  const items = [];
+  calAllEvents().filter(ev => ev.dateKey.slice(0, 7) === nk && ev.category !== "earnings").forEach(ev => {
+    if (ev.stars >= 2) items.push({ date: ev.dateKey, text: ev.title, cat: ev.category });
+  });
+  CAL_HOLIDAYS.filter(h => h.date.slice(0, 7) === nk).forEach(h => items.push({ date: h.date, text: calHolidayWho(h) + " 휴장 · " + h.name, cat: "holiday" }));
+  items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const uniq = [], seen = {};
+  items.forEach(it => { const k = it.date + "|" + it.text; if (!seen[k]) { seen[k] = 1; uniq.push(it); } });
+  return '<div class="cal-side-card calm-check"><div class="cal-side-head"><b>Check List</b><span class="note">' + nm + "월 주요 일정</span></div>" +
+    (uniq.length ? '<ul class="calm-check-list">' + uniq.slice(0, 10).map(it => '<li' + (it.cat === "holiday" ? ' class="hol"' : "") + '><span class="num calm-check-d">' + esc(calFmtMd(it.date)) + '</span> <span class="calm-check-t">' + esc(it.text) + "</span></li>").join("") + "</ul>" : '<p class="note">다음 달 주요 일정이 없습니다.</p>') + "</div>";
+}
+function calMonthTopCardHtml(mk, title) {
+  const evs = calAllEvents().filter(ev => calMatch(ev) && ev.dateKey.slice(0, 7) === mk && ev.category !== "earnings");
+  const top = evs.slice().sort((a, b) => (b.stars - a.stars) || (a.ms - b.ms)).slice(0, 6);
+  return '<div class="cal-side-card calm-top wm-box"><div class="cal-side-head"><b>' + esc(title || "이달의 주요 일정") + '</b><span class="note num">' + esc(mk.replace("-", ".")) + '</span></div>' +
+    (top.length ? '<ol class="calm-top-list">' + top.map(ev => '<li><button type="button" class="calm-top-btn" data-action="cal-open-day" data-key="' + ev.dateKey + '"><span class="cal-catdot cat-' + esc(ev.category) + '"></span><span class="calm-top-t">' + esc(ev.title) + '</span><span class="num calm-top-d">' + esc(calFmtMd(ev.dateKey)) + '</span><span class="calw-stars num">' + calStarsTxt(ev.stars) + "</span></button></li>").join("") + "</ol>" : '<p class="note">이 달에는 표시할 주요 일정이 없습니다.</p>') + "</div>";
+}
+function calDayPanelHtml(key) {
+  const evs = calAllEvents().filter(ev => calMatch(ev) && ev.dateKey === key).slice().sort((a, b) => (b.stars - a.stars) || (a.ms - b.ms));
+  const hols = calHolidaysOn(key);
+  const p = key.split("-");
+  const todayKey = kstKey(Date.now());
+  return '<div class="cal-day-panel"><p class="cal-day-head num">' + Number(p[1]) + "월 " + Number(p[2]) + "일" + (key === todayKey ? " (오늘)" : "") + ' <span class="note">일정 ' + evs.length + '건</span></p>' +
+    (hols.length ? '<p class="cal-hol-note">🚫 ' + esc(hols.map(h => calHolidayWho(h) + " 증시 휴장 · " + h.name).join(" / ")) + "</p>" : "") +
+    (evs.length ? '<ul class="cal-list">' + evs.map(ev => calRowFull(ev, true)).join("") + "</ul>" : '<p class="note" style="padding:0 14px">이 날은 표시할 일정이 없습니다.</p>') + "</div>";
+}
+function calMonthHtml() {
+  const r = state.research;
+  const mk = calMonthKey();
+  const months = calMonthList();
+  const parts = mk.split("-"), year = Number(parts[0]), month = Number(parts[1]);
+  const filtered = calAllEvents().filter(ev => calMatch(ev));
+  const monthEvs = filtered.filter(ev => ev.dateKey.slice(0, 7) === mk);
+  const byDay = {};
+  monthEvs.forEach(ev => { (byDay[ev.dateKey] = byDay[ev.dateKey] || []).push(ev); });
+  Object.keys(byDay).forEach(k => byDay[k].sort((a, b) => (b.stars - a.stars) || (a.ms - b.ms)));
+  const todayKey = kstKey(Date.now());
   const first = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const byDay = {};
-  filtered.forEach(ev => {
-    const k = kstKey(new Date(ev.at).getTime());
-    if (k.slice(0, 7) === r.calMonth) (byDay[k] = byDay[k] || []).push(ev);
-  });
-  const todayKey = kstKey(Date.now());
-  let cells = "", count = 0;
-  for (let i = 0; i < first; i++) cells += '<span class="cal-blank"></span>';
+  const cells = [];
+  for (let i = 0; i < first; i++) cells.push('<span class="cal-blank" aria-hidden="true"></span>');
   for (let d = 1; d <= days; d++) {
-    const key = r.calMonth + "-" + String(d).padStart(2, "0");
-    const evs = byDay[key] || []; count += evs.length;
-    const chips = evs.slice(0, 2).map(ev => '<span class="cal-chip' + (ev.major ? " major" : "") + (ev.country === "한국" ? " kr" : "") + '">' + esc(shortCalLabel(ev)) + '</span>').join("");
-    cells += '<button type="button" class="cal-day' + (key === todayKey ? " today" : "") + (key === r.calSelected ? " selected" : "") + '" data-action="cal-day" data-key="' + key + '" aria-label="' + month + "월 " + d + "일 일정 " + evs.length + '건"><span class="cal-dnum">' + d + '</span>' + chips + (evs.length > 2 ? '<span class="cal-more">+' + (evs.length - 2) + '건</span>' : '') + '</button>';
+    const key = mk + "-" + calPad2(d);
+    const evs = byDay[key] || [];
+    const hols = calHolidaysOn(key);
+    const isHol = hols.length > 0;
+    const chips = evs.slice(0, 2).map(calChipHtml).join("");
+    cells.push('<button type="button" class="cal-day' + (key === todayKey ? " today" : "") + (key === r.calSelected ? " selected" : "") + (isHol ? " holiday" : "") + '" data-action="cal-day" data-key="' + key + '" aria-label="' + esc(month + "월 " + d + "일 일정 " + evs.length + "건" + (isHol ? " · " + hols.map(calHolidayWho).join("·") + " 증시 휴장" : "")) + '">' +
+      '<span class="cal-dtop"><span class="cal-dnum">' + d + "</span>" + (isHol ? '<span class="cal-hol-tag" title="' + esc(hols.map(h => calHolidayWho(h) + " 증시 휴장 · " + h.name).join(" / ")) + '">휴장</span>' : "") + "</span>" +
+      chips + (evs.length > 2 ? '<span class="cal-more">+' + (evs.length - 2) + "건</span>" : "") + "</button>");
   }
-  grid.innerHTML = cells;
-  const cnt = $("#cal-month-count");
-  if (cnt) cnt.textContent = "이 달 " + count + "건";
-  const detail = $("#cal-day-detail");
-  if (detail) {
-    if (r.calSelected) {
-      const dayEvents = calEventsList().filter(ev => kstKey(new Date(ev.at).getTime()) === r.calSelected);
-      const dp = r.calSelected.split("-");
-      detail.innerHTML = '<div class="cal-day-panel"><p class="cal-day-head num">' + Number(dp[1]) + "월 " + Number(dp[2]) + "일" + (r.calSelected === todayKey ? " (오늘)" : "") + ' <span class="note">일정 ' + dayEvents.length + '건</span></p>' +
-        (dayEvents.length ? '<ul class="cal-list">' + dayEvents.map(ev => calRowFull(ev, true)).join("") + "</ul>" : '<p class="note" style="padding:0 14px">이 날은 표시할 일정이 없습니다.</p>') + "</div>";
-    } else detail.innerHTML = "";
+  const nav = '<div class="cal-head calm-nav">' +
+    '<button type="button" class="cal-nav" data-action="cal-move" data-val="-1" aria-label="이전 달 보기">‹</button>' +
+    '<label class="sr-only" for="cal-month-select">달력 월 선택</label><select id="cal-month-select" class="input cal-month-select">' +
+    months.map(m => { const p = m.split("-"); return '<option value="' + esc(m) + '"' + (m === mk ? " selected" : "") + ">" + p[0] + "년 " + Number(p[1]) + "월</option>"; }).join("") + "</select>" +
+    '<button type="button" class="cal-nav" data-action="cal-move" data-val="1" aria-label="다음 달 보기">›</button>' +
+    '<button type="button" class="btn btn-xs" data-action="cal-today">오늘</button>' +
+    '<span class="num note" id="cal-month-count">이 달 ' + monthEvs.length + "건</span></div>";
+  const detail = r.calSelected ? calDayPanelHtml(r.calSelected) : "";
+  const side = calKeywordsHtml(mk) + calMonthTopCardHtml(mk, "이달의 주요 일정") + calMemoCardHtml(mk) + calNextChecklistHtml(mk);
+  return '<div class="calm-layout wm-box"><div class="calm-main">' + nav +
+    '<div class="calm-gridwrap"><div class="cal-week" aria-hidden="true"><span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span></div>' +
+    '<div class="cal-grid" id="cal-grid">' + cells.join("") + "</div></div>" + detail +
+    '<div class="cal-next" id="cal-next">' + nextEventLineHtml() + "</div></div>" +
+    '<aside class="calm-side">' + side + "</aside></div>";
+}
+
+/* --- 25차: 주간 보드 — 월~일 7일 카드 · Weekly Focus TOP 3 · 이달의 주요 일정 --- */
+function calWeekBoardHtml() {
+  const ws = calWeekStart(), we = calAddDays(ws, 6);
+  const weekEvs = calWeekEvents();
+  const todayKey = kstKey(Date.now());
+  const focus = weekEvs.filter(ev => ev.category !== "earnings").slice().sort((a, b) => (b.stars - a.stars) || (a.ms - b.ms)).slice(0, 3);
+  const focusHtml = '<div class="calw-card calw-focus wm-box" aria-label="Weekly Focus TOP 3"><div class="calw-card-head"><b>Weekly Focus</b><span class="note">이번 주 중요도 TOP 3</span></div>' +
+    (focus.length ? '<ol class="calw-focus-list">' + focus.map((ev, i) => '<li><span class="calw-rank num">' + (i + 1) + '</span><div class="calw-fop-main"><button type="button" class="calw-fop-title" data-action="cal-open-day" data-key="' + ev.dateKey + '">' + esc(ev.title) + '</button>' +
+      '<div class="calw-fop-meta"><span class="cal-cat-tag cat-' + esc(ev.category) + '">' + esc(calCatLabel(ev.category)) + '</span> <span class="calw-stars num">' + calStarsTxt(ev.stars) + '</span> <span class="num note">' + esc(calFmtMd(ev.dateKey)) + (!ev.dateOnly ? " " + esc(kst(ev.at).split(" ")[1] || "") : "") + " · " + esc(ev.country || "") + "</span></div></div></li>").join("") + "</ol>" : '<p class="note">이번 주에는 표시할 주요 일정이 없습니다.</p>') + "</div>";
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const key = calAddDays(ws, i);
+    const dow = new Date(calDayMs(key)).getUTCDay();
+    const evs = weekEvs.filter(ev => ev.dateKey === key).sort((a, b) => (b.stars - a.stars) || (a.ms - b.ms));
+    const hols = calHolidaysOn(key);
+    const isToday = key === todayKey;
+    const items = evs.map(ev => '<button type="button" class="calw-ev cat-' + esc(ev.category) + '" data-action="cal-open-day" data-key="' + key + '">' +
+      '<span class="calw-ev-top"><span class="cal-catdot cat-' + esc(ev.category) + '"></span><b>' + esc(ev.title) + '</b> <span class="num calw-stars">' + calStarsTxt(ev.stars) + "</span></span>" +
+      '<span class="calw-ev-meta">' + esc(ev.country || "") + (ev.agency ? " · " + esc(ev.agency) : "") + (!ev.dateOnly ? " · " + esc(kst(ev.at)) : "") + (ev.note ? " · " + esc(ev.note) : "") + "</span></button>").join("");
+    days.push('<div class="calw-day' + (isToday ? " today" : "") + (hols.length ? " holiday" : "") + (dow === 6 ? " sat" : dow === 0 ? " sun" : "") + '" role="listitem">' +
+      '<div class="calw-day-head"><span class="calw-dow">' + CAL_DOW_KO[dow] + '</span><span class="calw-date num">' + esc(calFmtMd(key)) + "</span>" + (isToday ? '<span class="calw-today-tag">오늘</span>' : "") + "</div>" +
+      (hols.length ? '<div class="calw-hol">🚫 ' + esc(hols.map(h => calHolidayWho(h) + " 증시 휴장 · " + h.name).join(" / ")) + "</div>" : "") +
+      (items ? '<div class="calw-evs">' + items + "</div>" : (hols.length ? "" : '<div class="calw-empty note">일정 없음</div>')) + "</div>");
   }
-  const nextEl = $("#cal-next");
-  if (nextEl) nextEl.innerHTML = nextEventLineHtml();
+  const mk = we.slice(0, 7);
+  const nav = '<div class="cal-head calw-nav">' +
+    '<button type="button" class="cal-nav" data-action="cal-week-move" data-val="-1" aria-label="이전 주 보기">‹</button>' +
+    '<b class="calw-range num">' + esc(calFmtLong(ws) + " ~ " + calFmtLong(we)) + "</b>" +
+    '<button type="button" class="cal-nav" data-action="cal-week-move" data-val="1" aria-label="다음 주 보기">›</button>' +
+    '<button type="button" class="btn btn-xs" data-action="cal-today">이번 주</button>' +
+    '<span class="num note">이번 주 일정 ' + weekEvs.length + "건</span></div>";
+  return '<div class="calw-layout wm-box">' + nav +
+    '<div class="calw-grid-wrap"><div class="calw-side">' + focusHtml + calMonthTopCardHtml(mk, "이달의 주요 일정") + "</div>" +
+    '<div class="calw-days" role="list" aria-label="월~일 주간 일정">' + days.join("") + "</div></div>" +
+    '<div class="cal-next" id="cal-next">' + nextEventLineHtml() + "</div></div>";
+}
+function calWeekBoardInto() { const body = $("#cal-body"); if (body && DATA) body.innerHTML = calWeekBoardHtml(); }
+
+/* --- 25차: 2027년 주요 중앙은행 금리 결정 일정표 (FOMC · ECB · 금통위 · BOJ) --- */
+function calNextMeetingOf(bank, todayKey) {
+  const list = bank.dates.filter(d => d[2] !== "nodec").map(d => d[0]).sort();
+  return list.filter(d => d >= todayKey)[0] || null;
+}
+function calRatesHtml() {
+  const todayKey = kstKey(Date.now());
+  const nowMs = calDayMs(todayKey);
+  const nexts = {};
+  CAL_CB_BANKS.forEach(b => { nexts[b.key] = calNextMeetingOf(b, todayKey); });
+  const head = '<tr><th scope="col">월</th>' + CAL_CB_BANKS.map(b => '<th scope="col">' + esc(b.label) + ' <span class="calr-hsub">' + esc(b.sub) + "</span></th>").join("") + "</tr>";
+  const rows = [];
+  for (let m = 1; m <= 12; m++) {
+    const mm = calPad2(m);
+    rows.push('<tr><th scope="row" class="calr-month">' + m + "월</th>" + CAL_CB_BANKS.map(b => {
+      const hits = b.dates.filter(d => d[0].slice(5, 7) === mm);
+      if (!hits.length) return '<td class="calr-none">—</td>';
+      return "<td>" + hits.map(d => {
+        const date = d[0], note = d[1], flag = d[2] || "";
+        const nodec = flag === "nodec";
+        const past = date < todayKey;
+        const isNext = !nodec && nexts[b.key] === date;
+        const dday = isNext ? Math.max(0, Math.round((calDayMs(date) - nowMs) / 86400000)) : null;
+        return '<button type="button" class="calr-item' + (past ? " past" : "") + (isNext ? " next" : "") + (nodec ? " nodec" : "") + '" data-action="cal-open-month" data-key="' + date.slice(0, 7) + '" aria-label="' + esc(b.name + " " + date + " · " + note) + '">' +
+          '<span class="calr-date num">' + Number(date.slice(5, 7)) + "/" + Number(date.slice(8, 10)) + "</span>" +
+          (isNext ? '<span class="calr-dday num">D-' + dday + "</span>" : "") +
+          (nodec ? '<span class="calr-tag">전략회의</span>' : (/점도표/.test(note) ? '<span class="calr-tag">점도표</span>' : "")) + "</button>";
+      }).join("") + "</td>";
+    }).join("") + "</tr>");
+  }
+  const cards = CAL_CB_BANKS.map(b => {
+    const n = nexts[b.key];
+    const dday = n ? Math.max(0, Math.round((calDayMs(n) - nowMs) / 86400000)) : null;
+    return '<div class="calr-card"><b>' + esc(b.label) + ' <span class="note">' + esc(b.name) + '</span></b><span class="calr-card-next num">' + (n ? "다음 회의 " + esc(calFmtMd(n)) + ' <span class="calr-dday">D-' + dday + "</span>" : "예정된 회의 없음") + "</span></div>";
+  }).join("");
+  return '<div class="calr-wrap wm-box" aria-label="2027년 주요 중앙은행 금리 결정 일정표">' +
+    '<div class="calr-head"><h3 class="calr-title">🏦 2027년 주요 중앙은행 금리 결정 일정표</h3><p class="card-sub">공식 발표로 확인한 2027년 회의 일정 — 결정일(회의 마지막 날) 기준 · 지난 날짜는 흐리게 · 다음 예정 회의는 D-day 강조 · 날짜를 누르면 월간 달력으로 이동합니다.</p></div>' +
+    '<div class="calr-cards">' + cards + "</div>" +
+    '<div class="calr-tablewrap"><table class="tbl calr-table"><thead>' + head + "</thead><tbody>" + rows.join("") + "</tbody></table></div>" +
+    '<p class="note calr-foot">출처: 미국 연준(federalreserve.gov) FOMC 회의 일정 · ECB 통화정책회의 일정 · 한국은행 통화정책방향 결정회의 일정 · 일본은행 금융정책결정회의 일정(2027년). 미국 FOMC는 미국 현지 결정일 기준이라 한국시간으로는 다음 날 새벽일 수 있습니다. FOMC 10월 회의는 전략 논의 전용으로 금리 결정이 없습니다. 공식 발표로 확인하지 못한 일정은 넣지 않았습니다.</p>' +
+    "</div>";
+}
+
+function renderCalendarGrid() {
+  // 25차: 월간 달력 뷰 (하위 호환 이름)
+  const body = $("#cal-body");
+  if (body && DATA) body.innerHTML = calMonthHtml();
 }
 function renderCalendarList() {
   const list = $("#cal-list"), line = $("#cal-result-line");
-  if (!list) return;
+  if (!list || !DATA) return;
   const r = state.research;
-  const filtered = calEventsList().filter(calMatch);
-  const searching = r.calQuery.trim().length > 0;
+  const filtered = calAllEvents().filter(ev => calMatch(ev));
+  const searching = String(r.calQuery || "").trim().length > 0;
   if (line) line.textContent = searching ? "검색 결과 " + filtered.length + "건" : "";
   if (searching) {
     const results = filtered.slice().reverse();
@@ -5851,20 +6503,41 @@ function renderCalendarList() {
   list.innerHTML = html || '<div class="empty-state"><b>표시할 일정이 없습니다</b>검색어·필터를 바꿔 보세요.</div>';
 }
 function renderCalChips() {
-  const r = state.research;
-  $$('[data-action="cal-country"]').forEach(b => b.classList.toggle("active", b.getAttribute("data-val") === r.calCountry));
-  const mj = $('[data-action="cal-major"]');
-  if (mj) { mj.classList.toggle("active", r.calMajor); mj.setAttribute("aria-pressed", r.calMajor ? "true" : "false"); }
+  // 25차: 칩 상태는 renderCalendar()가 툴바를 통째로 다시 그리며 맞춘다 (하위 호환용 이름)
+  const root = $("#cal-root");
+  if (root && DATA) renderCalendar();
+}
+function renderCalBody() {
+  const body = $("#cal-body");
+  if (!body || !DATA) return;
+  const view = calViewKey();
+  if (view === "week") body.innerHTML = calWeekBoardHtml();
+  else if (view === "rates") body.innerHTML = calRatesHtml();
+  else if (view === "month") renderCalendarGrid();
+  else {
+    body.innerHTML = '<p class="num result-text" id="cal-result-line" aria-live="polite"></p><div id="cal-list"></div>';
+    renderCalendarList();
+  }
+}
+function renderCalendar() {
+  const root = $("#cal-root");
+  if (!root || !DATA) return;
+  const cmeta = DATA.calendar_meta || {};
+  root.innerHTML = calToolbarHtml() + '<div id="cal-body"></div>' +
+    '<details class="cal-guide"><summary><span class="num">' + esc(cmeta.guideTitle || "예상치 미제공 · 자세히") + '</span> <span style="color:var(--brand)">? 자세히</span></summary><p>' + esc(cmeta.guideBody || "") + "</p></details>" +
+    '<h3 class="sub-head">📈 실적 발표 일정 <span class="note">추적 종목 ' + ((DATA.earnings || []).length) + '개</span></h3><div id="earnings-list"></div>' +
+    '<p class="note mt-12">연준·BLS·BEA·한국은행·국가데이터처·ECB·일본은행 공식 일정만 한국시간(KST)으로 바꿔 표시합니다. 일정은 기관 사정에 따라 바뀔 수 있습니다.' + (cmeta.lastAutoUpdate ? " · 캘린더 보강 " + esc(kstFull(cmeta.lastAutoUpdate)) : "") + "</p>";
+  renderCalBody();
+  renderEarningsList();
 }
 function moveCalMonth(delta) {
   const months = calMonthList();
-  let idx = months.indexOf(state.research.calMonth);
+  let idx = months.indexOf(calMonthKey());
   if (idx < 0) idx = months.length - 1;
   const next = months[Math.max(0, Math.min(months.length - 1, idx + delta))];
   if (!next) return;
   state.research.calMonth = next;
   state.research.calSelected = "";
-  renderCalendarGrid();
 }
 function earningsRowHtml(e) {
   const it = BY_SYMBOL[e.symbol];
@@ -5940,34 +6613,14 @@ function renderResearch() {
     subOpen("research", "gurus") + gurusCardHtml() + "</div>" +
 
     subOpen("research", "calendar") +
-    '<section class="card card-pad" id="research-calendar" aria-label="경제·실적 캘린더"><div class="card-head"><div><h2 class="card-title">📅 경제 · 실적 캘린더 <span class="badge badge-slate num">' + (DATA.calendar || []).length + '건</span></h2>' +
-    '<p class="card-sub">한국 시간(KST) 기준 · 공식 발표 일정 ' + (DATA.calendar || []).length + '건 전체와 추적 종목 실적 발표일을 함께 봅니다. 날짜를 누르면 그날 일정이 아래에 펼쳐집니다.</p></div></div>' +
-    '<div class="cal-head"><button type="button" class="cal-nav" data-action="cal-move" data-val="-1" aria-label="이전 달 보기">‹</button>' +
-    '<label class="sr-only" for="cal-month-select">달력 월 선택</label><select id="cal-month-select" class="input cal-month-select"></select>' +
-    '<button type="button" class="cal-nav" data-action="cal-move" data-val="1" aria-label="다음 달 보기">›</button>' +
-    '<span class="num note" id="cal-month-count"></span></div>' +
-    '<div class="cal-week" aria-hidden="true"><span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span></div>' +
-    '<div class="cal-grid" id="cal-grid"></div>' +
-    '<div id="cal-day-detail"></div>' +
-    '<div class="cal-next" id="cal-next"></div>' +
-    '<div class="news-toolbar"><div class="search-wrap"><input type="search" id="calendar-search" class="input" placeholder="일정 검색 (예: FOMC, CPI, 금통위, 소비자물가)" value="' + esc(r.calQuery) + '" aria-label="캘린더 일정 검색" autocomplete="off"></div>' +
-    '<div class="chip-row" role="group" aria-label="일정 필터">' +
-    ["전체", "미국", "한국"].map(c => '<button type="button" class="chip' + (r.calCountry === c ? " active" : "") + '" data-action="cal-country" data-val="' + c + '">' + c + '</button>').join("") +
-    '<button type="button" class="chip' + (r.calMajor ? " active" : "") + '" data-action="cal-major" aria-pressed="' + (r.calMajor ? "true" : "false") + '">주요만 보기</button>' +
-    '</div></div>' +
-    '<p class="num result-text" id="cal-result-line" aria-live="polite"></p>' +
-    '<details class="cal-guide"><summary><span class="num">' + esc(guideTitle) + '</span> <span style="color:var(--brand)">? 자세히</span></summary><p>' + esc(guideBody) + '</p></details>' +
-    '<div id="cal-list"></div>' +
-    '<h3 class="sub-head">📈 실적 발표 일정 <span class="note">추적 종목 ' + (DATA.earnings || []).length + '개</span></h3>' +
-    '<div id="earnings-list"></div>' +
-    '<p class="note mt-12">연준·BLS·BEA·한국은행·국가데이터처 공식 일정만 한국시간으로 바꿔 표시합니다. 일정은 기관 사정에 따라 바뀔 수 있습니다.' + (cmeta.lastAutoUpdate ? ' · 캘린더 보강 ' + esc(kstFull(cmeta.lastAutoUpdate)) : '') + '</p></section>' +
+    '<section class="card card-pad wm-box" id="research-calendar" aria-label="경제·실적 캘린더"><div class="card-head"><div><h2 class="card-title">📅 경제 · 실적 캘린더 <span class="badge badge-slate num">' + (DATA.calendar || []).length + '건</span></h2>' +
+    '<p class="card-sub">한국 시간(KST) 기준 · 주간 보드 · 월간 달력 · 목록 · 2027 금리 결정 일정표. 공식 발표 일정 ' + (DATA.calendar || []).length + '건에 추적 종목 실적 발표일과 2027년 주요 중앙은행 금리 결정일을 함께 봅니다.</p></div></div>' +
+    '<div id="cal-root"></div></section>' +
     "</div>";
   renderNewsChips();
   renderArchiveControls();
   renderNewsList();
-  renderCalendarGrid();
-  renderCalendarList();
-  renderEarningsList();
+  renderCalendar();
 }
 
 /* ==========================================================================
@@ -6210,7 +6863,7 @@ function openHelpModal() {
   if (!root) return;
   const help = [
     { t: "🧭 5개 메뉴 — 오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치·일정 · 포트폴리오",
-      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 5개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보 · 시그널 레이더 · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 시장·섹터 히트맵(그룹 선택 칩) · 오늘의 주도주 · 종목 검색 · 종목 비교 · 리스크-수익률 산점도. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치·일정</b> — 리포트 · 뉴스 · 13F · 캘린더. ⑤ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
+      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 5개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보 · 시그널 레이더 · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 섹터 순환매(RRG 4사분면 · 바통 터치 타임라인) · 주도주(가로 막대 보드 · 신호 배지 · 상승·하락 Top 10) · 종목 검색 · 종목 비교 · 리스크-수익률 산점도. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치·일정</b> — 리포트 · 뉴스 · 13F · 캘린더(주간 보드 · 월간 달력 · 목록 · 2027 금리 결정 일정표). ⑤ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
     { t: "🔄 데이터는 어떻게 최신으로 유지되나요?",
       b: "이 페이지는 빌드 없는 정적 사이트(GitHub Pages)라서 서버가 따로 없습니다. 대신 GitHub Actions 워크플로우가 <b>평일 장중 30분~1시간 간격</b>으로 <code>scripts/update_market.py</code> 를 실행해 공개 시세·지수·뉴스·환율 등을 모으고, 결과를 <code>data/market_data.json</code> 에 커밋·푸시합니다. 페이지는 그 JSON 한 파일을 읽어 화면을 그립니다." },
     { t: "⚡ 실시간 연동이 동작하는 원리",
@@ -6490,37 +7143,51 @@ document.addEventListener("click", function (ev) {
     }
     return;
   }
-  if (action === "heat-group") {
+  // 25차: 주도주 가로 막대 — 지표(기간 수익률 / 고점 대비 하락률) · 보드 · 기간 · 신호 필터 · 막대 클릭(상세)
+  if (action === "lead-metric") {
+    const v = el.getAttribute("data-val") === "dd" ? "dd" : "ret";
+    if (state.leadMetric !== v) { state.leadMetric = v; renderSector(); }
+    return;
+  }
+  if (action === "lead-period") {
+    const v = el.getAttribute("data-val");
+    if (RET_KEYS.indexOf(v) >= 0 && state.leadPeriod !== v) { state.leadPeriod = v; renderSector(); }
+    return;
+  }
+  if (action === "lead-board") {
+    const v = el.getAttribute("data-val") || "";
+    if (v && leadBoards().some(b => b.key === v) && state.leadBoard !== v) {
+      state.leadBoard = v;
+      state.heatDrill = null;
+      renderSector();
+    }
+    return;
+  }
+  if (action === "lead-signal") {
     const v = el.getAttribute("data-val") || "all";
-    state.heatGroup = v;
-    state.heatDrill = null;
-    // 24차: 그룹 칩으로 직접 들어오면 그 그룹을 바로 펼쳐 보여 주고, '전체'로 돌아와도 펼침 상태를 유지한다
-    if (v !== "all") state.heatOpen[v] = true;
+    state.leadSignal = LEAD_SIGNALS.some(s => s.key === v) ? v : "all";
     renderSector();
     return;
   }
-  if (action === "heat-acc") {
-    // 24차: 히트맵 그룹 아코디언 접기/펼치기
-    const k = el.getAttribute("data-val") || "";
-    if (!k) return;
-    state.heatOpen[k] = !heatGroupOpen(k);
-    renderHeatmap();
-    return;
-  }
-  if (action === "heat-tile") {
-    const groupKey = el.getAttribute("data-group"), tileKey = el.getAttribute("data-key");
-    const kind = el.getAttribute("data-kind"), symbol = el.getAttribute("data-symbol");
-    if (kind === "stock" || kind === "etf") {
-      if (symbol && BY_SYMBOL[symbol]) openDetail(symbol);
-      else if (tileKey && BY_SYMBOL[tileKey]) openDetail(tileKey);
+  if (action === "lead-row") {
+    // 모바일 첫 탭은 툴팁만 보여 주고(pointerdown에서 고정), 같은 막대를 두 번째 탭하면 상세를 연다
+    if (leadTouchConsume && leadTouchPrev && Date.now() - leadTouchPrev.ts < 1500) { leadTouchConsume = false; return; }
+    const rw = LEAD_REG[el.getAttribute("data-lead-id") || ""];
+    if (!rw) return;
+    if (typeof floatTipHideAll === "function") floatTipHideAll();
+    if (rw.kind === "stock" || rw.kind === "etf") {
+      const sym = rw.sym || rw.key;
+      if (sym && BY_SYMBOL[sym]) openDetail(sym);
       return;
     }
-    if (state.heatDrill && state.heatDrill.groupKey === groupKey && state.heatDrill.tileKey === tileKey) {
+    // 섹터 막대: 기존 섹터 상세(드릴다운 카드)를 주도주 탭 안에서 바로 열고 닫는다
+    if (state.heatDrill && state.heatDrill.groupKey === rw.groupKey && state.heatDrill.tileKey === rw.key) {
       state.heatDrill = null;
     } else {
-      state.heatDrill = { groupKey: groupKey, tileKey: tileKey };
+      state.heatDrill = { groupKey: rw.groupKey, tileKey: rw.key };
     }
-    renderHeatmap();
+    if (rw.metric === "ret") state.heatPeriod = rw.period; // 드릴다운 통계 칩·표 강조를 보고 있는 기간과 맞춤
+    renderSector();
     const card = $("#heatmap-drill-card");
     if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
     return;
@@ -6618,21 +7285,70 @@ document.addEventListener("click", function (ev) {
   if (action === "archive-move") {
     moveArchiveMonth(Number(el.getAttribute("data-val")) || 0); return;
   }
+  // 25차: 캘린더 보강 — 보기 전환(주간 보드 · 월간 달력 · 목록 · 2027 금리 결정) · 카테고리 필터 · 주/월 이동 · 오늘
+  if (action === "cal-view") {
+    const v = el.getAttribute("data-val") || "month";
+    if (CAL_VIEWS.some(x => x.key === v)) {
+      state.research.calView = v;
+      if (v === "month") state.research.calMonth = calMonthKey();
+      renderCalendar();
+    }
+    return;
+  }
+  if (action === "cal-cat") {
+    const v = el.getAttribute("data-val") || "all";
+    state.research.calCat = CAL_CATS.some(c => c.key === v) ? v : "all";
+    state.research.calSelected = "";
+    renderCalendar(); return;
+  }
   if (action === "cal-day") {
     const key = el.getAttribute("data-key") || "";
     state.research.calSelected = state.research.calSelected === key ? "" : key;
-    renderCalendarGrid(); return;
+    renderCalBody(); return;
   }
   if (action === "cal-move") {
-    moveCalMonth(Number(el.getAttribute("data-val")) || 0); return;
+    moveCalMonth(Number(el.getAttribute("data-val")) || 0);
+    renderCalendar(); return;
+  }
+  if (action === "cal-week-move") {
+    state.research.calWeek = calAddDays(calWeekStart(), (Number(el.getAttribute("data-val")) || 0) * 7);
+    renderCalendar(); return;
+  }
+  if (action === "cal-today") {
+    const todayKey = kstKey(Date.now());
+    state.research.calWeek = calWeekStartOf(todayKey);
+    state.research.calMonth = todayKey.slice(0, 7);
+    state.research.calSelected = "";
+    renderCalendar(); return;
+  }
+  if (action === "cal-open-day") {
+    const key = el.getAttribute("data-key") || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
+    state.research.calView = "month";
+    state.research.calMonth = key.slice(0, 7);
+    state.research.calSelected = key;
+    renderCalendar();
+    const card = $("#cal-day-detail, .cal-day-panel");
+    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
+  if (action === "cal-open-month") {
+    const key = el.getAttribute("data-key") || "";
+    if (!/^\d{4}-\d{2}$/.test(key)) return;
+    state.research.calView = "month";
+    state.research.calMonth = key;
+    state.research.calSelected = "";
+    renderCalendar(); return;
   }
   if (action === "cal-country") {
     state.research.calCountry = el.getAttribute("data-val") || "전체";
-    renderCalChips(); renderCalendarGrid(); renderCalendarList(); return;
+    state.research.calSelected = "";
+    renderCalendar(); return;
   }
   if (action === "cal-major") {
     state.research.calMajor = !state.research.calMajor;
-    renderCalChips(); renderCalendarGrid(); renderCalendarList(); return;
+    state.research.calSelected = "";
+    renderCalendar(); return;
   }
   if (action === "add-compare") {
     const sym = el.getAttribute("data-sym");
@@ -6710,7 +7426,9 @@ document.addEventListener("input", function (ev) {
   }
   if (t.id === "calendar-search") {
     state.research.calQuery = t.value || "";
-    renderCalendarList();
+    state.research.calSelected = "";
+    if (calViewKey() === "rates") renderCalendar(); // 금리 결정 일정표는 검색 필터를 쓰지 않는다
+    else renderCalBody();
     return;
   }
   if (t.hasAttribute && t.hasAttribute("data-pf-weight")) {
@@ -6752,7 +7470,7 @@ document.addEventListener("change", function (ev) {
   if (t.id === "cal-month-select") {
     state.research.calMonth = t.value || state.research.calMonth;
     state.research.calSelected = "";
-    renderCalendarGrid();
+    renderCalendar();
     return;
   }
   if (t.hasAttribute && t.hasAttribute("data-pf-weight")) {
@@ -6819,8 +7537,9 @@ document.addEventListener("keydown", function (ev) {
 window.addEventListener("hashchange", function () {
   const loc = normalizeLocation();
   if (!loc) return;
-  if (loc.tab !== state.tab || loc.sub !== state.sub[loc.tab] || (loc.heatGroup && loc.heatGroup !== state.heatGroup)) {
-    if (loc.heatGroup) state.heatGroup = loc.heatGroup;
+  const boardChanged = !!(loc.leadBoard && loc.leadBoard !== state.leadBoard);
+  if (loc.leadBoard) state.leadBoard = loc.leadBoard;
+  if (loc.tab !== state.tab || loc.sub !== state.sub[loc.tab] || boardChanged) {
     goSub(loc.tab, loc.sub, { fromHash: true });
   } else window.scrollTo({ top: 0, behavior: "auto" });
 });
@@ -6915,7 +7634,7 @@ if (refreshBtn) refreshBtn.addEventListener("click", function () { loadData(true
   buildAllMenuPanel();
   bindTopNav();
   const initial = normalizeLocation();
-  if (initial) { state.tab = initial.tab; state.sub[initial.tab] = initial.sub; if (initial.heatGroup) state.heatGroup = initial.heatGroup; }
+  if (initial) { state.tab = initial.tab; state.sub[initial.tab] = initial.sub; if (initial.leadBoard) state.leadBoard = initial.leadBoard; }
   showTab(state.tab, { sub: state.sub[state.tab], silent: true });
   loadData(false);
   startLiveTimers();
