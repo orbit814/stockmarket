@@ -2538,7 +2538,8 @@ def test_readme_documents_eighth_upgrade():
 # 9차 업그레이드: 오르빗 스타일 드롭다운 · 스크롤 없는 하위 뷰 전환 · 📌 전체 메뉴 · 모바일 경보 2줄 카드
 # ---------------------------------------------------------------------------
 EXPECTED_SUBVIEWS = {
-    "briefing": [("risk", "종합 위험도 & 경보"), ("radar", "시그널 레이더"), ("summary", "오늘의 시장 요약")],
+    # 27차: 시그널 레이더 · 오늘의 시장 요약 → 오늘의 시장 하나로 통합
+    "briefing": [("risk", "종합 위험도 & 경보"), ("market", "오늘의 시장")],
     "sector": [("heatmap", "섹터 순환매"), ("movers", "주도주"), ("screener", "종목 검색"),
                ("compare", "종목 비교"), ("scatter", "리스크-수익률 산점도")],
     "macro": [("table", "📋 전체 지표 요약"), ("rates", "📈 금리 · 변동성(VIX/MOVE) · 빚투"), ("assets", "🛢️ 원자재 · 환율 · 종합위험 추이")],
@@ -2570,8 +2571,8 @@ def test_frontend_contains_ninth_upgrade_dropdown_subviews():
     for tab, sub, label in items:
         by_tab.setdefault(tab, []).append((sub, label))
     assert by_tab == {k: list(v) for k, v in EXPECTED_SUBVIEWS.items()}
-    assert len(items) == 20
-    assert len(set((t, s) for t, s, _ in items)) == 20  # 중복 키 없음
+    assert len(items) == 19
+    assert len(set((t, s) for t, s, _ in items)) == 19  # 중복 키 없음
 
     # 상단 6개 메뉴 그룹(트리거) · 📌 전체 메뉴 버튼 · 고정 패널
     triggers = re.findall(r'data-menu-trigger="([^"]+)"', html)
@@ -3037,9 +3038,9 @@ def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
     briefing_fn = app[app.index("function renderBriefing()"):app.index("/* ------------------------------ ①-C 주도주")]
     assert "grid-kpi" not in briefing_fn and "kpiCardHtml" not in briefing_fn
     assert "mover-row" not in briefing_fn and "moversHead" not in briefing_fn and "주도주" not in briefing_fn
-    for token in ('subOpen("briefing", "risk")', 'subOpen("briefing", "radar")', 'subOpen("briefing", "summary")',
-                  "오늘의 시장 요약 체크포인트", "alertCardHtml(r)", "signalsCardHtml(r)", "relationCardHtml(r)",
-                  "radarCardHtml()", "breadthHtml", "주요 뉴스", "다가오는 경제 일정"):
+    for token in ('subOpen("briefing", "risk")', 'subOpen("briefing", "market")',
+                  "오늘의 시장 체크포인트", "alertCardHtml(r)", "signalsCardHtml(r)", "relationCardHtml(r)",
+                  "radarCardHtml(breadthHtml)", "breadthHtml", "주요 뉴스", "다가오는 경제 일정"):
         assert token in briefing_fn, token
     # 주도주 — 섹터·종목 탭의 하위 뷰
     assert 'subOpen("sector", "movers") + moversSubviewHtml()' in app
@@ -3059,14 +3060,14 @@ def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
     assert "rotRotationTopHtml()" in heat_fn and "rotTimelineCardHtml()" in heat_fn
     assert "heatGroupTilesHtml" not in app and "heatmap-tile" not in app
 
-    # D. 🌍 거시경제 — 기본 첫 화면 = 📋 전체 지표 요약, 전체 지표 요약 표가 최상단
+    # D. 🌍 거시경제 — 기본 첫 화면 = 📋 전체 지표 요약 (27차: 핵심 지표 카드 → 4사분면 국면 지도 → 전체 지표 요약 표)
     macro_fn = app[app.index("function renderMacro()"):app.index("function renderPortfolio()")]
     i_table = macro_fn.index('subOpen("macro", "table")')
     i_rates = macro_fn.index('subOpen("macro", "rates")')
     i_assets = macro_fn.index('subOpen("macro", "assets")')
     assert i_table < i_rates < i_assets
     tbl_sub = macro_fn[i_table:i_rates]
-    assert tbl_sub.index("indicatorTableHtml()") < tbl_sub.index("핵심 지표 카드")
+    assert tbl_sub.index("핵심 지표 카드") < tbl_sub.index("quadrantCardHtml()") < tbl_sub.index("indicatorTableHtml()")
     # 9차의 'rates 먼저' 순서는 사라졌다
     assert not (i_rates < i_table)
     # 드롭다운 라벨(전체 지표 요약 · 금리 · 변동성 · 원자재)과 순서 일치
@@ -3075,8 +3076,8 @@ def test_frontend_contains_eleventh_upgrade_five_menus_and_compact_briefing():
     assert subs == ["table", "rates", "assets"], subs
     for label in ("📋 전체 지표 요약", "📈 금리 · 변동성(VIX/MOVE) · 빚투", "🛢️ 원자재 · 환율 · 종합위험 추이"):
         assert label in menu_macro, label
-    # 전체 지표 요약 표가 서브뷰의 첫 섹션 (indicatorTableHtml → id=indicator-table)
-    assert tbl_sub.index("indicatorTableHtml()") < tbl_sub.index("핵심 지표 카드")
+    # 27차: 핵심 지표 카드가 서브뷰의 첫 섹션, 그 아래 4사분면 지도 → 전체 지표 요약 표(indicatorTableHtml → id=indicator-table)
+    assert tbl_sub.index("핵심 지표 카드") < tbl_sub.index("indicatorTableHtml()")
     assert 'id="indicator-table"' in app
 
     # E. 예전 주소 호환 — 옛 7탭 주소를 5개 메뉴 하위 뷰로 연결
@@ -3129,7 +3130,7 @@ def test_frontend_twelfth_upgrade_screener_renamed_to_stock_search():
     m = re.search(r'data-nav-tab="sector"[^>]*data-nav-sub="screener"[^>]*>([^<]+)<', html)
     assert m and m.group(1) == "종목 검색", m.group(1) if m else None
     assert "🔍 검색 · 비교" in html and "🔍 스크리너 · 비교" not in html
-    assert 'content="시장 핵심 지표·시그널 레이더·섹터 히트맵·종목 검색·' in html
+    assert 'content="시장 핵심 지표·오늘의 시장·섹터별 히트맵·종목 검색·' in html
     # 앱 코드·HTML·CSS 에 옛 이름이 남지 않는다 (내부 키 screener / 주소 해시는 유지)
     assert "종목 스크리너" not in html and "종목 스크리너" not in app and "스크리너" not in html and "스크리너" not in app
     assert "screener" in app and "#tab-sector/screener" not in html  # 내부 키는 그대로
@@ -3220,8 +3221,8 @@ def test_frontend_menu_order_compare_after_screener_and_asset_cache_busting():
     assert app.index('subOpen("sector", "compare")') < app.index('subOpen("sector", "scatter")')
 
     # B. 브라우저 캐시 방지용 버전 쿼리 — CSS·JS 링크에 ?v=20261231-17 (17차)
-    assert 'href="assets/style.css?v=20270102-26"' in html
-    assert 'src="assets/app.js?v=20270102-26"' in html
+    assert 'href="assets/style.css?v=20270102-27"' in html
+    assert 'src="assets/app.js?v=20270102-27"' in html
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 도움말·주석 문구도 새 순서와 같다
     assert "주도주(가로 막대 보드 · 신호 배지 · 상승·하락 Top 10) · 종목 검색 · 종목 비교 · 리스크-수익률 산점도" in app
@@ -3294,8 +3295,11 @@ def test_frontend_macro_quadrant_map_and_allocation():
                   "QUAD_ASSETS", "\"주식\", \"채권\", \"원자재/금\", \"달러/현금\", \"비트코인\"",
                   "q-fox", "q-trail", "qPoint(", "qShift(", "qShiftMonths(", "Math.tanh", "궤적"):
         assert token in app, token
-    # briefing 홈(risk 서브뷰)에 차트 카드가 들어간다 — hero 바로 뒤
-    assert "quadrantCardHtml() +\n    liquidityCardHtml() +\n    alertCardHtml(r) +" in app
+    # 27차: 거시경제 4사분면 국면 지도는 거시경제 ▸ 전체 지표 요약의 핵심 지표 카드와 전체 지표 요약 표 사이로 이동했다
+    macro_fn = app[app.index("function renderMacro()"):app.index("function renderPortfolio()")]
+    tbl_sub = macro_fn[macro_fn.index('subOpen("macro", "table")'):macro_fn.index('subOpen("macro", "rates")')]
+    assert tbl_sub.index("핵심 지표 카드") < tbl_sub.index("quadrantCardHtml()") < tbl_sub.index("indicatorTableHtml()")
+    assert "liquidityCardHtml() +\n    alertCardHtml(r) +" in app
     for token in (".quad-card", ".quad-grid", ".q-map", ".q-fox", ".q-alloc-bar", ".q-comps", "@media (max-width: 640px)"):
         assert token in css, token
     for token in ("14차 업그레이드", "4사분면", "tanh", "구리/금", "±60bp", "참고 배분"):
@@ -3705,8 +3709,8 @@ def test_frontend_sixteenth_upgrade_rotation_rrg_summary_timeline():
         assert token in css, token
     assert css.index(".rt-cell .rt-ret { display: none; }") > css.index("@media (max-width: 700px)")
     # 8) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20270102-26"' in html
-    assert 'src="assets/app.js?v=20270102-26"' in html
+    assert 'href="assets/style.css?v=20270102-27"' in html
+    assert 'src="assets/app.js?v=20270102-27"' in html
 
 
 def test_readme_documents_sixteenth_upgrade():
@@ -3853,8 +3857,8 @@ def test_frontend_seventeenth_upgrade_clean_rrg_snapshots():
         assert token in css, token
     assert css.index(".rot-seg { width: 100%; }") > css.index(".rot-sum-grid { grid-template-columns: minmax(0, 1fr); }")
     # 9) 캐시 방지 쿼리 17차
-    assert 'href="assets/style.css?v=20270102-26"' in html
-    assert 'src="assets/app.js?v=20270102-26"' in html
+    assert 'href="assets/style.css?v=20270102-27"' in html
+    assert 'src="assets/app.js?v=20270102-27"' in html
 
 
 def test_readme_documents_seventeenth_upgrade():
@@ -4201,7 +4205,7 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
     for token in ("function liquidityCardHtml(", "function liqItemHtml(", "function liqMvrvHtml(", "function liquidityRowsHtml(",
                   "💧 한·미 유동성(통화량) 한눈에 보기", "🏦 연준 스탠스", "연준 스탠스", "한·미 유동성(통화량)", "liq-row",
                   "LookIntoBitcoin MVRV Z-Score 차트(무료)", "유동성 확대", "유동성 수축", "전년비",
-                  "quadrantCardHtml() +\n    liquidityCardHtml() +\n    alertCardHtml(r) +", "liquidityRowsHtml() + '</tbody></table></div>'",
+                  "liquidityCardHtml() +\n    alertCardHtml(r) +", "quadrantCardHtml() +\n    indicatorTableHtml() +", "liquidityRowsHtml() + '</tbody></table></div>'",
                   "bindOverlayChart();"):
         assert token in app, token
     # 7) 반응형 CSS
@@ -4211,8 +4215,8 @@ def test_frontend_contains_eighteenth_upgrade_overlay_and_liquidity():
                   "grid-template-columns: repeat(2, minmax(0, 1fr))"):
         assert token in css, token
     # 8) 캐시 방지 쿼리 18차
-    assert 'href="assets/style.css?v=20270102-26"' in html
-    assert 'src="assets/app.js?v=20270102-26"' in html
+    assert 'href="assets/style.css?v=20270102-27"' in html
+    assert 'src="assets/app.js?v=20270102-27"' in html
     # 9) 기존 '종합위험도와 증시 관계' 자리를 업그레이드했다는 안내 유지(옛 차트 대체)
     assert "종합위험도와 증시 관계" in app and 'id="brief-relation"' in app
 
@@ -4313,8 +4317,8 @@ def test_frontend_contains_nineteenth_upgrade_overlay_zoom_brush():
                   ".ov-date-range", ".ov-date {", ".ov-date-lbl { display: none; }", ".ov-span {"):
         assert token in css, token
     # 9) 캐시 방지 쿼리 19차
-    assert 'href="assets/style.css?v=20270102-26"' in html
-    assert 'src="assets/app.js?v=20270102-26"' in html
+    assert 'href="assets/style.css?v=20270102-27"' in html
+    assert 'src="assets/app.js?v=20270102-27"' in html
 
 
 def test_readme_documents_nineteenth_upgrade():
@@ -4355,8 +4359,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
     title = "마켓 펄스 — 무료 매크로 · 섹터 순환매 대시보드"
     for token in (
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/">',
-        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270102-26">',
-        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270102-26">',
+        '<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270102-27">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270102-27">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="마켓 펄스">',
         '<meta property="og:locale" content="ko_KR">',
@@ -4371,8 +4375,8 @@ def test_index_html_has_share_meta_favicon_feedback_and_ga4_slot():
         '<meta name="twitter:description" content="%s">' % desc,
         '<meta name="twitter:image" content="https://orbit814.github.io/stockmarket/assets/og-image.png">',
         # 캐시 방지 쿼리 20차
-        'href="assets/style.css?v=20270102-26"',
-        'src="assets/app.js?v=20270102-26"',
+        'href="assets/style.css?v=20270102-27"',
+        'src="assets/app.js?v=20270102-27"',
     ):
         assert token in html, token
     # 헤더 · 푸터 피드백 링크 2곳 — URL 인코딩된 GitHub 이슈 작성창, 새 탭
@@ -4514,7 +4518,7 @@ def test_frontend_21st_fixes_detail_range_macro_rows_overlay_gap_rrg_fin_axis():
     handler = app[app.index('if (action === "open-detail-ind")'):]
     handler = handler[:handler.index('document.addEventListener("input"')]
     assert "focusIndicatorRow(indId)" in handler and 'goSub("macro", "table", { keepScroll: true })' in handler
-    assert "카드를 누르면 위 📋 전체 지표 요약 표의 해당 지표 행으로 이동해 잠깐 강조합니다." in app
+    assert "카드를 누르면 아래 📋 전체 지표 요약 표의 해당 지표 행으로 이동해 잠깐 강조합니다." in app
     assert "@keyframes indRowHit" in css and ".ind-table tr.ind-row-hit td" in css
     # P1-4: 구간 밖 안내 문구(보유 기간 포함) — 툴팁·#ov-read·범례
     assert "function ovGapMsg(indAll)" in app
@@ -4605,7 +4609,7 @@ def test_22nd_privacy_html_has_required_sections_and_design():
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
         "<title>개인정보처리방침 · 면책 고지 — 마켓 펄스</title>",
         '<link rel="canonical" href="https://orbit814.github.io/stockmarket/privacy.html">',
-        'href="assets/favicon.svg?v=20270102-26"', "펄스 폭스",
+        'href="assets/favicon.svg?v=20270102-27"', "펄스 폭스",
         # 수집 항목 · 저장 위치
         "회원가입", "로그인", "수집하거나 서버 DB에 저장하지 않습니다", "localStorage",
         # 쿠키 · 향후 GA/AdSense · 거부 방법
@@ -4966,7 +4970,7 @@ def test_23rd_frontend_universe_hooks():
     lf = lf[:lf.index("function loadData(force) {")]
     assert "UNIVERSE_LOAD_STATE = \"failed\";" in lf and "renderAll();" in lf
     assert ".universe-head {" in css and ".universe-head .note {" in css
-    assert 'assets/app.js?v=20270102-26' in html and 'assets/style.css?v=20270102-26' in html
+    assert 'assets/app.js?v=20270102-27' in html and 'assets/style.css?v=20270102-27' in html
 
 
 def test_23rd_workflow_commits_universe_json():
@@ -5092,8 +5096,8 @@ def test_24th_frontend_heatmap_accordion_badges_chart_tooltips():
         assert token in css, token
     assert css.index("table.rot-tl .rt-tick") < css.index("@media (max-width: 700px) { table.rot-tl .rt-tick")
     # 9) 캐시 방지 쿼리 24차
-    assert 'href="assets/style.css?v=20270102-26"' in html
-    assert 'src="assets/app.js?v=20270102-26"' in html
+    assert 'href="assets/style.css?v=20270102-27"' in html
+    assert 'src="assets/app.js?v=20270102-27"' in html
 
 
 def test_readme_documents_24th_upgrade():
@@ -5130,7 +5134,7 @@ def test_25th_nav_rename_heatmap_move_and_cache_bust():
     assert "🧭 순환매 · 주도주" in html
     # 2) 캐시 방지 쿼리 25차
     for doc in (html, privacy):
-        assert "v=20270102-26" in doc
+        assert "v=20270102-27" in doc
     assert not re.search(r'assets/(?:style\.css|app\.js)"', html)
     # 3) 히트맵 타일 3그룹은 제거되고 주도주 가로 막대로 이동 — 섹터 순환매 화면에는 RRG 4사분면·4국면 요약·바통 타임라인만
     for gone in ("function heatGroupTilesHtml", "function heatAccordionHtml", "function heatmapGroupKey",
@@ -5609,7 +5613,7 @@ def test_26th_signal_radar_frontend_news_cards():
                 'class="sn-link"', 'target="_blank" rel="noopener noreferrer"', "매칭된 최신 뉴스",
                 "제목·언론사·발행시각·원문 링크가 모두 확인된 기사만 매칭", "종목 시그널", "SIGNAL_TONE_BADGE"):
         assert tok in app, tok
-    radar_fn = app[app.index("function radarCardHtml()"):app.index("function renderRadar()")]
+    radar_fn = app[app.index("function radarCardHtml("):app.index("function renderRadar()")]
     assert 'id="radar-card"' in radar_fn
     assert radar_fn.index("signalNewsHtml()") < radar_fn.index("radarInnerHtml()")  # 특이점 지표 → 종목 시그널 순서
     # 매칭 없는 지표 카드에는 뉴스 목록(ul.sn-news)을 만들지 않는다 — 수치만
@@ -5732,4 +5736,135 @@ def test_readme_documents_26th_upgrade():
                   "특이점 6개 · 매칭 기사 8건", "유가 · 지정학 · 급등", "크립토 · 지정학 · 급락",
                   "📑 리서치 / 📅 캘린더 메뉴 분리", "주간 보드", "월간 달력", "전체 일정 목록",
                   "2027 금리 결정", "20270102-26", "tmp_verify/phase26/"):
+        assert token in readme, token
+
+
+# ---------------------------------------------------------------------------
+# 27차 업그레이드: ⚡ '오늘의 시장' 통합(시장 체력 한 줄 해설 스트립) · RSI(14) 중심 종목 시그널 · 거시경제 순서 정리
+# ---------------------------------------------------------------------------
+def test_27th_today_market_merge_breadth_strip_and_legacy_routes():
+    import re
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # A. 브리핑 하위 뷰: 시그널 레이더 · 오늘의 시장 요약 → 오늘의 시장 하나로 통합
+    items = _parse_nav_items(html)
+    by = {}
+    for t, s, lbl in items:
+        by.setdefault(t, []).append((s, lbl))
+    assert by["briefing"] == [("risk", "종합 위험도 & 경보"), ("market", "오늘의 시장")]
+    assert 'data-nav-sub="radar"' not in html and 'data-nav-sub="summary"' not in html
+    assert len(items) == 19
+    # 옛 주소 호환: #tab-briefing/radar · #tab-briefing/summary → 오늘의 시장
+    assert '"briefing/radar": ["briefing", "market"]' in app
+    assert '"briefing/summary": ["briefing", "market"]' in app
+
+    # B. 오늘의 시장 카드: 시장 체력 스트립 → 뉴스 연동 특이점 지표 → RSI 종목 시그널 → 패턴별 종목 신호
+    radar_fn = app[app.index("function radarCardHtml("):app.index("function renderRadar()")]
+    assert 'aria-label="오늘의 시장"' in radar_fn and "⚡ 오늘의 시장" in radar_fn
+    assert "breadthStripHtml(" in radar_fn
+    assert radar_fn.index("breadthStripHtml(") < radar_fn.index("signalNewsHtml()") < radar_fn.index("rsiSignalsHtml()") < radar_fn.index("radarInnerHtml()")
+    for tok in ("function breadthStripHtml(", "function marketBreadthNarrative(", "function universeBreadthStats(",
+                "id=\"market-breadth\"", "📊 시장 체력", "200일선 위 비중", "체력 ", "시장 체력은 '",
+                "미국 추적 종목 ", "직전 거래일 상승", "60일선 위", 'idxChip(r.spx200, "S&P 500")', 'idxChip(r.ndx200, "나스닥100")',
+                "200일선 위 비중", "50% 중립선"):
+        assert tok in app, tok
+    # 체력 등급은 실측 200일선 위 비중 구간에서만 나온다 (하드코딩 문구 없음)
+    nar = app[app.index("function marketBreadthNarrative("):app.index("function universeBreadthStats(")]
+    for tok in ("pct >= 70", "pct >= 50", "pct >= 40", "pct >= 25", "절반에 못 미침", "절반 이상은 200일선 위"):
+        assert tok in nar, tok
+    for tok in (".market-breadth", ".mb-line", ".mb-chips", ".mb-chip", ".mb-grade", ".mb-grade-neutral", ".mb-score"):
+        assert tok in css, tok
+
+    # C. renderBriefing: risk 서브뷰 + market 서브뷰(오늘의 시장 카드 · 체크포인트 · 주요 뉴스 · 경제 일정)
+    brief = app[app.index("function renderBriefing()"):app.index("/* ------------------------------ ①-C 주도주")]
+    assert 'subOpen("briefing", "risk")' in brief and 'subOpen("briefing", "market")' in brief
+    assert 'subOpen("briefing", "radar")' not in brief and 'subOpen("briefing", "summary")' not in brief
+    assert brief.index('subOpen("briefing", "market")') < brief.index("radarCardHtml(breadthHtml)")
+    assert "오늘의 시장 체크포인트" in brief and "주요 뉴스" in brief and "다가오는 경제 일정" in brief
+    # 위험도 서브뷰의 기존 26차 기능은 그대로
+    for tok in ("marketPhaseHtml(r)", "alertCardHtml(r)", "signalsCardHtml(r)", "liquidityCardHtml()"):
+        assert tok in brief, tok
+
+
+def test_27th_rsi_signals_bands_bar_filters_sort_honesty():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "assets" / "style.css").read_text(encoding="utf-8")
+
+    # A. 5구간 경계: 80↑ 극과매수 · 70~80 과매수 · 30~70 중립(60↑ 강세 · 40↓ 약세) · 20~30 과매도 · 20↓ 극과매도
+    band_fn = app[app.index("const RSI_BANDS = ["):app.index("const RSI_VISIBLE_LIMIT")]
+    for tok in ("v >= 80", "v >= 70", "v > 30", "v > 20", "v >= 60", "v <= 40",
+                "극과매수", "매수 중단/차익실현", "과매수", "매수 중단 검토",
+                "중립 · 강세", "중립 · 약세", "과매도", "분할매수 관심", "극과매도", "강한 저점 관심"):
+        assert tok in band_fn, tok
+    # 경계값: 80↑ 극과매수 / 70~80 과매수 / 30~20 과매도 / 20↓ 극과매도 (조건식 그대로)
+    assert "if (v >= 80) return RSI_BANDS[0];" in band_fn
+    assert "if (v >= 70) return RSI_BANDS[1];" in band_fn
+    assert "if (v > 20) return RSI_BANDS[5];" in band_fn
+    assert "return RSI_BANDS[6];" in band_fn
+
+    # B. 0~100 시각 바: 30 / 70 / 80 기준선 눈금 + 구간 색띠 + 현재값 핀
+    bar_fn = app[app.index("function rsiBarHtml("):app.index("const RSI_VISIBLE_LIMIT")]
+    for tok in ("rsi-bar", "rsi-zones", "rz-ext-os", "rz-os", "rz-neutral", "rz-ob", "rz-ext-ob",
+                "rsi-tick rt-30", "rsi-tick rt-70", "rsi-tick rt-80", "rsi-pin", "role=\"img\"",
+                "style=\"left:30%\"", "style=\"left:70%\"", "style=\"left:80%\""):
+        assert tok in bar_fn, tok
+
+    # C. 필터 칩(건수 실시간) · RSI 높은순/낮은순 정렬 · 더 보기 · 정직한 안내 한 줄
+    sig_fn = app[app.index("function rsiSignalsHtml()"):app.index("function renderRsiSignals()")]
+    for tok in ("전체", "매수 중단 (70↑)", "극과매수 (80↑)", "과매도 (30↓)", "rsi-chip-n",
+                "RSI 높은순 ↓", "RSI 낮은순 ↑", 'data-action="rsi-filter"', 'data-action="rsi-sort"',
+                'data-action="rsi-more"', "c.halt", "c.extreme", "c.oversold", "c.all",
+                "※ 강한 추세장에서는 RSI 70↑·30↓이 오래 지속될 수 있어 거래량·이동평균·지지선과 함께 참고하세요."):
+        assert tok in sig_fn, tok
+    data_fn = app[app.index("function rsiSignalData()"):app.index("function rsiSignalRowHtml(")]
+    for tok in ("it.rsi14 >= 70", "it.rsi14 >= 80", "it.rsi14 <= 30", 's.sort === "asc" ? 1 : -1'):
+        assert tok in data_fn, tok
+    for tok in ('action === "rsi-filter"', 'action === "rsi-sort"', 'action === "rsi-more"',
+                "rsiSignal: { filter: \"all\", sort: \"desc\", expanded: false }",
+                'id="rsi-signals-box"', "renderRsiSignals()"):
+        assert tok in app, tok
+    # 종목 카드에 RSI 수치·구간 배지·0~100 바가 함께 붙는다
+    row_fn = app[app.index("function rsiSignalRowHtml("):app.index("function rsiSignalsHtml()")]
+    for tok in ("rsi-num", "rsi-badge", "rsiBarHtml(v,", 'data-action="open-detail"', "RSI(14)"):
+        assert tok in row_fn, tok
+    # 종목 검색 표·카드·종목 상세도 같은 5구간 헬퍼(rsiBand)를 쓴다
+    cell_fn = app[app.index("function rsiCellHtml("):app.index("function posCellHtml(")]
+    assert "rsiBand(v)" in cell_fn and "b.badge" in cell_fn
+    assert "rsiBand(rsi).badge" in app and "rsiBand(it.rsi14).short" in app
+    for tok in (".rsi-guide", ".rsi-chip", ".rsi-item", ".rsi-bar", ".rsi-zones", ".rsi-tick",
+                ".rsi-pin", ".rsi-num", ".badge-rsi-xob", ".badge-rsi-ob", ".badge-rsi-os", ".badge-rsi-xos"):
+        assert tok in css, tok
+
+
+def test_27th_macro_cards_quadrant_above_table():
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    brief = app[app.index("function renderBriefing()"):app.index("/* ------------------------------ ①-C 주도주")]
+    macro = app[app.index("function renderMacro()"):app.index("function renderPortfolio()")]
+    tbl = macro[macro.index('subOpen("macro", "table")'):macro.index('subOpen("macro", "rates")')]
+    # 1) 읽기 순서: 핵심 지표 카드 → 거시경제 4사분면 국면 지도 → 전체 지표 요약 표
+    i_cards = tbl.index("핵심 지표 카드")
+    i_quad = tbl.index("quadrantCardHtml()")
+    i_table = tbl.index("indicatorTableHtml()")
+    assert i_cards < i_quad < i_table
+    assert 'id="indicator-table"' in app
+    # 2) 4사분면 카드는 브리핑에서 빠지고 거시경제 ▸ 전체 지표 요약으로 이동
+    assert "quadrantCardHtml()" not in brief
+    assert "liquidityCardHtml() +\n    alertCardHtml(r) +" in brief
+    # 3) 기간 버튼(3·6개월·1년)은 거시 탭을 다시 그린다
+    h = app[app.index('if (action === "quad-period")'):app.index('if (action === "overlay-index")')]
+    assert "renderMacro()" in h and "renderBriefing()" not in h
+    # 4) 안내 문구도 새 순서(아래 표)에 맞춘다
+    assert "카드를 누르면 아래 📋 전체 지표 요약 표의 해당 지표 행으로 이동해 잠깐 강조합니다." in macro
+    assert "거시경제 4사분면 국면 지도 → 아래 📋 전체 지표 요약 표" in macro
+
+
+def test_readme_documents_27th_upgrade():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("27차 업그레이드", "오늘의 시장", "시장 체력", "200일선 위 비중", "RSI(14)",
+                  "극과매수", "매수 중단", "과매도", "0~100", "RSI 높은순", "RSI 낮은순",
+                  "강한 추세장에서는 RSI 70↑·30↓이 오래 지속될 수 있어",
+                  "핵심 지표 카드 → 거시경제 4사분면 국면 지도 → 전체 지표 요약 표",
+                  "20270102-27", "tmp_verify/phase27/"):
         assert token in readme, token

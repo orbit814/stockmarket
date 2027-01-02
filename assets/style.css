@@ -1884,3 +1884,105 @@ table.calr-table .calr-none { color: #cbd5e1; }
 .calr-hsub { font-size: 9.5px; font-weight: 700; color: #94a3b8; margin-left: 2px; }
 .calm-hol-flag { display: inline-block; font-size: 9px; font-weight: 800; padding: 0 5px; border-radius: 999px; line-height: 1.55; background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; white-space: nowrap; }
 @media (min-width: 760px) { .calw-days { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+/* ------------------------------ 27차: 오늘의 시장 — 시장 체력 한 줄 해설 스트립 ------------------------------ */
+.market-breadth { border: 1px solid var(--line-soft); border-radius: 13px; padding: 11px 12px; margin-bottom: 12px; background: #fff; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.market-breadth.mb-good, .market-breadth.mb-strong { border-color: #bbf7d0; background: linear-gradient(180deg, #f6fdf8 0%, #fff 70%); }
+.market-breadth.mb-neutral { border-color: var(--brand-line); background: linear-gradient(180deg, #f8f9ff 0%, #fff 70%); }
+.market-breadth.mb-weak { border-color: #bfdbfe; background: linear-gradient(180deg, #f5f9ff 0%, #fff 70%); }
+.mb-head { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+@media (min-width: 760px) { .mb-head { flex-direction: row; align-items: center; justify-content: space-between; gap: 14px; } }
+.mb-score-wrap { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; flex: 0 0 auto; }
+.mb-kicker { font-size: 11.5px; font-weight: 800; color: var(--muted); }
+.mb-score { font-size: 24px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); line-height: 1.1; }
+.mb-score small { font-size: 10.5px; font-weight: 700; color: var(--muted-2); letter-spacing: 0; }
+.mb-grade { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+.mb-grade-strong, .mb-grade-good { background: #dcfce7; color: #15803d; }
+.mb-grade-neutral { background: #e2e8f0; color: #334155; }
+.mb-grade-weak { background: #dbeafe; color: #1d4ed8; }
+.mb-line { margin: 0; font-size: 12.5px; font-weight: 700; color: #334155; line-height: 1.55; word-break: keep-all; }
+.mb-chips { display: flex; flex-wrap: wrap; gap: 5px 6px; }
+.mb-chip { display: inline-flex; align-items: center; border: 1px solid var(--line); background: #f8fafc; color: #475569; border-radius: 999px; padding: 2px 8px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+.market-breadth .breadth-track { height: 10px; }
+.market-breadth .breadth-scale { font-size: 10px; }
+.market-breadth .breadth-note { margin: 0; font-size: 10.5px; }
+
+/* 27차: 종목 시그널 — RSI(14) 0~100 시각 바 · 구간 배지 · 필터 · 정렬 */
+.today-market .radar-subhead-pattern { margin: 16px 0 4px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.rsi-guide { margin: 0 0 8px; padding: 8px 10px; border-radius: 11px; background: #f8fafc; border: 1px solid var(--line-soft); font-size: 11.5px; line-height: 1.7; color: #334155; word-break: keep-all; }
+.rsi-guide b { font-weight: 800; color: var(--ink); }
+.rsi-g { font-weight: 700; }
+.rsi-g.xob { color: #b91c1c; }
+.rsi-g.ob { color: #c2410c; }
+.rsi-g.neu { color: #475569; }
+.rsi-g.os { color: #15803d; }
+.rsi-g.xos { color: #166534; }
+.rsi-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 6px; }
+.rsi-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.rsi-chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: #fff; color: #475569; border-radius: 999px; padding: 5px 10px; font-size: 12px; font-weight: 700; cursor: pointer; font-family: inherit; transition: background .15s, border-color .15s, color .15s; }
+.rsi-chip:hover { border-color: var(--brand-line); color: var(--brand); }
+.rsi-chip.active { background: var(--brand-soft); border-color: var(--brand-line); color: var(--brand); }
+.rsi-chip-n { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; padding: 0 5px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 10.5px; font-weight: 800; }
+.rsi-chip.active .rsi-chip-n { background: var(--brand); color: #fff; }
+.rsi-sort { margin-left: auto; }
+.rsi-summary { margin: 0 0 8px; font-size: 11.5px; font-weight: 600; color: var(--muted); line-height: 1.55; word-break: keep-all; }
+.rsi-summary b { font-weight: 800; color: var(--ink); }
+.rsi-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+@media (min-width: 760px) { .rsi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1180px) { .rsi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.rsi-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-width: 0; border: 1px solid var(--line-soft); border-left-width: 4px; background: #fff; border-radius: 12px; padding: 9px 11px; cursor: pointer; text-align: left; font: inherit; color: inherit; transition: border-color .14s, box-shadow .14s, transform .14s; }
+.rsi-item:hover { border-color: var(--brand-line); box-shadow: var(--shadow-md); transform: translateY(-1px); }
+.rsi-item-xob { border-left-color: #dc2626; background: #fff7f7; }
+.rsi-item-ob { border-left-color: #f97316; background: #fffaf4; }
+.rsi-item-neutral { border-left-color: #cbd5e1; }
+.rsi-item-os { border-left-color: #16a34a; background: #f7fdf9; }
+.rsi-item-xos { border-left-color: #15803d; background: #f2fbf5; }
+.rsi-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rsi-name { font-size: 13px; font-weight: 800; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rsi-sym { font-size: 10.5px; font-weight: 700; color: var(--muted-2); }
+.rsi-meta { font-size: 10.5px; color: var(--muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rsi-meta .up { color: var(--up); }
+.rsi-meta .down { color: var(--down); }
+.rsi-badge { display: inline-flex; align-items: center; align-self: flex-start; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+.rsi-badge.badge-rsi-xob { background: #fee2e2; color: #b91c1c; }
+.rsi-badge.badge-rsi-ob { background: #ffedd5; color: #c2410c; }
+.rsi-badge.badge-rsi-os { background: #dcfce7; color: #15803d; }
+.rsi-badge.badge-rsi-xos { background: #bbf7d0; color: #166534; }
+.badge.badge-rsi-xob { background: #fee2e2; color: #b91c1c; }
+.badge.badge-rsi-ob { background: #ffedd5; color: #c2410c; }
+.badge.badge-rsi-os { background: #dcfce7; color: #15803d; }
+.badge.badge-rsi-xos { background: #bbf7d0; color: #166534; }
+.rsi-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: 0 0 auto; width: 124px; }
+.rsi-num-wrap { display: flex; align-items: baseline; gap: 4px; }
+.rsi-num { font-size: 21px; font-weight: 800; letter-spacing: -.02em; line-height: 1; }
+.rsi-of { font-size: 9.5px; font-weight: 800; color: var(--muted-2); }
+.rsi-t-xob { color: #b91c1c; }
+.rsi-t-ob { color: #c2410c; }
+.rsi-t-neutral { color: #475569; }
+.rsi-t-os { color: #15803d; }
+.rsi-t-xos { color: #166534; }
+.rsi-bar { position: relative; display: block; width: 100%; height: 22px; }
+.rsi-zones { position: absolute; left: 0; right: 0; top: 0; height: 9px; border-radius: 999px; overflow: hidden; display: flex; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, .06); }
+.rsi-zones i { display: block; height: 100%; }
+.rz-ext-os { background: #86efac; }
+.rz-os { background: #bbf7d0; }
+.rz-neutral { background: #e2e8f0; }
+.rz-ob { background: #fdba74; }
+.rz-ext-ob { background: #fca5a5; }
+.rsi-tick { position: absolute; top: -2px; width: 1px; height: 13px; background: #334155; opacity: .55; }
+.rsi-tick b { position: absolute; top: 12px; font-size: 8px; font-weight: 800; color: #64748b; white-space: nowrap; }
+.rt-30 b { left: 0; transform: translateX(-50%); }
+.rt-70 b { right: 2px; }
+.rt-80 b { left: 2px; }
+.rsi-pin { position: absolute; top: -3px; width: 0; height: 0; transform: translateX(-50%); }
+.rsi-pin i { position: absolute; left: -4.5px; top: 0; width: 9px; height: 15px; border-radius: 5px; background: #475569; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .35); display: block; }
+.rsi-pin.rp-xob i { background: #dc2626; }
+.rsi-pin.rp-ob i { background: #ea580c; }
+.rsi-pin.rp-neutral i { background: #475569; }
+.rsi-pin.rp-os i { background: #16a34a; }
+.rsi-pin.rp-xos i { background: #15803d; }
+.rsi-note { margin: 8px 0 0; font-size: 10.5px; }
+@media (max-width: 420px) {
+  .rsi-side { width: 112px; }
+  .rsi-badge { font-size: 10px; padding: 1px 6px; }
+}

@@ -10,6 +10,7 @@
    6차: 종목별 재무분석 · 산업 리포트/전체 뉴스/13F/경제·실적 캘린더 탭 · 경보/신호/관계 차트/지표 표 복원
    11차: 5개 메뉴 통일 · 브리핑 컴팩트화(주도주 → 섹터·종목) · 거시경제 개편(전체 지표 요약 최상단)
    26차: 시장 국면(지금이 어느 시기인가) 게이지 · 시그널 레이더 뉴스 연동 특이점 지표 · 리서치/캘린더 메뉴 분리
+   27차: '오늘의 시장' 개편(시장 폭 쉬운 한 줄 해설 스트립 + 뉴스 연동 특이점 지표 통합) · RSI(14) 중심 종목 시그널(0~100 바·구간 배지·필터·정렬) · 거시경제 핵심 지표 카드 표 위로
    ========================================================================== */
 
 const WATCH_KEY = "market-dashboard:watch:v1";
@@ -45,6 +46,8 @@ const LEGACY_TABS = {
 };
 const LEGACY_SUBS = {
   "briefing/movers": ["sector", "movers"],
+  // 27차: 시그널 레이더 · 오늘의 시장 요약 → 오늘의 시장 하나로 통합 — 옛 주소(#tab-briefing/radar · #tab-briefing/summary)는 오늘의 시장으로 이어진다.
+  "briefing/radar": ["briefing", "market"], "briefing/summary": ["briefing", "market"],
   // 26차: 리서치·일정 → 리서치 / 캘린더 메뉴 분리 — 옛 주소(#tab-research/calendar 등)는 캘린더 탭 월간 달력으로 이어진다.
   "research/calendar": ["calendar", "month"],
   // 25차: 히트맵 타일 그룹은 '주도주' 탭의 가로 막대 보드로 이동 — 옛 그룹 주소는 그 보드로 바로 연결한다
@@ -109,6 +112,7 @@ const state = {
   portfolio: { period: "1y", query: "" },
   radar: { tab: "nearHigh", expanded: false },
   signalMore: false, // 26차: 시그널 레이더 — 뉴스 연동 특이점 지표 더 보기
+  rsiSignal: { filter: "all", sort: "desc", expanded: false }, // 27차: RSI(14) 종목 시그널 필터·정렬·전체 펼침
   scatterMarket: "all",
   research: {
     reportSector: "전체",
@@ -1294,13 +1298,167 @@ function renderSignalNews() {
   if (box) box.innerHTML = signalNewsHtml();
 }
 
-function radarCardHtml() {
-  return '<section class="card card-pad radar-card" aria-label="오늘의 시그널 레이더" id="radar-card">' +
-    '<div class="card-head" style="margin-bottom:10px"><div><h2 class="card-title">⚡ 오늘의 시그널 레이더</h2>' +
-    '<p class="card-sub">최근 뉴스와 연동된 매크로 특이점 지표, 그리고 추적 ' + UNIVERSE.length + "개 종목에서 자동으로 포착한 투자 참고 시그널 — 기사 원문·종목 상세로 바로 이어집니다.</p></div>" +
+/* ------------------------------ 27차: RSI(14) 구간 · 시각 바 · 종목 시그널 ------------------------------ */
+// 사용자 기준: 80↑ 🔴 극과매수(매수 중단/차익실현) · 70~80 🟠 과매수(매수 중단 검토) · 30~70 중립(60↑ 강세 · 40↓ 약세)
+//            · 20~30 🟢 과매도(분할매수 관심) · 20↓ 🟢 극과매도(강한 저점 관심)
+const RSI_BANDS = [
+  { key: "extreme_ob", emoji: "🔴", label: "극과매수", action: "매수 중단/차익실현", short: "극과매수", badge: "badge-rsi-xob", tone: "xob" },
+  { key: "ob", emoji: "🟠", label: "과매수", action: "매수 중단 검토", short: "과매수", badge: "badge-rsi-ob", tone: "ob" },
+  { key: "neutral_strong", emoji: "", label: "중립 · 강세", action: "60↑ 강세", short: "중립·강세", badge: "badge-slate", tone: "neutral" },
+  { key: "neutral", emoji: "", label: "중립", action: "", short: "중립", badge: "badge-slate", tone: "neutral" },
+  { key: "neutral_weak", emoji: "", label: "중립 · 약세", action: "40↓ 약세", short: "중립·약세", badge: "badge-slate", tone: "neutral" },
+  { key: "os", emoji: "🟢", label: "과매도", action: "분할매수 관심", short: "과매도", badge: "badge-rsi-os", tone: "os" },
+  { key: "extreme_os", emoji: "🟢", label: "극과매도", action: "강한 저점 관심", short: "극과매도", badge: "badge-rsi-xos", tone: "xos" },
+];
+function rsiBand(v) {
+  if (!isNum(v)) return null;
+  if (v >= 80) return RSI_BANDS[0];
+  if (v >= 70) return RSI_BANDS[1];
+  if (v > 30) return v >= 60 ? RSI_BANDS[2] : v <= 40 ? RSI_BANDS[4] : RSI_BANDS[3];
+  if (v > 20) return RSI_BANDS[5];
+  return RSI_BANDS[6];
+}
+function rsiBandFull(b) {
+  if (!b) return "—";
+  if (b.tone === "neutral") return b.label;
+  return b.emoji + " " + b.label + " · " + b.action;
+}
+// 0~100 시각 바 — 20/30/70/80 구간 색띠 + 30 · 70 · 80 기준선 눈금 + 현재값 핀
+function rsiBarHtml(v, opts) {
+  opts = opts || {};
+  const b = rsiBand(v);
+  const val = isNum(v) ? Math.max(0, Math.min(100, v)) : 0;
+  const aria = isNum(v) ? ("RSI(14) " + v.toFixed(1) + " — " + rsiBandFull(b)) : "RSI(14) 값 없음";
+  return '<span class="rsi-bar' + (opts.cls ? " " + opts.cls : "") + '" role="img" aria-label="' + esc(aria) + '">' +
+    '<span class="rsi-zones" aria-hidden="true"><i class="rz-ext-os" style="width:20%"></i><i class="rz-os" style="width:10%"></i><i class="rz-neutral" style="width:40%"></i><i class="rz-ob" style="width:10%"></i><i class="rz-ext-ob" style="width:20%"></i></span>' +
+    '<i class="rsi-tick rt-30" style="left:30%"><b>30</b></i>' +
+    '<i class="rsi-tick rt-70" style="left:70%"><b>70</b></i>' +
+    '<i class="rsi-tick rt-80" style="left:80%"><b>80</b></i>' +
+    (isNum(v) ? '<span class="rsi-pin rp-' + b.tone + '" style="left:' + val.toFixed(1) + '%"><i></i></span>' : "") +
+    "</span>";
+}
+const RSI_VISIBLE_LIMIT = 9;
+function rsiSignalData() {
+  const s = state.rsiSignal || (state.rsiSignal = { filter: "all", sort: "desc", expanded: false });
+  const list = UNIVERSE.filter(it => isNum(it.rsi14));
+  const counts = {
+    all: list.length,
+    halt: list.filter(it => it.rsi14 >= 70).length,
+    extreme: list.filter(it => it.rsi14 >= 80).length,
+    oversold: list.filter(it => it.rsi14 <= 30).length,
+  };
+  let rows = list.slice();
+  if (s.filter === "halt") rows = rows.filter(it => it.rsi14 >= 70);
+  else if (s.filter === "extreme") rows = rows.filter(it => it.rsi14 >= 80);
+  else if (s.filter === "oversold") rows = rows.filter(it => it.rsi14 <= 30);
+  rows.sort((a, b) => (s.sort === "asc" ? 1 : -1) * (a.rsi14 - b.rsi14));
+  return { rows: rows, counts: counts, s: s };
+}
+function rsiSignalRowHtml(it) {
+  const v = it.rsi14;
+  const b = rsiBand(v);
+  const d1 = it.ret ? it.ret.d1 : null;
+  return '<button type="button" class="rsi-item rsi-item-' + b.tone + '" data-action="open-detail" data-sym="' + esc(it.symbol) + '" title="' + esc(stockName(it)) + ' 상세 보기">' +
+    '<span class="rsi-main"><span class="rsi-name">' + esc(stockName(it)) + ' <span class="rsi-sym">' + esc(displaySym(it.symbol)) + '</span></span>' +
+    '<span class="rsi-meta"><span class="t-market ' + (it.market === "US" ? "us" : "kr") + '">' + (it.market === "US" ? "미국" : "국내") + "</span> " + (it.kind === "etf" ? "ETF" : "주식") +
+    ' · 1일 <span class="num ' + pctCls(d1) + '">' + fmtPct(d1, 1) + '</span> · 52주 위치 <span class="num">' + (isNum(it.pos52) ? it.pos52.toFixed(0) + "%" : "—") + "</span></span>" +
+    '<span class="rsi-badge ' + b.badge + '">' + esc(rsiBandFull(b)) + "</span></span>" +
+    '<span class="rsi-side"><span class="rsi-num-wrap"><span class="rsi-num num rsi-t-' + b.tone + '">' + (isNum(v) ? v.toFixed(1) : "—") + '</span><span class="rsi-of">RSI(14)</span></span>' +
+    rsiBarHtml(v, { cls: "rsi-bar-row" }) + "</span></button>";
+}
+function rsiSignalsHtml() {
+  const data = rsiSignalData();
+  const s = data.s, rows = data.rows, c = data.counts;
+  const chips = [
+    ["all", "전체", c.all],
+    ["halt", "매수 중단 (70↑)", c.halt],
+    ["extreme", "극과매수 (80↑)", c.extreme],
+    ["oversold", "과매도 (30↓)", c.oversold],
+  ].map(x => '<button type="button" class="rsi-chip' + (s.filter === x[0] ? " active" : "") + '" data-action="rsi-filter" data-val="' + x[0] + '" aria-pressed="' + (s.filter === x[0] ? "true" : "false") + '">' + x[1] + ' <span class="num rsi-chip-n">' + x[2] + "</span></button>").join("");
+  const sorts = [["desc", "RSI 높은순 ↓"], ["asc", "RSI 낮은순 ↑"]].map(x => '<button type="button" class="' + (s.sort === x[0] ? "active" : "") + '" data-action="rsi-sort" data-val="' + x[0] + '" aria-pressed="' + (s.sort === x[0] ? "true" : "false") + '">' + x[1] + "</button>").join("");
+  const shown = s.expanded ? rows : rows.slice(0, RSI_VISIBLE_LIMIT);
+  const listHtml = shown.length ? '<div class="rsi-grid">' + shown.map(rsiSignalRowHtml).join("") + "</div>"
+    : '<div class="empty-state radar-empty"><b>이 RSI 구간에 해당하는 종목이 없습니다</b>다른 필터를 골라 보세요.</div>';
+  const moreBtn = rows.length > RSI_VISIBLE_LIMIT ? '<div class="radar-more-wrap"><button type="button" class="btn btn-sm btn-soft radar-more" data-action="rsi-more">' + (s.expanded ? "▲ 접기" : "▼ " + (rows.length - RSI_VISIBLE_LIMIT) + "개 더 보기") + "</button></div>" : "";
+  return '<p class="rsi-guide"><b>RSI(14) 기준</b> — <span class="rsi-g xob">80↑ 🔴 극과매수 · 매수 중단/차익실현</span> · <span class="rsi-g ob">70~80 🟠 과매수 · 매수 중단 검토</span> · <span class="rsi-g neu">30~70 중립(60↑ 강세 · 40↓ 약세)</span> · <span class="rsi-g os">20~30 🟢 과매도 · 분할매수 관심</span> · <span class="rsi-g xos">20↓ 🟢 극과매도 · 강한 저점 관심</span></p>' +
+    '<div class="rsi-toolbar"><div class="rsi-chips" role="tablist" aria-label="RSI 빠른 필터">' + chips + '</div>' +
+    '<div class="seg seg-sm rsi-sort" role="group" aria-label="RSI 정렬">' + sorts + "</div></div>" +
+    '<p class="rsi-summary num">현재 <b>' + c.halt + "</b>종목이 RSI 70↑(매수 중단 검토) · <b>" + c.extreme + "</b>종목이 80↑(극과매수) · <b>" + c.oversold + "</b>종목이 30↓(과매도) 구간입니다. (" + c.all + "개 종목 RSI(14) 기준)</p>" +
+    listHtml + moreBtn +
+    '<p class="note rsi-note">※ 강한 추세장에서는 RSI 70↑·30↓이 오래 지속될 수 있어 거래량·이동평균·지지선과 함께 참고하세요.</p>';
+}
+function renderRsiSignals() {
+  const box = $("#rsi-signals-box");
+  if (box) box.innerHTML = rsiSignalsHtml();
+}
+
+/* ------------------------------ 27차: 오늘의 시장 — 시장 체력 한 줄 해설 스트립 ------------------------------ */
+function marketBreadthNarrative(b) {
+  const pct = b && isNum(b.pct) ? b.pct : null;
+  if (pct == null) return { grade: "—", tone: "neutral", line: "시장 폭 데이터를 아직 불러오지 못했습니다." };
+  let grade, tone;
+  if (pct >= 70) { grade = "강함"; tone = "strong"; }
+  else if (pct >= 50) { grade = "양호"; tone = "good"; }
+  else if (pct >= 40) { grade = "중립"; tone = "neutral"; }
+  else if (pct >= 25) { grade = "약함"; tone = "weak"; }
+  else { grade = "매우 약함"; tone = "weak"; }
+  const above = isNum(b.above) ? b.above : null, total = isNum(b.total) ? b.total : null;
+  const base = total ? ("미국 추적 종목 " + total + "개 중 " + above + "개(" + pct.toFixed(1) + "%)만 200일선 위") : ("200일선 위 비중 " + pct.toFixed(1) + "%");
+  const easy = pct >= 50 ? "절반 이상은 200일선 위" : "절반에 못 미침";
+  return { grade: grade, tone: tone, line: base + " — " + easy + ", 시장 체력은 '" + grade + "' 수준입니다." };
+}
+function universeBreadthStats() {
+  const out = { up: 0, down: 0, flat: 0, n: 0, above60: 0, ma60n: 0 };
+  UNIVERSE.forEach(it => {
+    const d1 = it.ret ? it.ret.d1 : null;
+    if (isNum(d1)) { out.n++; if (d1 > 0) out.up++; else if (d1 < 0) out.down++; else out.flat++; }
+    const m60 = maDevOf(it, "ma60");
+    if (isNum(m60)) { out.ma60n++; if (m60 > 0) out.above60++; }
+  });
+  return out;
+}
+function breadthStripHtml(r) {
+  r = r || {};
+  const b = r.breadth || {};
+  const bpct = isNum(b.pct) ? b.pct : null;
+  const bd = b.breakdown || {};
+  const nar = marketBreadthNarrative(b);
+  const us = universeBreadthStats();
+  const upPct = us.n ? (us.up / us.n * 100) : null;
+  const m60Pct = us.ma60n ? (us.above60 / us.ma60n * 100) : null;
+  const idxChip = function (x, name) {
+    if (!x || !isNum(x.pct)) return "";
+    return '<span class="mb-chip">' + name + " 200일선 " + (x.above ? "위" : "아래") + " " + fmtPct(x.pct, 1) + "</span>";
+  };
+  return '<section class="market-breadth mb-' + esc(nar.tone) + '" aria-label="시장 체력 한 줄 해설" id="market-breadth">' +
+    '<div class="mb-head"><div class="mb-score-wrap"><span class="mb-kicker">📊 시장 체력</span>' +
+    '<div class="mb-score num">' + (bpct == null ? "—" : bpct.toFixed(1) + "%") + ' <small>200일선 위 비중</small></div>' +
+    '<span class="mb-grade mb-grade-' + esc(nar.tone) + '">체력 ' + esc(nar.grade) + "</span></div>" +
+    '<p class="mb-line">' + esc(nar.line) + "</p></div>" +
+    '<div class="breadth-track" role="img" aria-label="200일선 위 비중 ' + (bpct == null ? "—" : bpct + "%") + '"><i style="width:' + (bpct == null ? 0 : Math.max(0, Math.min(100, bpct))) + '%"></i><span class="mid"></span></div>' +
+    '<div class="breadth-scale"><span>0% (약함)</span><span>50% 중립선</span><span>100% (강함)</span></div>' +
+    '<div class="mb-chips">' +
+    (bd.stocks ? '<span class="mb-chip">주식 200일선 위 ' + bd.stocks.above + "/" + bd.stocks.total + " · " + Number(bd.stocks.pct).toFixed(1) + "%</span>" : "") +
+    (bd.etfs ? '<span class="mb-chip">ETF 200일선 위 ' + bd.etfs.above + "/" + bd.etfs.total + " · " + Number(bd.etfs.pct).toFixed(1) + "%</span>" : "") +
+    (upPct == null ? "" : '<span class="mb-chip">직전 거래일 상승 ' + us.up + "/" + us.n + " · " + upPct.toFixed(1) + "%</span>") +
+    (m60Pct == null ? "" : '<span class="mb-chip">60일선 위 ' + us.above60 + "/" + us.ma60n + " · " + m60Pct.toFixed(1) + "%</span>") +
+    idxChip(r.spx200, "S&P 500") + idxChip(r.ndx200, "나스닥100") + "</div>" +
+    '<p class="breadth-note">' + esc((b.date ? b.date + " 기준 · " : "") + (b.source || "")) + "</p></section>";
+}
+
+// 5차 '오늘의 시그널 레이더' → 27차 '오늘의 시장'으로 개편 (뉴스 연동 특이점 지표 + RSI 종목 시그널 + 패턴 신호)
+function radarCardHtml(stripHtml) {
+  const r = (DATA && DATA.risk) || {};
+  return '<section class="card card-pad radar-card today-market" aria-label="오늘의 시장" id="radar-card">' +
+    '<div class="card-head" style="margin-bottom:10px"><div><h2 class="card-title">⚡ 오늘의 시장</h2>' +
+    '<p class="card-sub">오늘 시장 체력(시장 폭)을 쉬운 한 줄로 먼저 읽고, 최근 뉴스와 연결된 매크로 특이점 지표 → RSI(14)로 본 종목 시그널 순서로 봅니다.</p></div>' +
     '<span class="badge badge-indigo">자동 스캔</span></div>' +
+    (stripHtml || breadthStripHtml(r)) +
     '<div id="signal-news-box">' + signalNewsHtml() + "</div>" +
-    '<h3 class="radar-subhead radar-subhead-stocks">🔥 종목 시그널</h3>' +
+    '<h3 class="radar-subhead radar-subhead-stocks">🔥 종목 시그널 <span class="badge badge-indigo">RSI(14) 중심</span></h3>' +
+    '<div id="rsi-signals-box">' + rsiSignalsHtml() + "</div>" +
+    '<h3 class="radar-subhead radar-subhead-pattern">🔎 패턴별 종목 신호</h3>' +
+    '<p class="snews-intro">신고가 근접 · 과매도 반등 후보 · 20/60일선 정배열 · 고변동 종목을 패턴별로 모아 봅니다.</p>' +
     '<div id="radar-box">' + radarInnerHtml() + "</div></section>";
 }
 
@@ -1308,6 +1466,7 @@ function renderRadar() {
   const box = $("#radar-box");
   if (box) box.innerHTML = radarInnerHtml();
   renderSignalNews();
+  renderRsiSignals();
 }
 
 /* ------------------------------ 6차 복원: 경보 · 신호 · 관계 차트 ------------------------------ */
@@ -2623,21 +2782,8 @@ function renderBriefing() {
 
   const lines = [r.status_line, r.next_line, r.trend_line].filter(Boolean).map(t => "<li>" + esc(t) + "</li>").join("");
 
-  const breadth = r.breadth || {};
-  const bpct = isNum(breadth.pct) ? breadth.pct : null;
-  const bd = breadth.breakdown || {};
-  const breadthHtml = '<div class="card card-pad breadth-card">' +
-    '<div class="card-head" style="margin-bottom:2px"><div><h3 class="card-title">📊 시장 폭 (Breadth)</h3><p class="card-sub">200일 이동평균선 위에 있는 추적 종목 비율</p></div>' +
-    '<span class="badge ' + (bpct == null ? "badge-slate" : bpct >= 50 ? "badge-up" : "badge-down") + '">' + (bpct == null ? "—" : (bpct >= 50 ? "50% 이상" : "50% 미만")) + "</span></div>" +
-    '<div class="breadth-top"><div class="breadth-pct num">' + (bpct == null ? "—" : bpct.toFixed(1) + "%") + "</div>" +
-    '<div class="note num">' + (breadth.above != null ? breadth.above + " / " + breadth.total + " 종목" : "") + (breadth.date ? " · " + esc(breadth.date) + " 기준" : "") + "</div></div>" +
-    '<div class="breadth-track" role="img" aria-label="시장 폭 ' + (bpct == null ? "—" : bpct + "%") + '"><i style="width:' + (bpct == null ? 0 : Math.max(0, Math.min(100, bpct))) + '%"></i><span class="mid"></span></div>' +
-    '<div class="breadth-scale"><span>0% (위험)</span><span>50% 중립선</span><span>100% (강세)</span></div>' +
-    '<div class="breadth-breakdown">' +
-    (bd.stocks ? '<span class="chip">주식 ' + bd.stocks.above + "/" + bd.stocks.total + " · " + bd.stocks.pct + '%</span>' : "") +
-    (bd.etfs ? '<span class="chip">ETF ' + bd.etfs.above + "/" + bd.etfs.total + " · " + bd.etfs.pct + '%</span>' : "") +
-    "</div>" +
-    '<p class="breadth-note">' + esc(breadth.source || "") + "</p></div>";
+  // 27차: 시장 폭은 '오늘의 시장' 상단의 한 줄 해설 스트립으로 흡수한다 (실데이터 기반)
+  const breadthHtml = breadthStripHtml(r);
 
   // 뉴스 (상위 6건)
   const news = (DATA.news || []).slice(0, 6).map(n => {
@@ -2690,21 +2836,17 @@ function renderBriefing() {
     "</div>" +
     "</section>" +
 
-    quadrantCardHtml() +
+    // 27차: 거시경제 4사분면 국면 지도는 거시경제 ▸ 전체 지표 요약(핵심 지표 카드 → 4사분면 → 전체 지표 요약 표)으로 이동
     liquidityCardHtml() +
     alertCardHtml(r) +
     signalsCardHtml(r) +
     relationCardHtml(r) +
     "</div>" +
 
-    subOpen("briefing", "radar") + radarCardHtml() + "</div>" +
-
-    subOpen("briefing", "summary") +
-    (cps ? '<section aria-label="오늘의 시장 요약 체크포인트"><h2 class="section-title">🧭 오늘의 시장 요약 체크포인트</h2>' +
+    subOpen("briefing", "market") + radarCardHtml(breadthHtml) +
+    (cps ? '<section aria-label="오늘의 시장 체크포인트"><h2 class="section-title">🧭 오늘의 시장 체크포인트</h2>' +
     '<p class="section-sub">종합위험도·장단기 금리차·10년물·VIX·MOVE·CNN 심리·시장 폭·하이일드 스프레드를 점수화해 고른 주목 포인트 3가지입니다.</p>' +
     '<div class="brief-cps" style="margin-top:10px">' + cps + "</div></section>" : "") +
-
-    '<section aria-label="시장 폭">' + breadthHtml + "</section>" +
 
     '<section class="card card-pad" aria-label="주요 뉴스"><div class="card-head"><div><h2 class="card-title">🗞️ 주요 뉴스</h2><p class="card-sub">' + esc((DATA.news_meta || {}).source || "Google News RSS") + " · " + esc((DATA.news_meta || {}).fetchedAtLabel || "") + '</p></div>' +
     '<a class="btn btn-sm btn-soft" href="#tab-research" data-tab="research" data-action="research-jump" data-val="research-news">전체 뉴스 보기 →</a></div><div class="news-grid">' + (news || '<div class="empty-state">표시할 뉴스가 없습니다.</div>') + "</div></section>" +
@@ -4103,9 +4245,8 @@ function screenerRows() {
 function rsiCellHtml(it) {
   if (!isNum(it.rsi14)) return "—";
   const v = it.rsi14;
-  const cls = v <= 30 ? "down" : v >= 70 ? "up" : "";
-  const tag = v <= 30 ? "과매도" : v >= 70 ? "과매수" : "";
-  return '<span class="num ' + cls + '" style="font-weight:700">' + v.toFixed(1) + "</span>" + (tag ? ' <span class="badge badge-' + (v <= 30 ? "down" : "up") + '">' + tag + "</span>" : "");
+  const b = rsiBand(v);
+  return '<span class="num rsi-cell rsi-t-' + b.tone + '" style="font-weight:800">' + v.toFixed(1) + '</span> <span class="badge ' + b.badge + '">' + esc(b.short) + "</span>";
 }
 function posCellHtml(it) {
   if (!isNum(it.pos52)) return "—";
@@ -4302,7 +4443,7 @@ function renderScreenerResults() {
         '<div class="sc-rets">' +
         ["d1", "m1", "m3", "y1"].map(k => '<span class="delta-chip ' + pctCls(it.ret ? it.ret[k] : null) + '">' + PERIOD_LABEL[k] + " " + fmtPct(it.ret ? it.ret[k] : null) + "</span>").join("") +
         "</div>" +
-        '<div class="sc-foot"><span>RSI ' + (rsi == null ? "—" : rsi.toFixed(1)) + "</span>" + posCellHtml(it) + "</div></div>";
+        '<div class="sc-foot"><span>RSI ' + (rsi == null ? "—" : rsi.toFixed(1) + ' <span class="badge ' + rsiBand(rsi).badge + '">' + esc(rsiBand(rsi).short) + "</span>") + "</span>" + posCellHtml(it) + "</div></div>";
     }).join("");
     box.innerHTML = countHtml + '<div class="stock-card-grid">' + cards + "</div>";
     return;
@@ -4782,15 +4923,16 @@ function renderMacro() {
   const periodTxt = esc({ "3m": "3개월", "6m": "6개월", "1y": "1년", "2y": "2년", "3y": "3년" }[state.macroPeriod] || "1년");
   const subDesc = sub === "rates" ? "미국 국채 금리·장단기 금리차·변동성(VIX·MOVE)·빚투(신용잔고)를 한 화면에서 봅니다."
     : sub === "assets" ? "달러·원/달러 환율·원자재·비트코인·심리 지표와 종합위험도 구성·해석을 봅니다."
-    : "16개 핵심 지표의 현재값·변화·상태를 맨 위 요약 표에서 먼저 비교하고, 아래 카드로 1년 흐름까지 봅니다.";
+    : "16개 핵심 지표를 1년 미니 차트 카드로 먼저 한눈에 보고, 거시경제 4사분면 국면 지도 → 아래 📋 전체 지표 요약 표 순서로 봅니다.";
   el.innerHTML =
     '<div class="page-head"><div><h1 class="page-title">' + esc(subLabel("macro", sub)) + '</h1>' +
     '<p class="page-sub">' + esc(subDesc) + "</p></div>" +
     '<div class="page-head-right">' + (sub === "table" ? "" : '<div class="seg seg-sm" role="tablist" aria-label="차트 기간">' + vs + "</div>") + "</div></div>" +
     subBarHtml("macro") +
     subOpen("macro", "table") +
+    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표 카드</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다. 카드를 누르면 아래 📋 전체 지표 요약 표의 해당 지표 행으로 이동해 잠깐 강조합니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
+    quadrantCardHtml() +
     indicatorTableHtml() +
-    '<section aria-label="핵심 지표 16개"><h2 class="section-title">핵심 지표 카드</h2><p class="section-sub">각 카드는 1년 미니 차트 · 변화는 전일 / 1주 / 1개월 기준입니다. 카드를 누르면 위 📋 전체 지표 요약 표의 해당 지표 행으로 이동해 잠깐 강조합니다.</p><div class="ind-grid" style="margin-top:10px">' + inds + "</div></section>" +
     "</div>" +
     subOpen("macro", "rates") +
     '<section aria-label="금리·변동성·빚투 차트"><h2 class="section-title">금리 · 변동성 · 빚투 추이</h2><p class="section-sub">' + periodTxt + ' 구간 추이(차트 기간 버튼으로 3개월~3년 전환) · 출처 Yahoo Finance · CNBC · FINRA</p>' +
@@ -4827,7 +4969,7 @@ function renderPortfolio() {
     const spark = h && h.c ? sparkSvg(h.c.slice(-52), { w: 260, h: 42, area: true }) : "";
     const rsi = isNum(it.rsi14) ? it.rsi14.toFixed(1) : "—";
     return '<div class="watch-card" data-action="open-detail" data-sym="' + esc(sym) + '" tabindex="0" role="button">' +
-      '<div class="wc-head"><div style="min-width:0"><div class="wc-name">' + esc(stockName(it)) + '</div><div class="sc-sym">' + esc(displaySym(sym)) + " · " + (it.market === "US" ? "미국" : "국내") + " " + (it.kind === "etf" ? "ETF" : "주식") + " · RSI " + rsi + "</div></div>" +
+      '<div class="wc-head"><div style="min-width:0"><div class="wc-name">' + esc(stockName(it)) + '</div><div class="sc-sym">' + esc(displaySym(sym)) + " · " + (it.market === "US" ? "미국" : "국내") + " " + (it.kind === "etf" ? "ETF" : "주식") + " · RSI " + rsi + (isNum(it.rsi14) ? " · " + esc(rsiBand(it.rsi14).short) : "") + "</div></div>" +
       '<button type="button" class="star-btn on" data-action="toggle-watch" data-sym="' + esc(sym) + '" data-watch-label="star" aria-label="관심종목에서 빼기" aria-pressed="true">★</button></div>' +
       '<div class="wc-price num">' + priceTxt(it.price, it.currency) + "</div>" +
       '<div class="wc-rets">' + ["d1", "m1", "y1"].map(k => '<span class="delta-chip ' + pctCls(it.ret ? it.ret[k] : null) + '">' + PERIOD_LABEL[k] + " " + fmtPct(it.ret ? it.ret[k] : null) + "</span>").join("") + "</div>" +
@@ -4851,7 +4993,7 @@ function renderPortfolio() {
     '<ul class="strategy-list">' +
     '<li><b>① 비교</b> 관심종목이 2개 이상이면 상단 <b>🔥 섹터·종목 ▸ 종목 비교</b>에서 정규화 수익률을 겹쳐 비교합니다.</li>' +
     '<li><b>② 백테스트</b> <b>관심종목을 포트폴리오로 불러오기</b>로 비중을 넣고 1~2년 합산 수익률을 S&P 500과 비교합니다.</li>' +
-    '<li><b>③ 신호 확인</b> 52주 신고가 근접·RSI 과매도·골든 모멘텀 같은 신호는 <b>시그널 레이더</b>와 <b>종목 검색</b>에서 확인합니다.</li>' +
+    '<li><b>③ 신호 확인</b> 52주 신고가 근접·RSI 과열/과매도·골든 모멘텀 같은 신호는 <b>오늘의 시장</b>과 <b>종목 검색</b>에서 확인합니다.</li>' +
     '</ul></section>';
 
   el.innerHTML =
@@ -5427,7 +5569,7 @@ function detailStatsHtml(it) {
   const ret = it.ret || {};
   const md = it.maDev || {};
   const rsi = isNum(it.rsi14) ? it.rsi14 : null;
-  const rsiTone = rsi == null ? "" : rsi <= 30 ? '<span class="badge badge-down">과매도</span>' : rsi >= 70 ? '<span class="badge badge-up">과매수</span>' : '<span class="badge badge-slate">중립</span>';
+  const rsiTone = rsi == null ? "" : '<span class="badge ' + rsiBand(rsi).badge + '">' + esc(rsiBand(rsi).short) + "</span>";
   const boxes = [
     ["1일", fmtPct(ret.d1), pctCls(ret.d1)], ["1주", fmtPct(ret.w1), pctCls(ret.w1)],
     ["1개월", fmtPct(ret.m1), pctCls(ret.m1)], ["3개월", fmtPct(ret.m3), pctCls(ret.m3)],
@@ -7016,7 +7158,7 @@ function openHelpModal() {
   if (!root) return;
   const help = [
     { t: "🧭 6개 메뉴 — 오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치 · 캘린더 · 포트폴리오",
-      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 6개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보(지금이 어느 시기인가 국면 게이지 · 핵심 근거 3가지) · 시그널 레이더(최근 뉴스와 연결된 특이점 지표 + 종목 시그널) · 오늘의 시장 요약. ② <b>🔥 섹터·종목</b> — 섹터 순환매(RRG 4사분면 · 바통 터치 타임라인) · 주도주(가로 막대 보드 · 신호 배지 · 상승·하락 Top 10) · 종목 검색 · 종목 비교 · 리스크-수익률 산점도. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치</b> — 산업·기업 리포트 · 전체 뉴스·아카이브 · 13F 대가 포트폴리오. ⑤ <b>📅 캘린더</b> — 주간 보드 · 월간 달력 · 전체 일정 목록 · 2027 금리 결정 일정표. ⑥ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
+      b: "데스크톱 상단 메뉴와 모바일 하단 탭바는 같은 6개 축입니다. ① <b>📰 오늘의 브리핑</b> — 종합 위험도 &amp; 경보(지금이 어느 시기인가 국면 게이지 · 핵심 근거 3가지) · 오늘의 시장(시장 체력 한 줄 해설 + 최근 뉴스와 연결된 특이점 지표 + RSI(14) 중심 종목 시그널 + 패턴별 종목 신호). ② <b>🔥 섹터·종목</b> — 섹터 순환매(RRG 4사분면 · 바통 터치 타임라인) · 주도주(가로 막대 보드 · 신호 배지 · 상승·하락 Top 10) · 종목 검색 · 종목 비교 · 리스크-수익률 산점도. ③ <b>🌍 거시경제</b> — 📋 전체 지표 요약(첫 화면 · 핵심 지표 카드 → 거시경제 4사분면 국면 지도 → 전체 지표 요약 표) · 📈 금리·변동성(VIX/MOVE)·빚투 · 🛢️ 원자재·환율·종합위험 추이. ④ <b>📑 리서치</b> — 산업·기업 리포트 · 전체 뉴스·아카이브 · 13F 대가 포트폴리오. ⑤ <b>📅 캘린더</b> — 주간 보드 · 월간 달력 · 전체 일정 목록 · 2027 금리 결정 일정표. ⑥ <b>💼 포트폴리오</b> — 백테스트 · 관심종목. 각 메뉴 안에서는 서브탭·드롭다운·📌 전체 메뉴로 하위 뷰를 바로 오갈 수 있습니다." },
     { t: "🔄 데이터는 어떻게 최신으로 유지되나요?",
       b: "이 페이지는 빌드 없는 정적 사이트(GitHub Pages)라서 서버가 따로 없습니다. 대신 GitHub Actions 워크플로우가 <b>평일 장중 30분~1시간 간격</b>으로 <code>scripts/update_market.py</code> 를 실행해 공개 시세·지수·뉴스·환율 등을 모으고, 결과를 <code>data/market_data.json</code> 에 커밋·푸시합니다. 페이지는 그 JSON 한 파일을 읽어 화면을 그립니다." },
     { t: "⚡ 실시간 연동이 동작하는 원리",
@@ -7204,6 +7346,25 @@ document.addEventListener("click", function (ev) {
     renderSignalNews();
     return;
   }
+  if (action === "rsi-filter") {
+    const v = el.getAttribute("data-val") || "all";
+    if (["all", "halt", "extreme", "oversold"].indexOf(v) >= 0) {
+      state.rsiSignal.filter = v;
+      state.rsiSignal.expanded = false;
+      renderRsiSignals();
+    }
+    return;
+  }
+  if (action === "rsi-sort") {
+    state.rsiSignal.sort = el.getAttribute("data-val") === "asc" ? "asc" : "desc";
+    renderRsiSignals();
+    return;
+  }
+  if (action === "rsi-more") {
+    state.rsiSignal.expanded = !state.rsiSignal.expanded;
+    renderRsiSignals();
+    return;
+  }
   if (action === "scatter-market") {
     state.scatterMarket = el.getAttribute("data-val") || "all";
     renderScatter();
@@ -7220,7 +7381,7 @@ document.addEventListener("click", function (ev) {
     const v = el.getAttribute("data-val") || "1y";
     if (!QUAD_PERIODS.some(p => p.key === v)) return;
     state.quadPeriod = v;
-    if (DATA) renderBriefing();
+    if (DATA) renderMacro(); // 27차: 4사분면 카드가 거시경제 ▸ 전체 지표 요약으로 이동
     return;
   }
   if (action === "overlay-index") {
