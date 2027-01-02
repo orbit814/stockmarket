@@ -9,8 +9,8 @@
 <script>document.documentElement.className += " js";</script>
 <link rel="canonical" href="https://orbit814.github.io/stockmarket/">
 <!-- 20차: 파비콘 — 인디고 타일 위 펄스 폭스(🦊) -->
-<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270102-25">
-<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270102-25">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=20270102-26">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=20270102-26">
 <!-- 20차: 카톡·커뮤니티·X 공유 미리보기 카드 (Open Graph · Twitter Card) -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="마켓 펄스">
@@ -38,7 +38,7 @@
 <meta name="market-pulse-support-url" content="">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="assets/style.css?v=20270102-25">
+<link rel="stylesheet" href="assets/style.css?v=20270102-26">
 </head>
 <body>
 <header class="site-header" id="site-header">
@@ -88,13 +88,23 @@
         </div>
       </div>
       <div class="nav-menu" data-menu="research">
-        <button type="button" class="top-link nav-trigger" data-menu-trigger="research" data-tab="research" data-menu-label="📑 리서치·일정" aria-haspopup="true" aria-expanded="false">📑 리서치·일정<span class="caret" aria-hidden="true">▾</span></button>
-        <div class="nav-dropdown" role="menu" aria-label="리서치·일정 하위 메뉴">
+        <button type="button" class="top-link nav-trigger" data-menu-trigger="research" data-tab="research" data-menu-label="📑 리서치" aria-haspopup="true" aria-expanded="false">📑 리서치<span class="caret" aria-hidden="true">▾</span></button>
+        <div class="nav-dropdown" role="menu" aria-label="리서치 하위 메뉴">
           <div class="nav-list">
             <button type="button" class="nav-item" role="menuitem" data-nav-tab="research" data-nav-sub="reports">🏭 산업·기업 리포트</button>
             <button type="button" class="nav-item" role="menuitem" data-nav-tab="research" data-nav-sub="news">🗞️ 전체 뉴스·아카이브</button>
             <button type="button" class="nav-item" role="menuitem" data-nav-tab="research" data-nav-sub="gurus">🏛️ 13F 대가 포트폴리오</button>
-            <button type="button" class="nav-item" role="menuitem" data-nav-tab="research" data-nav-sub="calendar">📅 경제·실적 캘린더</button>
+          </div>
+        </div>
+      </div>
+      <div class="nav-menu" data-menu="calendar">
+        <button type="button" class="top-link nav-trigger" data-menu-trigger="calendar" data-tab="calendar" data-menu-label="📅 캘린더" aria-haspopup="true" aria-expanded="false">📅 캘린더<span class="caret" aria-hidden="true">▾</span></button>
+        <div class="nav-dropdown" role="menu" aria-label="캘린더 하위 메뉴">
+          <div class="nav-list">
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="calendar" data-nav-sub="week">📅 주간 보드</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="calendar" data-nav-sub="month">🗓️ 월간 달력</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="calendar" data-nav-sub="list">📋 전체 일정 목록</button>
+            <button type="button" class="nav-item" role="menuitem" data-nav-tab="calendar" data-nav-sub="rates">🏦 2027 금리 결정</button>
           </div>
         </div>
       </div>
@@ -121,7 +131,7 @@
       <div class="all-menu-head">
         <div>
           <b class="all-menu-title">📌 전체 메뉴</b>
-          <p class="all-menu-sub note">오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치·일정 · 포트폴리오 — 5개 메뉴의 모든 하위 뷰로 1클릭 이동</p>
+          <p class="all-menu-sub note">오늘의 브리핑 · 섹터·종목 · 거시경제 · 리서치 · 캘린더 · 포트폴리오 — 6개 메뉴의 모든 하위 뷰로 1클릭 이동</p>
         </div>
         <button type="button" class="btn btn-sm" data-action="close-all-menu" aria-label="전체 메뉴 닫기">✕ 닫기</button>
       </div>
@@ -142,7 +152,8 @@
   <section class="tab-section active" id="tab-briefing" aria-label="오늘의 브리핑"><div class="loading-box"><span class="spin"></span> 데이터 불러오는 중…</div></section>
   <section class="tab-section" id="tab-sector" aria-label="섹터·종목"></section>
   <section class="tab-section" id="tab-macro" aria-label="거시경제"></section>
-  <section class="tab-section" id="tab-research" aria-label="리서치·일정"></section>
+  <section class="tab-section" id="tab-research" aria-label="리서치"></section>
+  <section class="tab-section" id="tab-calendar" aria-label="캘린더"></section>
   <section class="tab-section" id="tab-portfolio" aria-label="포트폴리오"></section>
 
   <footer class="site-footer">
@@ -162,11 +173,12 @@
   <a class="bottom-tab" href="#tab-sector" data-tab="sector"><span class="ic" aria-hidden="true">🔥</span><span>섹터·종목</span></a>
   <a class="bottom-tab" href="#tab-macro" data-tab="macro"><span class="ic" aria-hidden="true">🌍</span><span>거시경제</span></a>
   <a class="bottom-tab" href="#tab-research" data-tab="research"><span class="ic" aria-hidden="true">📑</span><span>리서치</span></a>
+  <a class="bottom-tab" href="#tab-calendar" data-tab="calendar"><span class="ic" aria-hidden="true">📅</span><span>캘린더</span></a>
   <a class="bottom-tab" href="#tab-portfolio" data-tab="portfolio"><span class="ic" aria-hidden="true">💼</span><span>포트폴리오</span></a>
 </nav>
 
 <div id="modal-root"></div>
 <div id="toast-root" aria-live="polite"></div>
-<script src="assets/app.js?v=20270102-25"></script>
+<script src="assets/app.js?v=20270102-26"></script>
 </body>
 </html>

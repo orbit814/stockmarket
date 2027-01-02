@@ -549,6 +549,83 @@ NEWS_QUERIES = [
     ("유가 원자재", "에너지·원자재"),
     ("원달러 환율", "지정학·시장"),
     ("버핏 투자 대가", "투자 대가"),
+    # 26차: 거시·자산군별 특이점 뉴스 보강 (지정학·유가·크립토·금리·금·환율·반도체)
+    ("미국 이란 공습", "지정학·시장"),
+    ("국제유가 WTI", "에너지·원자재"),
+    ("비트코인 가상자산", "지정학·시장"),
+    ("금값 달러 환율", "에너지·원자재"),
+    ("미국 국채 금리 연준", "연준·금리"),
+    ("반도체 AI 주가", "빅테크·AI"),
+]
+
+# 26차: 시그널 레이더 — 최근 뉴스와 연결하는 '특이점 지표' 수집·매칭 설정 --------------
+# 일반 뉴스 목록(news)과 별도로, 자산군별 검색어로 한 번 더 모아 특이점 지표에 붙일 후보 풀을 만든다.
+SIGNAL_NEWS_QUERIES = [
+    ("미국 이란 공습", "지정학·시장"),
+    ("국제유가 WTI 급등", "에너지·원자재"),
+    ("비트코인 급락", "지정학·시장"),
+    ("미국 10년물 국채 금리", "연준·금리"),
+    ("연준 금리 인상", "연준·금리"),
+    ("금값 금 선물", "에너지·원자재"),
+    ("원달러 환율", "지정학·시장"),
+    ("구리 관세", "에너지·원자재"),
+    ("반도체 주가 급락", "빅테크·AI"),
+]
+SIGNAL_NEWS_WINDOW = "3d"
+SIGNAL_NEWS_PER_QUERY = 6
+SIGNAL_NEWS_MAX_PER_ITEM = 2      # 지표 하나에 붙이는 최신 기사 최대 건수
+SIGNAL_NEWS_MAX_AGE_DAYS = 7.0    # 이보다 오래된 기사는 매칭하지 않는다(최신 뉴스만)
+
+# 특이점 지표 후보 정의 — 값·변동폭·상태는 모두 market_data 실측값에서 계산한다.
+SIGNAL_INDICATOR_DEFS = [
+    {"key": "oil", "emoji": "🛢️", "label": "국제유가 (WTI)", "asset": "유가",
+     "keywords": ["유가", "원유", "wti", "브렌트", "석유", "opec"],
+     "strongKeywords": ["유가", "원유", "wti"]},
+    {"key": "btc", "emoji": "₿", "label": "비트코인 (BTC)", "asset": "크립토",
+     "keywords": ["비트코인", "가상자산", "암호화폐", "크립토", "bitcoin", "이더리움"],
+     "strongKeywords": ["비트코인", "가상자산", "암호화폐", "bitcoin"]},
+    {"key": "copper", "emoji": "🔶", "label": "구리 (Copper)", "asset": "구리",
+     "keywords": ["구리", "copper"], "strongKeywords": ["구리", "copper"]},
+    {"key": "us10y", "emoji": "🏦", "label": "미국 10년물 금리", "asset": "금리",
+     "keywords": ["10년물", "국채 금리", "국채금리", "연준", "fomc", "금리"],
+     "strongKeywords": ["10년물", "국채"]},
+    {"key": "move", "emoji": "📐", "label": "MOVE (채권 변동성)", "asset": "채권",
+     "keywords": ["move", "채권 변동성", "채권변동성"], "strongKeywords": ["move", "채권 변동성"]},
+    {"key": "vix", "emoji": "😱", "label": "VIX (주식 변동성)", "asset": "변동성",
+     "keywords": ["vix", "공포지수", "변동성 지수"], "strongKeywords": ["vix", "공포지수"]},
+    {"key": "gold", "emoji": "🥇", "label": "금 (Gold)", "asset": "금",
+     "keywords": ["금값", "국제금", "금 선물", "금시세", "gold", "안전자산"],
+     "strongKeywords": ["금값", "국제금", "금 선물", "금시세", "gold"]},
+    {"key": "usdkrw", "emoji": "💵", "label": "원/달러 환율", "asset": "환율",
+     "keywords": ["원·달러", "원/달러", "원달러", "환율", "원화"],
+     "strongKeywords": ["원·달러", "원/달러", "원달러", "환율"]},
+    {"key": "dxy", "emoji": "💲", "label": "달러인덱스 (DXY)", "asset": "달러",
+     "keywords": ["달러인덱스", "달러 인덱스", "dxy", "달러 강세", "강달러", "달러 약세"],
+     "strongKeywords": ["달러인덱스", "달러 인덱스", "dxy"]},
+    {"key": "ndx", "emoji": "📉", "label": "나스닥100", "asset": "증시",
+     "keywords": ["나스닥"], "strongKeywords": ["나스닥"]},
+    {"key": "kospi", "emoji": "🇰🇷", "label": "코스피", "asset": "증시",
+     "keywords": ["코스피", "코스닥"], "strongKeywords": ["코스피", "코스닥"]},
+    {"key": "hy", "emoji": "📊", "label": "하이일드 스프레드", "asset": "신용",
+     "keywords": ["하이일드", "신용스프레드", "회사채"], "strongKeywords": ["하이일드", "신용스프레드"]},
+]
+SIGNAL_INDICATOR_BY_KEY = {d["key"]: d for d in SIGNAL_INDICATOR_DEFS}
+
+# 기사 제목에서 '연결 태그'를 뽑는 규칙 (앞에 올수록 우선, 최대 3개)
+SIGNAL_TAG_RULES = [
+    ("지정학", ["이란", "트럼프", "중동", "공습", "타격", "이스라엘", "전쟁", "호르무즈", "지정학", "geopolit", "iran"]),
+    ("유가", ["유가", "원유", "wti", "브렌트", "석유", "opec"]),
+    ("크립토", ["비트코인", "가상자산", "암호화폐", "크립토", "bitcoin", "이더리움"]),
+    ("급락", ["급락", "폭락", "하락", "추락", "약세", "crash", "selloff", "plunge"]),
+    ("급등", ["급등", "폭등", "상승", "강세", "치솟", "surge", "rally", "jump", "soar"]),
+    ("관세", ["관세", "tariff"]),
+    ("금리", ["금리", "국채", "10년물", "연준", "fomc", "파월", "긴축", "인상"]),
+    ("연준", ["연준", "fomc", "파월", "federal reserve"]),
+    ("달러", ["달러", "환율", "원화", "dxy"]),
+    ("금", ["금값", "금 선물", "국제금", "금시세", "gold", "안전자산"]),
+    ("구리", ["구리", "copper"]),
+    ("반도체", ["반도체", "엔비디아", "hbm", "삼성전자", "하이닉스"]),
+    ("증시", ["코스피", "코스닥", "나스닥", "증시", "주가", "s&p", "다우", "월가"]),
 ]
 GURU_NAMES = [
     "워런 버핏", "버핏", "빌 애크먼", "스탠리 드러켄밀러", "레이 달리오", "하워드 막스",
@@ -1313,6 +1390,278 @@ def merge_reports(existing: list[dict], fresh: list[dict], now: datetime | None 
 
 
 # ---------------------------------------------------------------------------
+# 26차: 시그널 레이더 — 실측 '특이점 지표' + 최근 뉴스 키워드 매칭
+# ---------------------------------------------------------------------------
+def _signal_kw_hit(title_low: str, kw: str) -> bool:
+    """제목(소문자)에 키워드가 있는지. 짧은 영문 약어(wti·vix·move·dxy 등)는 단어 경계로 본다."""
+    kw = str(kw or "").lower()
+    if not kw:
+        return False
+    if kw.isascii() and kw.isalnum() and len(kw) <= 5:
+        return re.search(r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])", title_low) is not None
+    return kw in title_low
+
+
+def _signal_tags(title: str, asset: str = "") -> list[str]:
+    """기사 제목에서 연결 태그를 뽑는다. 지표의 자산 태그(유가·크립토·금리 등)를 맨 앞에 둔다."""
+    low = (title or "").lower()
+    tags = [asset] if asset else []
+    for tag, kws in SIGNAL_TAG_RULES:
+        if any(_signal_kw_hit(low, k) for k in kws) and tag not in tags:
+            tags.append(tag)
+    return tags[:3]
+
+
+def build_signal_news(session: requests.Session | None = None,
+                      per_query: int = SIGNAL_NEWS_PER_QUERY,
+                      window: str = SIGNAL_NEWS_WINDOW) -> list[dict]:
+    """거시·자산군별 검색어로 특이점 뉴스 후보를 모은다. 제목·출처·시각·링크가 있는 기사만 남긴다."""
+    s = session or default_session()
+    raw: list[dict] = []
+    errors: list[str] = []
+    for q, cat in SIGNAL_NEWS_QUERIES:
+        try:
+            raw.extend(fetch_google_news(q, cat, session=s, window=window)[:per_query])
+        except Exception as exc:  # 한 검색어 실패는 전체 실패로 보지 않는다
+            errors.append(f"{q}: {exc}")
+    seen: set[str] = set()
+    out: list[dict] = []
+    for it in sorted(raw, key=lambda x: x.get("publishedAt") or "", reverse=True):
+        key = _norm_title(it.get("title"))
+        if not key or key in seen:
+            continue
+        if not (it.get("title") and it.get("source") and it.get("url") and it.get("publishedAt")):
+            continue
+        seen.add(key)
+        out.append(it)
+    if not out:
+        raise ValueError("; ".join(errors) or "no signal news")
+    return out
+
+
+def _signal_candidates(data: dict) -> list[dict]:
+    """특이점 지표 후보를 실측값에서 계산한다. notable=False 인 지표는 레이더에 올리지 않는다."""
+    out: list[dict] = []
+    inds = {i.get("id"): i for i in (data.get("indicators") or []) if isinstance(i, dict)}
+    macs = {i.get("id"): i for i in (data.get("macro") or []) if isinstance(i, dict)}
+
+    def _d1(item, field="pct"):
+        try:
+            v = item["changes"]["d1"][field]
+            return float(v) if v is not None else None
+        except Exception:
+            return None
+
+    def add(key, value, display, chg_pct, chg_text, basis, state, tone, notable, score, note=None, extra=None):
+        d = SIGNAL_INDICATOR_BY_KEY[key]
+        out.append({"key": key, "emoji": d["emoji"], "label": d["label"], "asset": d["asset"],
+                    "keywords": d["keywords"], "strongKeywords": d.get("strongKeywords") or [],
+                    "value": value, "display": display,
+                    "changePct": chg_pct, "changeText": chg_text, "changeBasis": basis,
+                    "state": state, "tone": tone, "note": note, "extra": extra,
+                    "notable": bool(notable), "score": round(float(score), 2)})
+
+    # 1) 국제유가 (WTI) — 하루 ±3% 이상이면 특이점
+    it = inds.get("wti")
+    if it and it.get("value") is not None:
+        p = _d1(it, "pct")
+        if p is not None:
+            state = "급등" if p >= 4 else "상승" if p >= 1 else "급락" if p <= -4 else "하락" if p <= -1 else "보합"
+            add("oil", float(it["value"]), it.get("display") or f"{float(it['value']):g}", p, f"{p:+.2f}%", "하루",
+                state, "up" if p > 0 else "down" if p < 0 else "flat", abs(p) >= 3.0, abs(p) / 3.0)
+
+    # 2) 비트코인 (BTC) + MVRV Z 구간 — 하루 ±3% 이상 또는 MVRV 극단 구간(과열·과매도)
+    it = macs.get("btc")
+    mvrv = ((data.get("liquidity") or {}).get("mvrv") or {}) if isinstance(data.get("liquidity"), dict) else {}
+    mv_ok = bool(mvrv.get("ok"))
+    mv_zone = mvrv.get("zone") if mv_ok else None
+    mv_note = f"MVRV Z {mvrv.get('display', '—')} · {mvrv.get('zone_label', '')}" if mv_ok else None
+    mv_extra = None
+    if mv_ok:
+        if mv_zone == "danger":
+            mv_extra = "과열 위험"
+        elif mv_zone == "low":
+            mv_extra = "과매도 구간"
+        elif mv_zone == "near_low":
+            mv_extra = "과매도 경계"
+    if it and it.get("value") is not None:
+        p = _d1(it, "pct")
+        if p is not None:
+            state = "급락" if p <= -3 else "하락" if p <= -1 else "급등" if p >= 3 else "상승" if p >= 1 else "보합"
+            mv_flag = 2.0 if mv_zone in ("danger", "low") else 1.5 if mv_zone == "near_low" else 0.0
+            add("btc", float(it["value"]), it.get("display") or f"${float(it['value']):,.0f}", p, f"{p:+.2f}%", "하루",
+                state, "up" if p > 0 else "down" if p < 0 else "flat",
+                abs(p) >= 3.0 or mv_zone in ("danger", "low", "near_low"), abs(p) / 3.0 + mv_flag,
+                note=mv_note, extra=mv_extra)
+
+    # 3) 구리 — 하루 ±3% 이상(관세·경기 민감)
+    it = macs.get("copper")
+    if it and it.get("value") is not None:
+        p = _d1(it, "pct")
+        if p is not None:
+            state = "급등" if p >= 5 else "상승" if p >= 2 else "급락" if p <= -5 else "하락" if p <= -2 else "보합"
+            add("copper", float(it["value"]), it.get("display") or f"${float(it['value']):g}", p, f"{p:+.2f}%", "하루",
+                state, "up" if p > 0 else "down" if p < 0 else "flat", abs(p) >= 3.0, abs(p) / 3.0)
+
+    # 4) 미국 10년물 금리 — 하루 ±8bp 이상
+    it = inds.get("us10y")
+    if it and it.get("value") is not None:
+        bp = _d1(it, "abs")
+        bp = bp * 100.0 if bp is not None else None
+        if bp is not None:
+            v = float(it["value"])
+            state = "급등" if bp >= 10 else "급락" if bp <= -10 else "상승" if bp > 0 else "하락" if bp < 0 else "보합"
+            add("us10y", v, it.get("display") or f"{v:.2f}%", _d1(it, "pct"), f"{bp:+.1f}bp", "하루",
+                state, "warn" if abs(bp) >= 10 else "up" if bp > 0 else "down" if bp < 0 else "flat",
+                abs(bp) >= 8.0, abs(bp) / 8.0 + (0.5 if v >= 5.0 else 0.0))
+
+    # 5) MOVE — 하루 ±5pt 이상 또는 80(경계) 이상
+    it = inds.get("move")
+    if it and it.get("value") is not None:
+        v = float(it["value"])
+        pts = _d1(it, "abs")
+        state = "위험" if v >= 120 else "경계" if v >= 80 else "안정"
+        add("move", v, it.get("display") or f"{v:.1f}", _d1(it, "pct"),
+            (f"{pts:+.1f}pt" if pts is not None else None), "하루", state,
+            "bad" if v >= 120 else "warn" if v >= 80 else "good",
+            v >= 80 or (pts is not None and abs(pts) >= 5), ((abs(pts) / 5.0) if pts is not None else 0.0) + (1.5 if v >= 80 else 0.0))
+
+    # 6) VIX — 20(경계) 이상 또는 하루 ±10% 이상
+    it = inds.get("vix")
+    if it and it.get("value") is not None:
+        v = float(it["value"])
+        p = _d1(it, "pct")
+        state = "공포" if v >= 30 else "경계" if v >= 20 else "안정"
+        add("vix", v, it.get("display") or f"{v:.1f}", p,
+            (f"{p:+.1f}%" if p is not None else None), "하루", state,
+            "bad" if v >= 30 else "warn" if v >= 20 else "good",
+            v >= 20 or (p is not None and abs(p) >= 10), ((abs(p) / 10.0) if p is not None else 0.0) + (2.0 if v >= 20 else 0.0))
+
+    # 7) 금 — 하루 ±2% 이상
+    it = macs.get("gold")
+    if it and it.get("value") is not None:
+        p = _d1(it, "pct")
+        if p is not None:
+            state = "급등" if p >= 2 else "상승" if p >= 0.5 else "급락" if p <= -2 else "하락" if p <= -0.5 else "보합"
+            add("gold", float(it["value"]), it.get("display") or f"${float(it['value']):,.1f}", p, f"{p:+.2f}%", "하루",
+                state, "up" if p > 0 else "down" if p < 0 else "flat", abs(p) >= 2.0, abs(p) / 2.0)
+
+    # 8) 원/달러 환율 — 하루 ±0.8% 이상
+    it = inds.get("usdkrw")
+    if it and it.get("value") is not None:
+        p = _d1(it, "pct")
+        if p is not None:
+            state = "환율 급등" if p >= 1.0 else "상승" if p >= 0.3 else "환율 급락" if p <= -1.0 else "하락" if p <= -0.3 else "보합"
+            add("usdkrw", float(it["value"]), it.get("display") or f"{float(it['value']):,.0f}원", p, f"{p:+.2f}%", "하루",
+                state, "up" if p > 0 else "down" if p < 0 else "flat", abs(p) >= 0.8, abs(p) / 0.8)
+
+    # 9) 달러인덱스 (DXY) — 하루 ±0.8% 이상
+    it = inds.get("dxy")
+    if it and it.get("value") is not None:
+        p = _d1(it, "pct")
+        if p is not None:
+            state = "달러 강세" if p >= 0.8 else "상승" if p >= 0.25 else "달러 약세" if p <= -0.8 else "하락" if p <= -0.25 else "보합"
+            add("dxy", float(it["value"]), it.get("display") or f"{float(it['value']):.1f}", p, f"{p:+.2f}%", "하루",
+                state, "up" if p > 0 else "down" if p < 0 else "flat", abs(p) >= 0.8, abs(p) / 0.8)
+
+    # 10) 나스닥100 · 11) 코스피 — 하루 ±1.5% 이상
+    for key, idx_id in (("ndx", "ndx"), ("kospi", "kospi")):
+        it = inds.get(idx_id)
+        if it and it.get("value") is not None:
+            p = _d1(it, "pct")
+            if p is not None:
+                state = "급등" if p >= 2 else "상승" if p >= 0.3 else "급락" if p <= -2 else "하락" if p <= -0.3 else "보합"
+                add(key, float(it["value"]), it.get("display") or f"{float(it['value']):,.0f}", p, f"{p:+.2f}%", "하루",
+                    state, "up" if p > 0 else "down" if p < 0 else "flat", abs(p) >= 1.5, abs(p) / 1.5)
+
+    # 12) 하이일드 스프레드 — 4%(주의) 이상 또는 1주 ±20bp 이상
+    it = inds.get("hy")
+    if it and it.get("value") is not None:
+        v = float(it["value"])
+        try:
+            w1bp = float(it["changes"]["w1"]["abs"]) * 100.0
+        except Exception:
+            w1bp = None
+        state = "위험" if v >= 5.0 else "주의" if v >= 4.0 else "안정"
+        add("hy", v, it.get("display") or f"{v:.2f}%", _d1(it, "pct"),
+            (f"1주 {w1bp:+.0f}bp" if w1bp is not None else None), "1주", state,
+            "bad" if v >= 5.0 else "warn" if v >= 4.0 else "good",
+            v >= 4.0 or (w1bp is not None and abs(w1bp) >= 20),
+            ((abs(w1bp) / 20.0) if w1bp is not None else 0.0) + (2.0 if v >= 4.0 else 0.0))
+    return out
+
+
+def build_signal_radar(data: dict, news_pool: list[dict] | None = None,
+                       extra_news: list[dict] | None = None,
+                       now: datetime | None = None) -> dict:
+    """실측 지표에서 '특이점'이 있는 지표를 골라 최근 수집 뉴스를 키워드로 연결한다.
+
+    - 값·변동폭·상태 배지는 모두 market_data 실측값에서 계산한다(하드코딩 없음).
+    - 뉴스는 제목·언론사·발행시각·원문 링크가 모두 있는 기사만 매칭한다.
+    - 매칭된 기사가 없는 지표는 news=[] 로 두고 수치만 보여 준다(억지 문구 없음).
+    """
+    now = now or now_utc()
+    pool: list[dict] = []
+    seen: set[str] = set()
+    for it in list(news_pool or []) + list(extra_news or []):
+        if not isinstance(it, dict):
+            continue
+        title = str(it.get("title") or "").strip()
+        source = str(it.get("source") or "").strip()
+        url = str(it.get("url") or "").strip()
+        pub = parse_iso(it.get("publishedAt"))
+        if not title or not source or not url or not re.match(r"^https?://", url) or not pub:
+            continue
+        if pub > now + timedelta(hours=6) or pub < now - timedelta(days=SIGNAL_NEWS_MAX_AGE_DAYS):
+            continue
+        key = _norm_title(title)
+        if key in seen:
+            continue
+        seen.add(key)
+        pool.append({"title": title, "source": source, "url": url, "publishedAt": iso_utc(pub), "pub": pub})
+    pool.sort(key=lambda n: n["pub"], reverse=True)
+
+    items: list[dict] = []
+    for cand in _signal_candidates(data):
+        if not cand.get("notable"):
+            continue
+        strong = cand.get("strongKeywords") or []
+        hits = [n for n in pool if any(_signal_kw_hit(n["title"].lower(), kw) for kw in cand["keywords"])]
+        # 해당 자산·지표를 직접 가리키는 '핵심 키워드' 기사(예: 10년물·국채)를 먼저, 그다음 최신순
+        hits.sort(key=lambda n: (0 if any(_signal_kw_hit(n["title"].lower(), kw) for kw in strong) else 1,
+                                 -n["pub"].timestamp()))
+        matched = hits[:SIGNAL_NEWS_MAX_PER_ITEM]
+        news = []
+        for n in matched:
+            tags = _signal_tags(n["title"], cand["asset"])
+            news.append({"title": n["title"], "source": n["source"], "url": n["url"],
+                         "publishedAt": n["publishedAt"], "kst": kst_label(n["publishedAt"]),
+                         "tags": tags, "tagText": " · ".join(tags)})
+        items.append({
+            "key": cand["key"], "emoji": cand["emoji"], "label": cand["label"],
+            "value": cand.get("value"), "display": cand["display"],
+            "changePct": cand.get("changePct"), "changeText": cand.get("changeText"),
+            "changeBasis": cand.get("changeBasis"), "state": cand["state"], "tone": cand["tone"],
+            "note": cand.get("note"), "extra": cand.get("extra"),
+            "notable": True, "score": round(cand["score"] + (0.25 if news else 0.0), 2),
+            "tags": news[0]["tags"] if news else [],
+            "tagText": news[0]["tagText"] if news else "",
+            "news": news,
+        })
+    items.sort(key=lambda x: (-x["score"], -len(x["news"]), x["key"]))
+    return {
+        "generatedAt": iso_utc(now),
+        "generatedAtLabel": kst_label(iso_utc(now)),
+        "source": "Google News RSS (거시·자산군별 검색) + 시장 실측 지표",
+        "totalCandidates": len(SIGNAL_INDICATOR_DEFS),
+        "items": items,
+        "newsCount": sum(len(i["news"]) for i in items),
+        "note": "특이점 지표는 실측 변동폭·수준·구간 전환으로만 고릅니다. 뉴스는 제목·출처·발행시각·원문 링크가 모두 확인된 실제 기사만 키워드로 연결했습니다.",
+        "disclaimer": "참고용 정보이며 매수·매도 권유가 아닙니다.",
+    }
+
+
+# ---------------------------------------------------------------------------
 # 위험도·경보 계산 (규칙 기반 참고값)
 # ---------------------------------------------------------------------------
 def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
@@ -1352,6 +1701,65 @@ def _vix_streak(series: list[dict], threshold: float = 30.0, days: int = 3) -> b
 
 def _fmt_signed_pct(p: float) -> str:
     return f"{p:+.1f}%"
+
+
+# ---------------------------------------------------------------------------
+# 26차: 시장 국면(시기) 4단계 — 실제 지표 값 기반 규칙 판정
+# ---------------------------------------------------------------------------
+# 0~100 종합위험도 스펙트럼의 구간과 국면 이름. 게이지·배지·요약 문장에 그대로 쓴다.
+MARKET_PHASES = [
+    {"key": "stable", "step": 1, "emoji": "🟢", "label": "안정·확장기", "from": 0, "to": 35, "color": "#16a34a",
+     "headline": "위험 지표가 낮고 추세가 우호적인 안정·확장 구간입니다.",
+     "detail": "공포·신용·변동성 지표가 진정되고 지수가 200일선 위에 있는 확장 흐름입니다. 과열 신호가 켜지기 전까지 추세를 지켜보는 시기입니다."},
+    {"key": "caution", "step": 2, "emoji": "🟡", "label": "경계·변곡점", "from": 35, "to": 55, "color": "#ca8a04",
+     "headline": "위험 신호가 일부 켜진 변곡점 구간입니다. 위험 지표의 방향을 함께 살펴보세요.",
+     "detail": "위기 단계는 아니지만 금리·변동성·시장 폭 중 일부가 흔들리며 추세 전환 여부를 가늠하는 시기입니다."},
+    {"key": "stress", "step": 3, "emoji": "🟠", "label": "스트레스·조정기", "from": 55, "to": 70, "color": "#ea580c",
+     "headline": "신용·변동성·추세가 함께 약해진 스트레스 구간입니다. 비중 관리가 필요한 시기입니다.",
+     "detail": "경보 조건이 여러 개 충족되며 조정 압력이 커진 시기입니다. 현금·방어 자산 비중을 점검해 볼 구간입니다."},
+    {"key": "crisis", "step": 4, "emoji": "🔴", "label": "위기·침체 경보", "from": 70, "to": 100, "color": "#dc2626",
+     "headline": "강한 위험 신호가 겹친 위기·침체 경보 구간입니다. 위험 관리가 우선입니다.",
+     "detail": "경보 단계가 강한 위험이거나 위험도·변동성·신용 지표가 위험선을 넘은 시기입니다."},
+]
+MARKET_PHASE_BY_KEY = {p["key"]: p for p in MARKET_PHASES}
+
+
+def classify_market_phase(*, score, stage="", vix=None, move=None, hy=None, spread=None,
+                          cnn=None, breadth_pct=None, spx_above=True, ndx_above=True,
+                          mvrv_z=None) -> str:
+    """실측 지표에서 시장 국면 키(stable/caution/stress/crisis)를 판정한다.
+
+    - crisis : 경보 '강한 위험' 또는 위험도 70+ 이면서 VIX 30+ / MOVE 120+ / HY 5.0%+ 중 하나
+    - stress : 경보 '비중 축소 검토', 위험도 55+, VIX 30+, MOVE 120+, HY 4.5%+,
+               또는 시장 폭 40% 미만이면서 지수 하나가 200일선 아래
+    - caution: 경보 '주의', 위험도 35+, VIX 20+, MOVE 80+, HY 4.0%+, 시장 폭 50% 미만,
+               지수 하나라도 200일선 아래, 10-2 금리차 역전, BTC MVRV Z 3.5+
+    - stable : 위 어디에도 해당하지 않음
+    """
+    try:
+        sc = float(score) if score is not None else 0.0
+    except (TypeError, ValueError):
+        sc = 0.0
+
+    def _f(x, default=0.0):
+        try:
+            return float(x) if x is not None else default
+        except (TypeError, ValueError):
+            return default
+
+    vix, move, hy, spread = _f(vix), _f(move), _f(hy), _f(spread)
+    bp = _f(breadth_pct, 50.0)
+    st = str(stage or "")
+    if st == "강한 위험" or (sc >= 70 and (vix >= 30 or move >= 120 or hy >= 5.0)):
+        return "crisis"
+    if (st == "비중 축소 검토" or sc >= 55 or vix >= 30 or move >= 120 or hy >= 4.5
+            or (bp < 40 and (not spx_above or not ndx_above))):
+        return "stress"
+    if (st == "주의" or sc >= 35 or vix >= 20 or move >= 80 or hy >= 4.0 or bp < 50
+            or (not spx_above) or (not ndx_above) or spread < 0
+            or (mvrv_z is not None and _f(mvrv_z) >= 3.5)):
+        return "caution"
+    return "stable"
 
 
 def compute_risk(data: dict, today: str | None = None) -> dict:
@@ -1847,6 +2255,102 @@ def compute_risk(data: dict, today: str | None = None) -> dict:
         "disclaimer": "지표 값에서 규칙 기반으로 자동 생성한 참고용 요약이며 매수·매도 권유가 아닙니다.",
     }
 
+    # --- 26차: 시장 국면(지금이 어느 시기인가) + 핵심 근거 3가지 + 게이지 ---------
+    liq = data.get("liquidity") if isinstance(data.get("liquidity"), dict) else {}
+    mvrv_info = liq.get("mvrv") if isinstance(liq.get("mvrv"), dict) else {}
+    mvrv_z = mvrv_info.get("value") if mvrv_info.get("ok") else None
+    phase_key = classify_market_phase(
+        score=score, stage=stage, vix=vix, move=move, hy=hy, spread=spread, cnn=cnn,
+        breadth_pct=b_pct, spx_above=bool(spx200["above"]), ndx_above=bool(ndx200["above"]),
+        mvrv_z=mvrv_z,
+    )
+    pdef = MARKET_PHASE_BY_KEY[phase_key]
+
+    def _mvrv_state(z):
+        if z is None:
+            return "—"
+        if z >= 7:
+            return "과열 위험"
+        if z >= 3.5:
+            return "과열 경계"
+        if z < 0:
+            return "과매도"
+        if z < 0.5:
+            return "과매도 경계"
+        return "중립"
+
+    # 근거 후보: (심각도 0~3, 라벨, 실측값, 상태 문구) — 모두 현재 실측값
+    reason_cands = [
+        {"key": "vix", "sev": 3 if vix >= 30 else 2 if vix >= 20 else 1 if vix >= 15 else 0,
+         "label": "VIX", "value": f"{vix:.1f}", "state": "공포" if vix >= 30 else "경계" if vix >= 20 else "안정"},
+        {"key": "move", "sev": 3 if move >= 120 else 2 if move >= 100 else 1 if move >= 80 else 0,
+         "label": "MOVE", "value": f"{move:.1f}", "state": "위험" if move >= 120 else "경계" if move >= 80 else "안정"},
+        {"key": "us10y", "sev": 3 if v10 >= 5.0 else 2 if v10 >= 4.75 else 1 if v10 >= 4.5 else 0,
+         "label": "미 10년물", "value": f"{v10:.2f}%", "state": "5% 상회" if v10 >= 5.0 else "주의선 위" if v10 >= 4.75 else "안정"},
+        {"key": "hy", "sev": 3 if hy >= 5.0 else 2 if hy >= 4.5 else 1 if hy >= 4.0 else 0,
+         "label": "하이일드", "value": f"{hy:.2f}%", "state": "위험" if hy >= 5.0 else "경계" if hy >= 4.0 else "안정"},
+        {"key": "breadth", "sev": 3 if b_pct < 40 else 2 if b_pct < 50 else 1 if b_pct < 55 else 0,
+         "label": "시장 폭", "value": f"{b_pct:.1f}%", "state": "40% 아래" if b_pct < 40 else "50% 아래" if b_pct < 50 else "50% 위"},
+        {"key": "cnn", "sev": 2 if (cnn < 10 or cnn >= 90) else 1 if (cnn < 25 or cnn >= 75) else 0,
+         "label": "CNN 공포·탐욕", "value": f"{cnn:.1f}",
+         "state": "극단 공포" if cnn < 10 else "공포" if cnn < 25 else "극단 탐욕" if cnn >= 90 else "탐욕" if cnn >= 75 else "중립"},
+        {"key": "spread", "sev": 3 if spread < 0 else 1 if spread < 0.25 else 0,
+         "label": "10년-2년 금리차", "value": f"{spread:+.2f}%p", "state": "역전" if spread < 0 else "평탄" if spread < 0.25 else "정상"},
+        {"key": "spx200", "sev": 2 if (not spx200["above"] and not ndx200["above"]) else 1 if (not spx200["above"] or not ndx200["above"]) else 0,
+         "label": "S&P 500 200일선", "value": f"{spx200['pct']:+.1f}%", "state": "아래" if not spx200["above"] else "위"},
+        {"key": "mvrv", "sev": 3 if (mvrv_z is not None and mvrv_z >= 7) else 2 if (mvrv_z is not None and mvrv_z >= 3.5) else 0,
+         "label": "BTC MVRV Z", "value": (f"{mvrv_z:.2f}" if mvrv_z is not None else "—"), "state": _mvrv_state(mvrv_z)},
+    ]
+    reason_cands = [r for r in reason_cands if r["value"] != "—"]
+    sev_order = ["us10y", "move", "vix", "breadth", "spx200", "hy", "spread", "cnn", "mvrv"]
+    if phase_key == "stable":
+        # 안정 구간에서는 '안정을 뒷밭침하는' 지표를 우선으로 보여 준다
+        pref = ["vix", "breadth", "spx200"]
+        chosen = sorted(reason_cands, key=lambda r: (pref.index(r["key"]) if r["key"] in pref else 99))[:2]
+    else:
+        chosen = sorted(reason_cands, key=lambda r: (-r["sev"], sev_order.index(r["key"]) if r["key"] in sev_order else 99))[:2]
+    reasons = [{"label": "종합위험도", "value": f"{score}점", "state": zone}] + [
+        {"label": c["label"], "value": c["value"], "state": c["state"]} for c in chosen
+    ]
+
+    # 과거 참고: 기존 relation.risk(최근 1년 위험도 지수, 시작=100 · 스냅샷 기준)의 통계
+    hist = None
+    rel_risk = [p for p in (((prev.get("relation") or {}).get("risk")) or [])
+                if isinstance(p, dict) and isinstance(p.get("v"), (int, float))]
+    if len(rel_risk) >= 30:
+        vals = [float(p["v"]) for p in rel_risk]
+        last_v, first_v = vals[-1], vals[0]
+        hi = max(rel_risk, key=lambda p: p["v"])
+        lo = min(rel_risk, key=lambda p: p["v"])
+        hist = {
+            "index": round(last_v, 2), "start": round(first_v, 2),
+            "change_pct": round((last_v / first_v - 1.0) * 100.0, 1) if first_v else None,
+            "high": {"value": round(float(hi["v"]), 2), "date": hi.get("d")},
+            "low": {"value": round(float(lo["v"]), 2), "date": lo.get("d")},
+            "percentile": round(sum(1 for v in vals if v <= last_v) / len(vals) * 100.0, 1),
+            "last_date": rel_risk[-1].get("d"),
+            "note": "최근 1년 위험도 지수(시작=100 · 스냅샷 기준)",
+        }
+
+    phase = {
+        "key": phase_key, "step": pdef["step"], "emoji": pdef["emoji"], "label": pdef["label"],
+        "color": pdef["color"], "title": f"지금은 {pdef['label']} 시기입니다",
+        "headline": pdef["headline"], "detail": pdef["detail"],
+        "reasons": reasons, "score": score, "zone": zone,
+        "bands": [{"key": p["key"], "label": p["label"], "emoji": p["emoji"],
+                   "from": p["from"], "to": p["to"], "color": p["color"]} for p in MARKET_PHASES],
+        "history": hist,
+        "inputs": {"score": score, "stage": stage, "vix": round(vix, 2), "move": round(move, 2),
+                   "hy": round(hy, 2), "spread": round(spread, 3), "us10y": round(v10, 3),
+                   "breadth": round(b_pct, 1), "cnn": round(cnn, 1),
+                   "spx200": spx200.get("pct"), "spx200_above": bool(spx200["above"]),
+                   "ndx200": ndx200.get("pct"), "ndx200_above": bool(ndx200["above"]),
+                   "mvrv_z": (round(float(mvrv_z), 3) if mvrv_z is not None else None)},
+        "as_of": today,
+        "rule": "경보 단계 · 종합위험도(0~100) · VIX · MOVE · 하이일드 · 시장 폭 · 200일선 · 10년-2년 금리차 · BTC MVRV Z 실측값으로 판정",
+        "disclaimer": "규칙 기반 참고용 국면 판정이며 매수·매도 권유가 아닙니다.",
+    }
+
     return {
         "score": score,
         "zone": zone,
@@ -1874,6 +2378,7 @@ def compute_risk(data: dict, today: str | None = None) -> dict:
         "relation": prev.get("relation"),
         "weights": weights,
         "briefing": briefing,
+        "phase": phase,
         "disclaimer": "규칙 기반 참고 점수이며 매수·매도 권유가 아닙니다.",
     }
 
@@ -5029,6 +5534,19 @@ def update_news(data: dict, session: requests.Session | None = None,
         meta.pop("notice", None)
         meta["source"] = "Google News RSS (헤드라인 자동 수집) + 스냅샷 시드 뉴스"
         status["news:google"] = f"ok ({len(fresh)} fetched, {len(merged)} shown)"
+        # 26차: 시그널 레이더 — 실측 특이점 지표에 최근 수집 뉴스를 키워드로 연결한다.
+        # (뉴스 수집·매칭이 실패해도 일반 뉴스·기존 signal_news 를 잃지 않는다)
+        try:
+            try:
+                extra = build_signal_news(session=session)
+            except Exception as exc:
+                extra = []
+                status["news:signal:extra"] = f"fallback: {str(exc)[:100]}"
+            block = build_signal_radar(data, list(merged) + list(fresh), extra, now=now)
+            data["signal_news"] = block
+            status["news:signal"] = f"ok ({len(block['items'])} signals, {block['newsCount']} matched news)"
+        except Exception as exc:
+            status["news:signal"] = f"fallback: {str(exc)[:120]}"
     except Exception as exc:
         data.setdefault("news_meta", {})["status"] = f"fallback: {str(exc)[:120]}"
         data["news_meta"]["fetchedAt"] = iso_utc(now)

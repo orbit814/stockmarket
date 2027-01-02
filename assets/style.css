@@ -97,7 +97,7 @@ button, input, select { font-family: inherit; }
 
 /* ------------------------------ 하단 탭 (모바일) ------------------------------ */
 .bottom-nav {
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   flex-direction: row; flex-wrap: nowrap; align-items: stretch;
   position: fixed; left: 0; right: 0; bottom: 0; width: 100%; max-width: 100vw; z-index: 1000;
   background: #fff; border-top: 1px solid var(--line);
@@ -692,6 +692,86 @@ table.cmp-table .cmp-metric { font-weight: 700; color: #475569; }
 .radar-item .ri-metric.warn { color: var(--warn); }
 .radar-more-wrap { display: flex; justify-content: center; margin-top: 10px; }
 .radar-empty { padding: 20px 12px; }
+
+/* 26차: 시그널 레이더 — 뉴스 연동 특이점 지표 카드 */
+.radar-subhead { margin: 0; font-size: 13px; font-weight: 800; color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.radar-subhead-stocks { margin: 16px 0 8px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.snews-head-row { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.snews-updated { font-size: 10.5px; color: var(--muted-2); font-weight: 700; }
+.snews-intro { margin: 2px 0 8px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.snews-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+@media (min-width: 760px) { .snews-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1180px) { .snews-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.snews-card { display: flex; flex-direction: column; gap: 5px; border: 1px solid var(--line-soft); background: #fff; border-radius: 13px; padding: 10px 11px; min-width: 0; }
+.snews-card.has-news { border-color: var(--brand-line); box-shadow: 0 1px 2px rgba(79, 70, 229, .06); }
+.sn-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.sn-name { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 800; color: var(--ink); min-width: 0; }
+.sn-emoji { font-size: 15px; line-height: 1; }
+.sn-state { flex: 0 0 auto; }
+.sn-quote { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.sn-value { font-size: 19px; font-weight: 800; color: var(--ink); letter-spacing: -.02em; }
+.sn-change { font-size: 12.5px; font-weight: 800; }
+.sn-change.up { color: var(--up); }
+.sn-change.down { color: var(--down); }
+.sn-change.flat { color: var(--muted); }
+.sn-basis { font-size: 10.5px; }
+.sn-extra { font-size: 10px; }
+.sn-note { margin: 0; font-size: 10.5px; color: var(--muted); font-weight: 600; }
+.sn-news { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.sn-item { min-width: 0; }
+.sn-link { display: flex; flex-direction: column; gap: 3px; padding: 7px 8px; border-radius: 10px; background: #f8fafc; border: 1px solid transparent; text-decoration: none; color: inherit; transition: border-color .14s, background .14s; }
+.sn-link:hover { background: #eef2ff; border-color: var(--brand-line); }
+.sn-title { font-size: 12px; font-weight: 700; color: #1e293b; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sn-meta { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; font-size: 10px; color: var(--muted-2); font-weight: 600; }
+.sn-tag { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 6px; background: var(--brand-soft); color: var(--brand); font-size: 9.5px; font-weight: 800; white-space: nowrap; }
+.sn-src { font-weight: 700; color: var(--muted); }
+.sn-time { font-variant-numeric: tabular-nums; }
+.sn-open { margin-left: auto; color: var(--brand); font-weight: 800; }
+.snews-empty { padding: 14px 10px; }
+.snews-note { margin: 8px 0 0; font-size: 10.5px; }
+
+/* 26차: 🧭 시장 국면(지금이 어느 지점인가) 카드 */
+.phase-card { margin-bottom: 12px; border-left: 5px solid #ca8a04; background: linear-gradient(180deg, #fffdf5 0%, #fff 55%); }
+.phase-card.phase-stable { border-left-color: #16a34a; background: linear-gradient(180deg, #f4fdf7 0%, #fff 55%); }
+.phase-card.phase-caution { border-left-color: #ca8a04; background: linear-gradient(180deg, #fffdf3 0%, #fff 55%); }
+.phase-card.phase-stress { border-left-color: #ea580c; background: linear-gradient(180deg, #fff8f2 0%, #fff 55%); }
+.phase-card.phase-crisis { border-left-color: #dc2626; background: linear-gradient(180deg, #fff5f5 0%, #fff 55%); }
+.phase-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.phase-kicker { font-size: 11.5px; font-weight: 800; color: var(--muted); letter-spacing: .02em; }
+.phase-step { font-size: 10.5px; font-weight: 800; color: var(--muted-2); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.phase-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.phase-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 800; border-radius: 999px; padding: 4px 11px; color: #fff; white-space: nowrap; }
+.phase-badge-stable { background: #16a34a; }
+.phase-badge-caution { background: #ca8a04; }
+.phase-badge-stress { background: #ea580c; }
+.phase-badge-crisis { background: #dc2626; }
+.phase-title { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); line-height: 1.3; }
+@media (min-width: 760px) { .phase-title { font-size: 21px; } }
+.phase-headline { margin: 7px 0 0; font-size: 13px; font-weight: 700; color: #334155; line-height: 1.55; }
+.phase-detail { margin: 3px 0 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.phase-reasons { list-style: none; margin: 10px 0 0; padding: 0; display: grid; grid-template-columns: 1fr; gap: 6px; }
+@media (min-width: 640px) { .phase-reasons { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.phase-reason { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; border: 1px solid var(--line-soft); background: #fff; border-radius: 11px; padding: 7px 10px; min-width: 0; }
+.phase-reason .pr-label { font-size: 11px; font-weight: 700; color: var(--muted); }
+.phase-reason .pr-value { font-size: 14px; font-weight: 800; color: var(--ink); }
+.phase-reason .pr-state { font-size: 10.5px; font-weight: 800; color: var(--brand); margin-left: auto; }
+.phase-gauge { position: relative; padding-top: 26px; margin: 4px 6px 2px; }
+.pg-track { display: flex; width: 100%; height: 12px; border-radius: 999px; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, .06); }
+.pg-band { display: block; height: 100%; opacity: .85; }
+.pg-pin { position: absolute; top: 0; width: 0; height: 100%; pointer-events: none; }
+.pg-pin-label { position: absolute; top: 0; left: 0; transform: translateX(-50%); font-size: 10.5px; font-weight: 800; background: #0f172a; color: #fff; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.pg-pin.edge-l .pg-pin-label { transform: translateX(-4px); }
+.pg-pin.edge-r .pg-pin-label { transform: translateX(calc(-100% + 4px)); }
+.pg-pin-dot { position: absolute; top: 19px; left: -5px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid #0f172a; }
+.pg-ticks { position: relative; height: 14px; margin-top: 2px; }
+.pg-tick { position: absolute; top: 2px; transform: translateX(-50%); font-size: 9.5px; color: var(--muted-2); font-weight: 700; white-space: nowrap; }
+.phase-legend { display: flex; flex-wrap: wrap; gap: 5px 8px; margin-top: 4px; font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.pg-leg { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; }
+.pg-leg i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; opacity: .85; }
+.pg-leg.on { background: var(--brand-soft); color: var(--ink); box-shadow: inset 0 0 0 1px var(--brand-line); }
+.pg-leg .num { color: var(--muted-2); font-weight: 700; }
+.phase-hist { margin: 8px 0 0; font-size: 11px; color: #475569; font-weight: 600; line-height: 1.5; }
+.phase-card > .note { margin: 8px 0 0; font-size: 10.5px; }
 
 /* 리스크-수익률 산점도 */
 .scatter-wrap { position: relative; margin-top: 4px; }
